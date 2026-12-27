@@ -3,6 +3,7 @@ import contextlib
 import os
 import re
 import select
+import subprocess
 import sys
 import termios
 import time
@@ -10,7 +11,7 @@ import tty
 
 import engine as e
 from pane import Pane
-from preview import CONTROL, RESET, SGR, view_lines, width
+from preview import CONTROL, RESET, SGR, select_lines, view_lines, width
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
@@ -70,12 +71,12 @@ def terminal():
     saved = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        sys.stdout.write('\033[22;0t\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h\033[?2004h\033[2J')
+        sys.stdout.write('\033[22;0t\033[?1049h\033[?25l\033[?7l\033[?1002h\033[?1006h\033[?2004h\033[2J')
         sys.stdout.flush()
         yield fd
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l\033[23;0t')
+        sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1002l\033[?7h\033[?25h\033[?1049l\033[23;0t')
         sys.stdout.flush()
 
 
@@ -119,8 +120,7 @@ class Input:
             m = MOUSE.match(b)
             if m:
                 self.buf = b[m.end():]
-                if m[4] == b'M' or self.focused():
-                    yield (*map(int, m.group(1, 2, 3)), m[4])
+                yield (*map(int, m.group(1, 2, 3)), m[4])
                 continue
             # Recheck after each yield: one tty read can contain Right, text,
             # Left and a list shortcut. Preserve native keys and UTF-8 bytes.
@@ -180,6 +180,9 @@ class Browser:
         self.frame = []
         self.cache = None
         self.lines = []
+        self.visible = []
+        self.drag = None
+        self.copied_until = 0
         self.next_frame = self.next_index = 0
         self.click = (0, -1)
         self.size = None
@@ -224,6 +227,8 @@ class Browser:
         self.notice = ''
 
     def blur(self):
+        self.drag = None
+        self.copied_until = 0
         if self.pane:
             self.pane.close()
             self.pane = self.cache = None
@@ -340,7 +345,9 @@ class Browser:
         else:
             i = self.shown[self.pos]
             k = i['kind']
-            if self.pane:
+            if time.monotonic() < self.copied_until:
+                hint_key = 'Copied'
+            elif self.pane:
                 hint_key = '← List' if self.pane.at_start else r'Ctrl+\ List'
             else:
                 hint_key = '→ Input' if i['state'] != 'ended' else '→ Resume'
@@ -348,11 +355,17 @@ class Browser:
             path = clip(shortpath(i['cwd']), self.body_width - len(head) - len(hint_key) - 5)
             right[1] = (paint(hint_key, ACCENT if self.pane else 249, bool(self.pane)) +
                         paint('   ' + head, PALETTE[k], True) + paint('  ' + path, 244))
-            self.scroll = max(0, min(len(self.lines) - height, self.scroll))
-            finish = len(self.lines) - self.scroll
-            for y, line in enumerate(self.lines[max(0, finish - height):finish], 3):
+            # Keep the exact rows under the mouse stable while new output arrives.
+            if not self.drag:
+                self.scroll = max(0, min(len(self.lines) - height, self.scroll))
+                finish = len(self.lines) - self.scroll
+                self.visible = self.lines[max(0, finish - height):finish]
+            lines = self.visible
+            if self.drag and self.drag[1] is not None:
+                lines, _ = select_lines(lines, self.body_width, *self.drag)
+            for y, line in enumerate(lines, 3):
                 right[y] = line
-            if i['state'] == 'ended' and not self.lines:
+            if i['state'] == 'ended' and not lines:
                 right[3] = paint('Ended  ·  h history', 245)
         if self.notice:
             right[1] = paint(clip(self.notice, self.body_width), 215)
@@ -362,6 +375,8 @@ class Browser:
     def draw(self):
         cols, rows = os.get_terminal_size()
         if self.size != (cols, rows):
+            self.drag = None
+            self.visible = []
             self.size = cols, rows
             self.frame = []
             self.next_frame = 0
@@ -398,7 +413,7 @@ class Browser:
         if self.title != title:
             changes.insert(0, '\033]2;' + title + '\007')
             self.title = title
-        cursor = self.pane.cursor if self.pane else None
+        cursor = self.pane.cursor if self.pane and not self.drag else None
         if changes or cursor != self.cursor:
             self.cursor = cursor
             if cursor is not None:
@@ -408,30 +423,102 @@ class Browser:
             sys.stdout.flush()
         self.frame = frame
 
-    def event(self, key):
-        self.notice = ''
-        if self.picker and (key == 'ctrl-c' or self.query is None and key in ('esc', 'left')):
-            return 'back'
+    def copy(self, start, end):
+        _, text = select_lines(self.visible, self.body_width, start, end)
+        if not text.strip():
+            return
+        try:
+            subprocess.run(['/usr/bin/pbcopy'], input=text.encode(), env=e.ENV,
+                           stderr=subprocess.DEVNULL, timeout=2, check=True)
+        except (OSError, subprocess.SubprocessError):
+            self.notice = 'Copy failed'
+        else:
+            self.copied_until = time.monotonic() + 1.2
+
+    def pane_mouse(self, button, row, col, *actions):
+        if self.pane.mouse and 0 <= col < self.body_width and 0 <= row < self.size[1] - 3:
+            x, y = col + self.pane.left + 1, row + self.pane.top + 1
+            seq = f'\033[<{button};{x};{y}'.encode()
+            self.pane.write(b''.join(seq + action for action in actions))
+
+    def mouse(self, button, x, y, action):
+        self.quit_until = 0
+        row, col = y - 4, x - self.side - 4
+        point = (max(0, min(row, self.size[1] - 4)), max(0, min(col, self.body_width - 1)))
+        if button & 32:  # Button motion, including drags that leave the pane.
+            if self.drag and (button & 3) == 0:
+                self.drag = self.drag[0], point
+            return
+        if self.drag and action == b'm' and (button & 3) == 0:
+            start, moved = self.drag
+            self.drag = None
+            if moved is not None or point != start:
+                self.copy(start, point)
+                return
+            if not self.pane:
+                return 'open'
+            # Only a click goes through to the native app. Send both halves
+            # together so selecting text can never activate a control.
+            self.pane_mouse(0, row, col, b'M', b'm')
+            return
+        if button == 0 and action == b'm':
+            return
+        self.drag = None
+        if button == 0 and not self.empty and self.selected and x > self.side + 1 and row >= 0:
+            self.drag = point, None
+            return
         if self.pane:
-            if key in ('list', 'left'):
-                if key == 'list' or self.pane.handle_left():
-                    self.blur()
-                return
-            if isinstance(key, bytes):
-                self.pane.write(key, raw=not isinstance(key, Paste))
-                return
-            button, x, y, action = key
             if x > self.side:
-                if self.pane.mouse and self.side + 4 <= x <= self.side + 3 + self.body_width and y >= 4:
-                    x += self.pane.left - self.side - 3
-                    y += self.pane.top - 3
-                    self.pane.write(f'\033[<{button};{x};{y}'.encode() + action)
+                self.pane_mouse(button, row, col, action)
                 return
             if button != 0 or action != b'M':
                 return
             self.blur()
             if y - 1 not in self.targets:
                 return
+        if action != b'M':
+            return
+        if button in (64, 65):
+            if not self.empty and x > self.side:
+                self.scroll += 3 if button == 64 else -3
+            else:
+                self.choose(self.pos + (-1 if button == 64 else 1))
+        elif button == 0:
+            if self.empty:
+                if x - 1 not in self.launch_columns:
+                    return
+                if (x - 1, y - 1) in self.shortcuts:
+                    return self.shortcuts[x - 1, y - 1]
+            elif x > self.side:
+                return 'open' if self.selected else None
+            if y - 1 in self.targets:
+                j = self.targets[y - 1]
+                self.choose(j)
+                then, old = self.click
+                self.click = time.monotonic(), j
+                if old == j and self.click[0] - then < .4:
+                    return 'open'
+            elif not self.empty and y == self.size[1] - 1:
+                return 'new' if x < 10 else 'find' if x < 14 else 'actions'
+
+    def event(self, key):
+        self.notice = ''
+        self.copied_until = 0
+        if isinstance(key, tuple):
+            return self.mouse(*key)
+        if self.drag:
+            self.drag = None
+            if key in ('esc', b'\033'):
+                return
+        if self.picker and (key == 'ctrl-c' or self.query is None and key in ('esc', 'left')):
+            return 'back'
+        if self.pane:
+            if key in ('list', 'left'):
+                if key == 'list' or self.pane.handle_left():
+                    self.blur()
+            elif isinstance(key, bytes):
+                self.pane.write(key, raw=not isinstance(key, Paste))
+            return
         if key == 'ctrl-c':
             now = time.monotonic()
             if now < self.quit_until:
@@ -439,33 +526,6 @@ class Browser:
             self.quit_until = now + QUIT_WINDOW
             return
         self.quit_until = 0
-        if isinstance(key, tuple):
-            button, x, y, _ = key
-            if button in (64, 65):
-                if not self.empty and x > self.side:
-                    self.scroll += 3 if button == 64 else -3
-                    return
-                key = 'up' if button == 64 else 'down'
-            elif button == 0:
-                if self.empty:
-                    if x - 1 not in self.launch_columns:
-                        return
-                    if (x - 1, y - 1) in self.shortcuts:
-                        return self.shortcuts[x - 1, y - 1]
-                elif x > self.side:
-                    return 'open' if self.selected else None
-                if y - 1 in self.targets:
-                    j = self.targets[y - 1]
-                    self.choose(j)
-                    then, old = self.click
-                    self.click = time.monotonic(), j
-                    if old == j and self.click[0] - then < .4:
-                        return 'open'
-                elif not self.empty and y == self.size[1] - 1:
-                    return 'new' if x < 10 else 'find' if x < 14 else 'actions'
-                return
-            else:
-                return
         if key in ('up', 'down'):
             self.choose(self.pos + (1 if key == 'down' else -1))
         elif key in ('home', 'end'):

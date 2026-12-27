@@ -10,6 +10,15 @@ SGR = re.compile(r'\x1b\[([0-9;:]*)m')
 CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
 RULES = set(' ━─═╌│┌┐└┘╭╮╰╯┃▀╹')
 DEFAULT = ('', '')
+HIGHLIGHT = ('30;48;5;115', '48;5;115')
+
+
+class WrappedLine(str):
+    """This row continues on the next one. Exclude any painted margin at the wrap."""
+    def __new__(cls, cells, columns, base):
+        line = super().__new__(cls, _render(cells, columns, base))
+        line.content_width = sum(n for _, n, _ in cells)
+        return line
 
 
 def width(c):
@@ -178,7 +187,7 @@ def _fit_height(rows, height):
     keep = iter(gaps)
     for blank, cells in groupby(rows, lambda row: not row):
         if blank:
-            result.extend([[]] * next(keep))
+            result.extend([''] * next(keep))
         else:
             result.extend(cells)
     return result
@@ -195,6 +204,34 @@ def _render(cells, columns, base):
     if base and used < columns:
         parts.extend(('\033[0;' + base + 'm', ' ' * (columns - used)))
     return ''.join(parts) + RESET if parts else ''
+
+
+def select_lines(lines, columns, start, end):
+    """Highlight and copy the same inclusive (row, column) range of the visible grid."""
+    (top, left), (bottom, right) = sorted((start, end))
+    marked, parts = lines.copy(), []
+    for y in range(top, min(bottom + 1, len(lines))):
+        lo = left if y == top else 0
+        hi = right if y == bottom else columns - 1
+        if isinstance(lines[y], WrappedLine):
+            hi = min(hi, lines[y].content_width - 1)
+        row, = _grid(lines[y])
+        selected = []
+        x = 0
+        for j, (glyph, n, _) in enumerate(row):
+            if x > hi or x + n > columns:
+                break
+            # Either half of a wide glyph selects the entire character.
+            if x + n > lo:
+                selected.append(glyph)
+                row[j] = (glyph, n, HIGHLIGHT)
+            x += n
+        marked[y] = _render(row, columns, '')
+        if parts and isinstance(lines[y - 1], WrappedLine):
+            parts[-1] += ''.join(selected)
+        else:
+            parts.append(''.join(selected))
+    return marked, '\n'.join(s.rstrip(' ') for s in parts).strip('\n')
 
 
 def live_lines(raw, columns, height, left=0, top=0):
@@ -224,8 +261,15 @@ def view_lines(raw, columns, height=None):
     base, count = edges.most_common(1)[0]
     if count <= len(grid) // 2:
         base = ''
-    rows = [line for row in grid for line in _fit_row(row, source, columns, base)]
+    rows = []
+    for row in grid:
+        fitted = _fit_row(row, source, columns, base)
+        rows.extend(WrappedLine(cells, columns, base) for cells in fitted[:-1])
+        rows.append(_render(fitted[-1], columns, base) if fitted[-1] else '')
     rows = _fit_height(rows, height)
-    if base and height and len(rows) < height:
-        rows.extend([[]] * (height - len(rows)))
-    return [_render(row, columns, base) for row in rows]
+    if base:
+        blank = _render([], columns, base)
+        rows = [line or blank for line in rows]
+        if height and len(rows) < height:
+            rows.extend([blank] * (height - len(rows)))
+    return rows

@@ -7,7 +7,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if "engine" not in sys.modules:
@@ -123,6 +123,79 @@ class TestScreen(unittest.TestCase):
         self.assertEqual(len(lines), rows)
         self.assertTrue(all(sum(map(width, line)) <= cols for line in lines))
         return lines
+
+    def session_browser(self):
+        browser = Browser()
+        item = dict(id="a", title="Sidebar", kind="codex", state="active", cwd="/tmp")
+        with patch.object(e, "listing", return_value=[item]):
+            browser.index()
+        with patch.object(e, "load", return_value=item), \
+             patch.object(e, "capture", return_value="first 中文\n  second line"):
+            self.render(browser)
+        browser.next_frame = float("inf")
+        return browser
+
+    @patch("screen.subprocess.run")
+    def test_drag_in_preview_freezes_rows_and_preserves_focus(self, run):
+        browser = self.session_browser()
+        events = Input()
+        # Body begins at column 29. Split one mouse report between reads.
+        for chunk in (b"\033[<0;35;4M\033[<32;3", b"6;5M"):
+            for key in events.feed(chunk):
+                self.assertIsNone(browser.event(key))
+        browser.lines = ["new output"]
+        self.assertIn("first 中文", self.render(browser)[3])
+        self.assertIn("48;5;115m中文", browser.frame[3])
+        run.assert_not_called()
+        for key in events.feed(b"\033[<0;36;5m"):
+            self.assertIsNone(browser.event(key))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/pbcopy"])
+        self.assertEqual(run.call_args.kwargs["input"].decode(), "中文\n  second")
+        result = self.render(browser)
+        self.assertIn("Copied", result[1])
+        self.assertIn("new output", result[3])
+        self.assertIsNone(browser.pane)
+        self.assertIsNone(browser.event((0, 29, 4, b"M")))
+        self.assertEqual(browser.event((0, 29, 4, b"m")), "open")
+        run.assert_called_once()
+
+    @patch("screen.subprocess.run")
+    def test_focused_drag_consumes_mouse_only_for_selection(self, run):
+        browser = self.session_browser()
+        pane = browser.pane = Mock(mouse=True, left=2, top=1)
+        def send(data):
+            for key in Input(lambda: True).feed(data):
+                self.assertIsNone(browser.event(key))
+        send(b"\033[<0;36;5M\033[<32;12;4M\033[<0;12;4m")
+        pane.write.assert_not_called()
+        self.assertEqual(run.call_args.kwargs["input"].decode(), "first 中文\n  second")
+        send(b"\033[<0;29;4M\033[<0;29;4m")
+        pane.write.assert_called_once_with(b"\033[<0;3;2M\033[<0;3;2m")
+        send(b"\033[<64;30;5M")
+        pane.write.assert_called_with(b"\033[<64;4;3M")
+        send(b"draft")
+        pane.write.assert_called_with(b"draft", raw=True)
+        self.assertIs(browser.pane, pane)
+        run.assert_called_once()
+
+    @patch("screen.subprocess.run")
+    def test_scrolled_selection_cancellation_and_copy_failure(self, run):
+        browser = self.session_browser()
+        browser.lines = [f"line {n}" for n in range(36)]
+        browser.event((64, 29, 4, b"M"))
+        self.assertIn("line 2", self.render(browser)[3])
+        browser.event((0, 29, 4, b"M"))
+        browser.event("esc")
+        self.assertIsNone(browser.event((0, 35, 4, b"m")))
+        browser.event((0, 50, 4, b"M"))
+        browser.event((0, 60, 4, b"m"))
+        run.assert_not_called()
+        run.side_effect = OSError("no clipboard")
+        browser.event((0, 29, 4, b"M"))
+        browser.event((0, 34, 4, b"m"))
+        self.assertEqual(run.call_args.kwargs["input"], b"line 2")
+        self.assertIn("Copy failed", self.render(browser)[1])
 
     def test_welcome_and_new_share_the_same_compact_list(self):
         welcome, picker = Browser(), Browser(picker="new")

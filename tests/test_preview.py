@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from preview import SGR, _grid, live_lines, view_lines, width
+from preview import SGR, _grid, live_lines, select_lines, view_lines, width
 
 
 def plain(lines):
@@ -12,6 +12,24 @@ def plain(lines):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_select_wide_and_combining_characters_across_styles(self):
+        lines = live_lines('x\033[31m中文\033[0me\u0301  \n\n  下一行', 12, 3)
+        before = lines.copy()
+        for start, end in [((0, 2), (2, 4)), ((2, 4), (0, 2))]:
+            marked, text = select_lines(lines, 12, start, end)
+            self.assertEqual(text, '中文e\u0301\n\n  下一')
+            self.assertEqual(plain(marked), plain(lines))
+            self.assertIn('48;5;115m中文e\u0301', marked[0])
+            self.assertEqual(lines, before)
+
+    def test_copy_rejoins_only_preview_wraps(self):
+        lines = view_lines('abc def中文\nnext', 4)
+        self.assertEqual(plain(lines), ['abc ', 'def', '中文', 'next'])
+        self.assertEqual(select_lines(lines, 4, (0, 1), (3, 1))[1], 'bc def中文\nne')
+        self.assertEqual(select_lines(lines[1:], 4, (0, 1), (1, 1))[1], 'ef中')
+        padded = view_lines('\033[48;5;80m abcdefg中文\n  ', 4)
+        self.assertEqual(select_lines(padded, 4, (0, 0), (2, 3))[1], 'abcdefg中文')
+
     def test_input_grid_preserves_cursor_alignment(self):
         raw = 'header\n\033[31m  一二三\n  \n\033[0m   > abc\n'
         self.assertEqual(plain(live_lines(raw, 8, 4)), ['header', '  一二三', '  ', '   > abc'])
