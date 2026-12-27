@@ -108,6 +108,31 @@ class Linking(unittest.TestCase):
             (engine.ROOT / "other.json").unlink()
             self.assertEqual(self.identify(), "")
 
+    def test_a_later_hd_followup_does_not_identify_a_manual_first_turn(self):
+        # A follows up through hd. B types the same question by hand, then
+        # submits a different follow-up through hd before either ID is known.
+        other = dict(self.item, id="other", target="B",
+                     probe=[engine.revision("补一句"), self.submitted+3])
+        engine.save(other)
+        self.item["probe_peers"] = ["B"]
+        with patch.object(native, "prompt_events", return_value=[
+                ("from_B", self.submitted*1000+326)]):
+            self.assertEqual(self.identify(), "")
+            # B's registration can disappear while a history read is pending.
+            (engine.ROOT / "other.json").unlink()
+            self.assertEqual(self.identify(), "")
+
+    def test_a_peer_with_a_probe_is_still_unlinked_until_its_id_is_known(self):
+        other = dict(self.item, id="other", target="B",
+                     probe=[engine.revision("另一项任务"), self.submitted-5])
+        self.assertEqual(engine.unlinked_peers(self.item, [self.item, other]), {"B"})
+        engine.save(other)
+        with patch.object(native, "prompt_events", return_value=[
+                ("possible", self.submitted*1000+326)]):
+            self.assertEqual(self.identify(), "")
+            engine.save(dict(other, native="different"))
+            self.assertEqual(self.identify(), "possible")
+
     def test_an_unused_welcome_screen_does_not_hide_the_other_reply(self):
         for kind,screen in (
             ("codex", ">_ OpenAI Codex\nTo get started, describe a task or try one of these commands:\n"

@@ -229,7 +229,7 @@ def unlinked_peers(i, entries):
     """Other terminals that could produce the same native history event."""
     return {o["target"] for o in entries if o["target"]!=i["target"]
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
-            and not o["native"] and not o.get("probe")}
+            and not o["native"]}
 
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
     text=clean(text)

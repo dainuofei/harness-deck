@@ -225,7 +225,9 @@ def identify(i):
         # A client may need time to record a key. Only allow that delay
         # when an unlinked sibling couldn't have submitted it instead.
         pending=unlinked_peers(i,others)
-        resolved={o["target"] for o in others if o["native"] or o.get("probe")}
+        # A probe can be a follow-up to a manual turn. It does not tell
+        # us which conversation that terminal has open.
+        resolved={o["target"] for o in others if o["native"]}
         pending.update(set(i.get("probe_peers",()))-resolved)
         if pending:
             end=int(i.get("probe_end",ts)*1000)
