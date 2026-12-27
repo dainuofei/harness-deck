@@ -2,7 +2,8 @@
 import json, re, sqlite3, contextlib, urllib.parse, os
 from datetime import datetime
 from pathlib import Path
-from engine import HOME, ROOT, revision, locked, load, save, compact, items, unlinked_peers
+from engine import (HOME, ROOT, Problem, capture, revision, locked, load, save,
+                    compact, items, unlinked_peers)
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
     "agy":".gemini/antigravity-cli/conversation_summaries.db"}
@@ -181,6 +182,23 @@ def prompt_events(i):
             for ident,msg,when in c.execute(sql,(i["cwd"],(ts-4)*1000,(ts+6)*1000)):
                 if ok(msg): yield ident,when
 
+def welcome_screen(i):
+    """A sibling still on its unused start page has not submitted a turn."""
+    if i["kind"] not in ("codex","opencode"): return False
+    try:
+        lines=[line.strip() for line in capture(i,join=True).splitlines() if line.strip()]
+    except (OSError,Problem):
+        return False
+    if not lines: return False
+    if i["kind"]=="codex":
+        return (lines[0].startswith(">_ OpenAI Codex")
+                and any(s.startswith("To get started, describe a task") for s in lines)
+                and [s for s in lines if s.startswith("›")]==["› Ask Codex to do anything"])
+    # A title tab can appear as soon as another window creates a session.
+    if lines[0].endswith("+ New session"): lines=lines[1:]
+    return (len(lines)>4 and lines[0]=="▄" and lines[1].startswith("█▀▀█")
+            and any(s.startswith(("┃  Ask anything…","┃  Ask anything...")) for s in lines))
+
 def identify(i):
     """Bind only a unique, timely input from this terminal's project."""
     if not i.get("probe"): return i
@@ -212,7 +230,9 @@ def identify(i):
         if pending:
             end=int(i.get("probe_end",ts)*1000)
             if not any(uid in found and start<=t<=end for uid,t in events):
-                found.clear()
+                pending.difference_update(o["target"] for o in others
+                                          if o["target"] in pending and welcome_screen(o))
+                if pending: found.clear()
         occupied=any(o["native"] in found or (o.get("probe") and
                      o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)
         if len(found)==1 and not occupied:

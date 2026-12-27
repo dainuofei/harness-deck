@@ -28,6 +28,7 @@ class Linking(unittest.TestCase):
         home = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         stack.enter_context(patch.object(native, "HOME", home))
         stack.enter_context(patch.object(engine, "ROOT", home / "registration"))
+        self.screen = stack.enter_context(patch.object(native, "capture", return_value=""))
         engine.ROOT.mkdir()
         self.item = dict(id="desk", kind="codex", native="", cwd=str(home), target="A",
                          created=self.submitted-60, probe_end=self.submitted+.005,
@@ -106,6 +107,27 @@ class Linking(unittest.TestCase):
             self.item["probe_peers"] = ["B"]
             (engine.ROOT / "other.json").unlink()
             self.assertEqual(self.identify(), "")
+
+    def test_an_unused_welcome_screen_does_not_hide_the_other_reply(self):
+        for kind,screen in (
+            ("codex", ">_ OpenAI Codex\nTo get started, describe a task or try one of these commands:\n"
+                      "› Ask Codex to do anything"),
+            ("opencode", "   ▄\n  █▀▀█ █▀▀█\n  █  █\n  ▀▀▀▀\n   ┃  Ask anything…"),
+            ("opencode", "  • Sample     + New session\n▄\n█▀▀█\n█  █\n▀▀▀▀\n┃  Ask anything…"),
+        ):
+            with self.subTest(kind=kind), patch.object(native, "prompt_events",
+                                                       return_value=[("mine",self.submitted*1000+50)]):
+                self.item.update(kind=kind, probe_peers=["B"])
+                other = dict(self.item, id="other", target="B")
+                del other["probe"]
+                engine.save(other)
+                self.screen.return_value = screen
+                self.assertEqual(self.identify(), "mine")
+                self.screen.return_value = "› 已提问\n"+screen
+                self.assertEqual(self.identify(), "")
+                self.screen.side_effect = engine.Problem("no longer available")
+                self.assertEqual(self.identify(), "")
+                self.screen.side_effect = None
 
     def test_recheck_old_automatic_link_but_never_change_explicit_resume(self):
         self.item["native"] = "earlier"
