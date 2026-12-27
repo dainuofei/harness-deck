@@ -121,6 +121,31 @@ class Test(unittest.TestCase):
         e.press("desk",["Escape"])
         self.assertIn("CANCELLED",e.read("desk")["text"])
         self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
+
+    def test_wrapped_busy_hint_uses_logical_lines_but_keeps_screen_revision(self):
+        text="Processing sample 1 of 3 · Esc to interrupt"
+        e.tm("resize-window","-t","="+self.target+":","-x","32","-y","12")
+        e.tm("send-keys","-t","="+self.target+":","-l",text)
+        self.assertEqual(e.wait(["desk"],timeout=2,until="interrupt")[0]["event"],"match")
+        plain=e.read("desk")
+        raw=e.read("desk",raw=True)
+        self.assertIn("Esc t\no interrupt",plain["text"])
+        self.assertIn(text,raw["text"])
+        self.assertEqual(raw["rev"],e.revision(e.capture(self.i)))
+        self.assertEqual(plain["rev"],raw["rev"])
+        result=deck.execute(deck.parser().parse_args(["result","desk"]))
+        for row in (plain,raw,result,e.listing(True)[0]):
+            self.assertEqual(row["state"],"busy")
+        self.assertEqual(e.wait(["desk"],idle=0,timeout=0)[0]["event"],"timeout")
+        with self.assertRaisesRegex(e.Problem,"正在生成"):
+            e.send("desk","not sent")
+
+    def test_explicit_line_break_does_not_form_a_busy_hint(self):
+        e.tm("send-keys","-t","="+self.target+":","-l","Esc t\ro interrupt")
+        self.assertEqual(e.wait(["desk"],timeout=2,until="interrupt")[0]["event"],"match")
+        self.assertIn("Esc t\no interrupt",e.read("desk",raw=True)["text"])
+        self.assertNotEqual(e.read("desk")["state"],"busy")
+
     @contextlib.contextmanager
     def browser(self, name="tty", *args):
         outer=["/opt/homebrew/bin/tmux","-L",e.SUITE+"-"+name,"-f","/dev/null"]

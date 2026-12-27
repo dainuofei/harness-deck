@@ -90,8 +90,8 @@ def execute(a):
     if op=="result":
         i=native.identify(load(a.id))
         p=panes().get(i["target"])
-        s=capture(i) if p else ""
-        state=status(i,p,s)
+        s,joined=screen_pair(i) if p else ("","")
+        state=status(i,p,joined)
         got=native.result(i)
         if got:
             source,text=got

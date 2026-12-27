@@ -143,6 +143,17 @@ def capture(i,history=0,color=False,join=False):
     text=tm("capture-pane","-p",*opts,"-t","="+i["target"]+":")
     return text if color else text.rstrip("\n")
 
+def screen_pair(i):
+    """One tmux round trip for the physical grid and its soft-wrapped lines."""
+    target="="+i["target"]+":"
+    # Use the height from this snapshot, not a potentially stale list-panes.
+    data=tm("display-message","-p","-t",target,"#{pane_height}",";",
+            "capture-pane","-p","-t",target,";",
+            "capture-pane","-p","-J","-t",target)
+    height,_,body=data.partition("\n")
+    rows=body.split("\n",int(height))
+    return "\n".join(rows[:-1]).rstrip("\n"),rows[-1].rstrip("\n")
+
 def revision(s):
     return hashlib.blake2s(s.encode(),digest_size=6).hexdigest()
 
@@ -167,7 +178,7 @@ def listing(details=False):
         p=live.get(i["target"])
         state="ended" if not p or p["dead"] else "active"
         if details and p and not p["dead"]:
-            try: state=status(i,p,capture(i))
+            try: state=status(i,p,capture(i,join=True))
             except Problem: pass
         out.append({k:i[k] for k in ("id","kind","title","cwd","created","native","model")}|
                    dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
@@ -206,8 +217,8 @@ def send(key,text,timeout=18,queue=False,expected=None):
         with locked():
             i=load(key)
             p=getpane(i)
-            s=capture(i)
-            state=status(i,p,s)
+            s,joined=screen_pair(i)
+            state=status(i,p,joined)
             if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
@@ -231,9 +242,9 @@ def press(key,keys,expected=None):
     with locked():
         i=load(key)
         p=getpane(i)
-        s=capture(i)
+        s,joined=screen_pair(i)
         if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
-        if status(i,p,s)=="attention" and any(x not in ("Escape","C-c") for x in keys):
+        if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
         tm("send-keys","-c","","-t","="+i["target"]+":",*keys)
 
@@ -256,9 +267,9 @@ def read(key,history=0,delta=False,raw=False,lines=24):
     with locked():
         i=load(key)
         p=getpane(i,allow_dead=True)
-        screen=capture(i)
+        screen,joined=screen_pair(i)
         if p["dead"] and not raw and not history: history=EXIT_HISTORY
-        s=capture(i,history,join=True) if history or raw else screen
+        s=capture(i,history,join=True) if history else joined if raw else screen
         rev=revision(screen)
         if not raw: s=compact(s)
         if delta:
@@ -269,7 +280,7 @@ def read(key,history=0,delta=False,raw=False,lines=24):
             s="\n".join(v for op,_,_,j,k in difflib.SequenceMatcher(None,old,rows,autojunk=False).get_opcodes()
                         if op in ("insert","replace") for v in rows[j:k])
         if lines>0: s="\n".join(s.splitlines()[-lines:])
-        return dict(id=key,state=status(i,p,screen),rev=rev,text=s)
+        return dict(id=key,state=status(i,p,joined),rev=rev,text=s)
 
 def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
     """Return observed events, never claim task success from silence."""
@@ -284,9 +295,9 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             if k in seen and time.monotonic()>=deadline: break
             i=load(k)
             p=live.get(i["target"])
-            s=capture(i) if p else ""
+            s,joined=screen_pair(i) if p else ("","")
             rev=revision(s)
-            state=status(i,p,s)
+            state=status(i,p,joined)
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
             # tmux IO can itself take us past the deadline, even mid-poll.

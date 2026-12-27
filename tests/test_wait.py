@@ -21,7 +21,7 @@ class WaitDeadline(unittest.TestCase):
         live = {k: dict(dead=False, paste=True, activity=0) for k in self.frames}
         for attr, value in (
             ("time", self), ("panes", lambda: live),
-            ("load", lambda key: dict(target=key)), ("capture", self.capture),
+            ("load", lambda key: dict(target=key)), ("screen_pair", self.capture),
         ):
             mock = patch.object(e, attr, value)
             mock.start()
@@ -43,7 +43,8 @@ class WaitDeadline(unittest.TestCase):
         self.polls.append((key, self.now))
         self.now += self.read_cost
         at, text = self.frames[key]
-        return text if self.now >= at else "working"
+        frame = text if self.now >= at else "working"
+        return frame, frame
 
     def events(self, *keys, **opts):
         return {r["id"]: r["event"] for r in e.wait(keys, **opts)}
