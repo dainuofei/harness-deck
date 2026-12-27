@@ -15,7 +15,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0, str(ROOT / "core"))
 import engine as e
 import tui
-from screen import Browser, Input, SGR, clip, view_lines
+from screen import Browser, Input, Paste, SGR, clip, view_lines
 
 class TestScreen(unittest.TestCase):
     def test_input(self):
@@ -24,11 +24,29 @@ class TestScreen(unittest.TestCase):
         self.assertEqual(list(events.feed(b"B\033[A\033[C\033[D")), ["down","up","right","left"])
         self.assertEqual(list(events.feed(b"\033[200~tdq\r\033[201~")), [])
         self.assertEqual(list(events.feed("中文".encode())), ["中", "文"])
-        self.assertEqual(list(events.feed(b"\x1d\x1b[91;")), ["take-control"])
-        self.assertEqual(list(events.feed(b"5u")), ["release-control"])
-        self.assertEqual(list(events.feed(b"\x1b[93;5u\x1b[27;5;91~")), ["take-control", "release-control"])
         self.assertEqual(list(events.feed(b"\x1b")), [])
         self.assertEqual(list(events.feed(b"")), ["esc"])
+
+    def test_input_switches_mid_read(self):
+        focused = False
+        events = Input(lambda: focused)
+        stream = events.feed(b"\033[Cndq\x03\r\033[A\033[1;2D\033[Dd")
+        self.assertEqual(next(stream), "right")
+        focused = True
+        self.assertEqual(next(stream), b"ndq\x03\r")
+        self.assertEqual(next(stream), b"\033[A")
+        self.assertEqual(next(stream), b"\033[D")
+        self.assertEqual(next(stream), "left")
+        focused = False
+        self.assertEqual(list(stream), ["d"])
+        focused = True
+        self.assertEqual(list(events.feed(b"\033[")), [])
+        self.assertEqual(list(events.feed(b"D\033O")), ["left"])
+        self.assertEqual(list(events.feed(b"D\033[20")), ["left"])
+        self.assertEqual(list(events.feed(b"0~\033[D\n\x03\033[20")), [])
+        data, = events.feed(b"1~")
+        self.assertIsInstance(data, Paste)
+        self.assertEqual(data, b"\033[D\n\x03")
 
     def test_ctrl_c_requires_two_consecutive_presses(self):
         browser = Browser()
@@ -43,6 +61,9 @@ class TestScreen(unittest.TestCase):
             self.assertEqual(press(b"x\x03"), [None, None])
             clock.return_value = 13
             self.assertEqual(press(b"\x1b[27;5;99~"), ["quit"])
+        # Start a new browser after quitting. The fake clock and the real
+        # monotonic clock may have different origins on macOS.
+        browser = Browser()
         self.assertEqual(press(b"\x1b[200~\x03\x03\x1b[201~"), [])
         self.assertEqual(press(b"\x03\x03"), [None, "quit"])
 
@@ -81,6 +102,16 @@ class TestScreen(unittest.TestCase):
             return subprocess.check_output(outer + list(args), text=True)
         def key(*keys):
             run("send-keys", "-t", "ui", *keys)
+        def check_grid(item, width, height, offset):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                pane = e.getpane(item)
+                pos = run("display-message","-p","-t","ui","#{cursor_x} #{cursor_y} #{cursor_flag}")
+                if (pane["cols"], pane["rows"]) == (width, height) and \
+                        pos.strip() == f'{pane["x"] + offset} {pane["y"] + 3} 1':
+                    return
+                time.sleep(.04)
+            self.fail(f"Grid or cursor mismatch: {pane} vs {pos}")
         def wait(want, absent="not-present"):
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
@@ -94,7 +125,7 @@ class TestScreen(unittest.TestCase):
             e.tm("new-session","-d","-s",target,"-x","142","-y","37",
                  sys.executable,"-u","-c",
                  "import sys,tty;tty.setraw(0);print('\\033[?2004h'+sys.argv[1]);exec('while True: print(sys.stdin.read(1),end=\"\")')", text)
-            i = dict(kind="codex",cwd=str(e.ROOT),title=title,target=target,manual=False,id=k,
+            i = dict(kind="codex",cwd=str(e.ROOT),title=title,target=target,id=k,
                      model="",native="",created=time.time())
             e.save(i)
             e.label(i)
@@ -122,18 +153,30 @@ class TestScreen(unittest.TestCase):
             for item in (a,b):
                 p = e.getpane(item)
                 self.assertEqual((p["cols"],p["rows"],p["attached"]), (142,37,0))
-                self.assertFalse(e.load(item["id"])["manual"])
+                self.assertNotIn("manual", e.load(item["id"]))
             run("resize-window","-t","ui","-x","82","-y","18")
             wait("任务 B")
-            key("Right")
-            wait("Ctrl+]  take")
-            key("x", "Down")
+            key("Right", "x")
+            self.assertIn("Sessions",wait("LIVE_UPDATEx"))
+            self.assertIn("任务 A",wait("← List"))
+            key("n","?","d")
+            wait("LIVE_UPDATExn?d")
+            check_grid(b, 59, 15, 21)
+            self.assertNotIn("xn?d",e.capture(a))
+            run("resize-window","-t","ui","-x","118","-y","34")
+            wait("← List")
+            check_grid(b, 88, 31, 28)
+            key("Left","Down")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
-            self.assertNotIn("x", e.capture(b))
             key("Up")
-            wait("LIVE_UPDATE","FIRST_PREVIEW")
-            key("Escape")
-            wait("Sessions")
+            wait("LIVE_UPDATExn?d","FIRST_PREVIEW")
+            wait("→ Input")
+            key("-l", "\033[C-B\033[D\033[B\033[C-A\033[D")
+            wait("-A","← List")
+            self.assertTrue(e.capture(a).endswith("-A"))
+            self.assertTrue(e.capture(b).endswith("-B"))
+            key("Up")
+            wait("LIVE_UPDATExn?d-B")
             key("q","C-d","Escape")
             key("?")
             wait("Actions","Quit")
@@ -146,8 +189,9 @@ class TestScreen(unittest.TestCase):
             key("/","任务 A")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
             key("Right")
-            wait("Ctrl+]  take")
-            key("Escape")
+            wait("← List","任务 B")
+            key("Left")
+            wait("→ Input")
             wait("/ 任务 A","任务 B")
             key("C-c")
             wait("Ctrl+C again","SECOND_PREVIEW")

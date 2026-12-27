@@ -1,4 +1,4 @@
-"""Read-only session browser. Rendering and keystrokes stay on the local tty."""
+"""Two-pane session browser. Only the focused pane receives keyboard input."""
 import contextlib
 import os
 import re
@@ -9,21 +9,19 @@ import time
 import tty
 
 import engine as e
+from pane import Pane
 from preview import CONTROL, RESET, SGR, view_lines, width
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
-STATES = {"manual": ("manual", 222), "attention": ("confirm", 215), "error": ("error", 203),
+STATES = {"attention": ("confirm", 215), "error": ("error", 203),
           "busy": ("busy", 114), "active": ("live", 115), "quiet": ("idle", 245),
           "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
 ACCENT = 115
 QUIT_WINDOW = 2.0
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
-        # Ghostty distinguishes Ctrl+[ from Escape with an extended key.
-        b'\x1d': 'take-control', b'\x1b[93;5u': 'take-control', b'\x1b[27;5;93~': 'take-control',
-        b'\x1b[91;5u': 'release-control', b'\x1b[27;5;91~': 'release-control',
-        b'\x1bOQ': 'take', b'\x1b[12~': 'take', b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
+        b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
         b'\x1b[H': 'home', b'\x1b[F': 'end', b'\r': 'right', b'\n': 'right',
         b'\x03': 'ctrl-c', b'\x1b[99;5u': 'ctrl-c', b'\x1b[27;5;99~': 'ctrl-c',
         b'\x7f': 'erase', b'\x08': 'erase'}
@@ -70,33 +68,66 @@ def terminal():
         sys.stdout.flush()
 
 
+class Paste(bytes):
+    """A bracketed paste must never be interpreted as browser shortcuts."""
+
+
 class Input:
     """Handle coalesced arrows, split escape sequences and UTF-8 search text."""
-    def __init__(self):
+    def __init__(self, focused=lambda: False):
+        self.focused = focused
         self.buf = b''
-        self.paste = False
+        self.paste = None
+        self.deadline = 0
 
     def feed(self, raw):
+        # Output from the session may wake select() while an escape sequence
+        # is still arriving. Only a timeout since the last key flushes it.
+        self.deadline = time.monotonic() + .04
         self.buf += raw
         while self.buf:
             b = self.buf
-            if self.paste:
+            if self.paste is not None:
                 pos = b.find(b'\033[201~')
                 if pos < 0:
+                    if self.focused():
+                        self.paste.extend(b[:-5])
                     self.buf = b[-5:]
                     return
+                if self.focused():
+                    self.paste.extend(b[:pos])
                 self.buf = b[pos + 6:]
-                self.paste = False
+                data, self.paste = self.paste, None
+                if self.focused() and data:
+                    yield Paste(data)
                 continue
             if b.startswith(b'\033[200~'):
-                self.paste = True
+                self.paste = bytearray()
                 self.buf = b[6:]
                 continue
             m = MOUSE.match(b)
             if m:
                 self.buf = b[m.end():]
-                if m[4] == b'M':
-                    yield tuple(map(int, m.group(1, 2, 3)))
+                if m[4] == b'M' or self.focused():
+                    yield (*map(int, m.group(1, 2, 3)), m[4])
+                continue
+            # Recheck after each yield: one tty read can contain Right, text,
+            # Left and a list shortcut. Preserve native keys and UTF-8 bytes.
+            if self.focused():
+                if raw and len(b) < 48 and (b in (b'\033', b'\033O') or
+                                           re.fullmatch(rb'\033\[[0-9:;<]*', b)):
+                    return
+                seq = re.match(rb'\033(?:\[[0-9:;<]*[A-Za-z~]|O[A-Z])', b)
+                n = seq.end() if seq else b.find(b'\033', 1)
+                if n < 0:
+                    n = len(b)
+                key, self.buf = b[:n], b[n:]
+                if key in (b'\033[D', b'\033OD'):
+                    yield 'left'
+                elif key == b'\033[1;2D':
+                    yield b'\033[D'
+                else:
+                    yield key
                 continue
             seq = next((k for k in KEYS if b.startswith(k)), None)
             if seq:
@@ -135,6 +166,8 @@ class Browser:
         self.click = (0, -1)
         self.size = None
         self.title = None
+        self.pane = None
+        self.cursor = None
 
     def index(self):
         # Only the selected terminal is sampled at the interactive frame rate.
@@ -155,12 +188,36 @@ class Browser:
         self.pos = pos % len(self.shown) if self.shown else 0
         key = self.shown[self.pos]['id'] if self.shown else ''
         if key != self.selected:
+            self.blur()
             self.scroll = 0
             self.next_frame = 0
             self.cache = None
             self.selected = key
 
+    def focus(self):
+        if self.size[0] < 46 or self.size[1] < 8:
+            return
+        item = e.load(self.selected)
+        e.getpane(item)
+        self.pane = Pane(item, self.body_width, self.size[1] - 3)
+        self.click = (0, -1)
+        self.scroll = self.next_frame = self.quit_until = 0
+        self.notice = ''
+
+    def blur(self):
+        if self.pane:
+            self.pane.close()
+            self.pane = self.cache = None
+            self.next_frame = self.next_index = 0
+
     def sample(self):
+        if self.pane:
+            try:
+                self.lines = self.pane.snapshot(self.body_width, self.size[1] - 3)
+                self.next_frame = time.monotonic() + .35
+                return
+            except (e.Problem, OSError):
+                self.blur()
         self.next_frame = time.monotonic() + .16
         if not self.selected or self.selected.startswith('+'):
             self.lines = []
@@ -186,6 +243,11 @@ class Browser:
             self.next_frame = 0
             self.side = max(14, min(28, cols // 5 + 2))
             self.body_width = max(1, cols - self.side - 5)
+            if self.pane:
+                if cols < 46 or rows < 8:
+                    self.blur()
+                else:
+                    self.pane.resize(self.body_width, rows - 3)
         if time.monotonic() >= self.next_frame:
             self.sample()
         height = max(1, rows - 3)
@@ -196,7 +258,7 @@ class Browser:
         left, right = {}, {}
         self.targets = {}
         empty = self.entries[0]['state'] == 'new'
-        left[1] = '  ' + paint('New session' if empty else 'Sessions', 253, True)
+        left[1] = '  ' + paint('New session' if empty else 'Sessions', 245 if self.pane else ACCENT, True)
         if not empty:
             left[1] += paint('  ' + str(len(self.entries)), 244)
         for j in range(self.first, min(len(self.shown), self.first + count)):
@@ -204,7 +266,7 @@ class Browser:
             k = item['kind']
             y = 3 + (j - self.first) * stride
             focus = j == self.pos
-            mark = paint('▎ ', ACCENT, True) if focus else '  '
+            mark = paint('▎ ', 244 if self.pane else ACCENT, True) if focus else '  '
             title = clip(item['title'], self.side - 4)
             left[y] = mark + paint(title, PALETTE[k] if empty and focus else 255 if focus else 249, focus)
             self.targets[y] = j
@@ -221,6 +283,8 @@ class Browser:
             left[rows - 2] = '  ' + paint(hint, 222)
         elif self.query is not None:
             left[rows - 2] = '  ' + paint('/ ', ACCENT) + clip(self.query, self.side - 6) + paint('▏', ACCENT)
+        elif self.pane:
+            left[rows - 2] = '  ' + paint('Shift+← cursor' if self.side >= 17 else 'Shift+←', 245)
         else:
             left[rows - 2] = '  ' + paint('h history    ?' if empty else '+ new   /   ?', 245)
         if not self.shown:
@@ -228,10 +292,11 @@ class Browser:
         elif not empty:
             i = self.shown[self.pos]
             k = i['kind']
-            head = i['id']
-            head = clip(head, max(5, self.body_width // 2))
-            right[1] = paint(head, PALETTE[k], True) + paint('   ' + clip(shortpath(i['cwd']),
-                                  self.body_width - len(head) - 3), 244)
+            hint_key = '← List' if self.pane else '→ Input' if i['state'] != 'ended' else '→ Resume'
+            head = clip(i['id'], max(5, self.body_width // 2))
+            path = clip(shortpath(i['cwd']), self.body_width - len(head) - len(hint_key) - 5)
+            right[1] = (paint(hint_key, ACCENT if self.pane else 249, bool(self.pane)) +
+                        paint('   ' + head, PALETTE[k], True) + paint('  ' + path, 244))
             self.scroll = max(0, min(len(self.lines) - height, self.scroll))
             finish = len(self.lines) - self.scroll
             for y, line in enumerate(self.lines[max(0, finish - height):finish], 3):
@@ -260,7 +325,7 @@ class Browser:
                     row = paint(clip(self.notice, cols - 1), 215)
             else:
                 row = (left.get(y, '') + RESET + '\033[' + str(self.side + 1) + 'G' +
-                       paint('│', 238) + '  ' + right.get(y, '') + RESET)
+                       paint('│', ACCENT if self.pane else 238) + '  ' + right.get(y, '') + RESET)
             frame.append(row)
         changes = [f'\033[{y+1};1H\033[2K' + row for y, row in enumerate(frame)
                    if y >= len(self.frame) or row != self.frame[y]]
@@ -268,13 +333,37 @@ class Browser:
         if self.title != title:
             changes.insert(0, '\033]2;' + title + '\007')
             self.title = title
-        if changes:
-            sys.stdout.write('\033[?2026h' + ''.join(changes) + '\033[?2026l')
+        cursor = self.pane.cursor if self.pane else None
+        if changes or cursor != self.cursor:
+            self.cursor = cursor
+            if cursor is not None:
+                x, y = cursor
+                changes.append(f'\033[{y+4};{x+self.side+4}H\033[?25h')
+            sys.stdout.write('\033[?2026h\033[?25l' + ''.join(changes) + '\033[?2026l')
             sys.stdout.flush()
         self.frame = frame
 
     def event(self, key):
         self.notice = ''
+        if self.pane:
+            if key == 'left':
+                self.blur()
+                return
+            if isinstance(key, bytes):
+                self.pane.write(key, raw=not isinstance(key, Paste))
+                return
+            button, x, y, action = key
+            if x > self.side:
+                if self.pane.mouse and self.side + 4 <= x <= self.side + 3 + self.body_width and y >= 4:
+                    x += self.pane.left - self.side - 3
+                    y += self.pane.top - 3
+                    self.pane.write(f'\033[<{button};{x};{y}'.encode() + action)
+                return
+            if button != 0 or action != b'M':
+                return
+            self.blur()
+            if y - 1 not in self.targets:
+                return
         if key == 'ctrl-c':
             now = time.monotonic()
             if now < self.quit_until:
@@ -283,7 +372,7 @@ class Browser:
             return
         self.quit_until = 0
         if isinstance(key, tuple):
-            button, x, y = key
+            button, x, y, _ = key
             if self.empty:
                 x = max(1, x - max(0, (self.size[0] - 28) // 2))
                 if y == self.size[1] - 1 and button == 0:
@@ -293,6 +382,8 @@ class Browser:
                     self.scroll += 3 if button == 64 else -3
                     return
                 key = 'up' if button == 64 else 'down'
+            elif button == 0 and x > self.side and not self.empty and self.selected:
+                return 'open'
             elif button == 0 and x <= self.side:
                 if y - 1 in self.targets:
                     j = self.targets[y - 1]
@@ -306,10 +397,6 @@ class Browser:
                 return
             else:
                 return
-        if key in ('take-control', 'release-control'):
-            if self.selected and not self.selected.startswith('+'):
-                return 'take' if key == 'take-control' else 'release'
-            return
         if key in ('up', 'down'):
             self.choose(self.pos + (1 if key == 'down' else -1))
         elif key in ('home', 'end'):
@@ -332,22 +419,41 @@ class Browser:
             self.choose(self.pos + (1 if key == 'j' else -1))
         else:
             return {'n': 'new', '+': 'new', 'h': 'history',
-                    't': 'take', 'take': 'take', 'r': 'release', 'e': 'rename', 'd': 'close',
+                    'e': 'rename', 'd': 'close',
                     '?': 'actions'}.get(key)
 
-    def run(self):
-        events = Input()
-        with terminal() as fd:
+    def run(self, focus=False):
+        events = Input(lambda: self.pane is not None)
+        with terminal() as fd, contextlib.ExitStack() as cleanup:
+            cleanup.callback(self.blur)
+            if focus:
+                selected = self.selected
+                self.index()
+                self.draw()
+                if self.selected == selected:
+                    self.focus()
             while True:
                 if time.monotonic() >= self.next_index:
                     self.index()
                 self.draw()
-                wait = .04 if events.buf and not events.paste else .12
-                if select.select([fd], [], [], wait)[0]:
+                pending = bool(events.buf) and events.paste is None
+                deadline = events.deadline if pending else time.monotonic() + .12
+                readers = [fd]
+                if self.pane:
+                    readers.append(self.pane)
+                    deadline = min(deadline, self.next_frame)
+                ready = select.select(readers, [], [], max(0, deadline - time.monotonic()))[0]
+                if self.pane in ready:
+                    if self.pane.changed():
+                        self.next_frame = min(self.next_frame, time.monotonic() + .012)
+                    else:
+                        self.blur()
+                        continue
+                if fd in ready:
                     raw = os.read(fd, 4096)
                     if not raw:
                         return 'quit', self.selected
-                elif events.buf and not events.paste:
+                elif pending and time.monotonic() >= events.deadline:
                     raw = b''
                 else:
                     continue
@@ -355,5 +461,7 @@ class Browser:
                     op = self.event(key)
                     if op == 'find':
                         self.query = ''
+                    elif op == 'open' and self.shown[self.pos]['state'] not in ('new', 'ended'):
+                        self.focus()
                     elif op:
                         return op, self.selected

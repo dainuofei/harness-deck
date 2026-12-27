@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from preview import SGR, _grid, view_lines, width
+from preview import SGR, _grid, live_lines, view_lines, width
 
 
 def plain(lines):
@@ -12,6 +12,11 @@ def plain(lines):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_input_grid_preserves_cursor_alignment(self):
+        raw = 'header\n\033[31m  一二三\n  \n\033[0m   > abc\n'
+        self.assertEqual(plain(live_lines(raw, 8, 4)), ['header', '  一二三', '  ', '   > abc'])
+        self.assertEqual(plain(live_lines(raw, 5, 3, left=3, top=1)), [' 二三', '', '> abc'])
+
     def test_painted_grid_at_multiple_sizes(self):
         # tmux carries SGR state across lines. The logo and box use different
         # margins. The first logo row contains a single pixel near the right.

@@ -13,8 +13,8 @@ def parser():
         return a
     cmd("open","在 Ghostty 新窗口打开 TUI",False)
     cmd("tui","在本终端打开会话列表",False)
-    cmd("view","全屏只读观察")
-    cmd("take","在当前终端接管")
+    cmd("view","在列表中选中会话并预览")
+    cmd("take","打开会话并聚焦右侧输入")
     cmd("doctor","检查本机可执行文件",False)
     cmd("list","列出会话和界面状态",False)
     a=cmd("new","新建或恢复原生会话",False)
@@ -43,7 +43,7 @@ def parser():
             a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
             a.add_argument("--queue",action="store_true",help="有意向忙碌中的原生 TUI 输入")
         if op=="key": a.add_argument("keys",nargs="+",choices=KEYS)
-    a=cmd("wait","本地等待界面稳定、人工接管、弹窗或匹配",False)
+    a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
     a.add_argument("ids",nargs="+")
     a.add_argument("--timeout",type=float,default=90)
     a.add_argument("--idle",type=float,default=3)
@@ -130,7 +130,7 @@ if __name__=="__main__":
                 key=sys.argv[2]
                 if key.startswith("+"): print(key[1:])
                 else: print(capture(load(key)))
-            elif sys.argv[1] in ("view","take") and len(sys.argv)==3: tui.attach(sys.argv[2],sys.argv[1]=="take")
+            elif sys.argv[1] in ("view","take") and len(sys.argv)==3: tui.menu(sys.argv[2],focus=sys.argv[1]=="take")
             else: parser().print_help()
             sys.exit(0)
         args=parser().parse_args()

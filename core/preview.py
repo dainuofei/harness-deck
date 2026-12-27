@@ -1,4 +1,4 @@
-"""Fit an ANSI terminal grid into a read-only viewport without resizing the PTY."""
+"""Render the exact input grid or fit a preview without resizing the PTY."""
 from collections import Counter
 from itertools import groupby
 import heapq
@@ -176,6 +176,23 @@ def _render(cells, columns, base):
     if base and used < columns:
         parts.extend(('\033[0;' + base + 'm', ' ' * (columns - used)))
     return ''.join(parts) + RESET if parts else ''
+
+
+def live_lines(raw, columns, height, left=0, top=0):
+    """Keep the cursor and text aligned, even if another client has a larger grid."""
+    lines = []
+    for row in _grid(raw)[top:top + height]:
+        if left:
+            x = 0
+            for index, (_, n, _) in enumerate(row):
+                x += n
+                if x >= left:
+                    row = [(' ', 1, DEFAULT)] * (x - left) + row[index + 1:]
+                    break
+            else:
+                row = []
+        lines.append(_render(row, columns, ''))
+    return lines
 
 
 def view_lines(raw, columns, height=None):

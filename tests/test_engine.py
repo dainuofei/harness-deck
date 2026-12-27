@@ -1,5 +1,5 @@
 """Offline integration test against a fresh, isolated tty. No inference or user project."""
-import contextlib, os, sys, time, uuid, unittest, subprocess, shutil
+import contextlib, json, os, sys, time, uuid, unittest, subprocess, shutil
 from pathlib import Path
 if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
@@ -25,7 +25,7 @@ class Test(unittest.TestCase):
         e.init()
         self.target="hd-"+uuid.uuid4().hex
         e.tm("new-session","-d","-s",self.target,"-x","112","-y","36",sys.executable,"-c",TEST)
-        self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,manual=False,title="test",cwd=str(e.ROOT),model="",native="")
+        self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,title="test",cwd=str(e.ROOT),model="",native="")
         e.save(self.i)
         self.assertEqual(e.wait(["desk"],timeout=3,until="READY")[0]["event"],"match")
     def tearDown(self):
@@ -54,7 +54,7 @@ class Test(unittest.TestCase):
         self.assertIn("CANCELLED",e.read("desk")["text"])
         self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
     @contextlib.contextmanager
-    def browser(self, name="tty"):
+    def browser(self, name="tty", *args):
         outer=["/opt/homebrew/bin/tmux","-L",e.SUITE+"-"+name,"-f","/dev/null"]
         def run(*args):
             return subprocess.check_output(outer+list(args),text=True)
@@ -63,34 +63,24 @@ class Test(unittest.TestCase):
             end=time.monotonic()+5
             while time.monotonic()<end:
                 s=run("capture-pane","-t","screen","-p")
-                if needle in s: return
+                if needle in s: return s
                 time.sleep(.1)
             self.fail(f"{needle} not visible. {s}")
         try:
-            run("new-session","-d","-s","screen","-x","119","-y","34","env","-u","TMUX","-u","TMUX_PANE","TERM=xterm-256color",str(ROOTDIR/"core/hdeck"))
+            run("new-session","-d","-s","screen","-x","119","-y","34","env","-u","TMUX","-u","TMUX_PANE","TERM=xterm-256color",str(ROOTDIR/"core/hdeck"),*args)
             run("set-option","-g","status","off")
             until("READY")
             yield key,until
         finally:
             subprocess.run(outer+["kill-server"],capture_output=True)
 
-    def assert_close_blocked(self):
-        result=subprocess.run([str(ROOTDIR/"core/hdeck"),"close","desk","--yes","--json"],
-                              text=True,capture_output=True,timeout=5)
-        self.assertEqual(result.returncode,2)
-        self.assertIn("查看或接管中",result.stdout)
-        self.assertIn(self.target,e.panes())
-
-    def test_manual_delete_from_list(self):
-        e.handoff("desk",True)
+    def test_delete_from_list(self):
         e.read("desk",delta=True)
         with self.browser() as (key,until):
             key("d")
             until("End test?")
-            self.assert_close_blocked()
             key("Enter")  # Cancel is the default.
             until("Sessions")
-            self.assertTrue(e.load("desk")["manual"])
             self.assertIn("READY",e.capture(self.i))
             key("d")
             until("End test?")
@@ -104,9 +94,7 @@ class Test(unittest.TestCase):
     def test_confirmed_close_with_viewer(self):
         with self.browser("viewer") as (view,seen), self.browser() as (key,until):
             view("Right")
-            seen("Ctrl+]  take")
-            self.assertFalse(e.load("desk")["manual"])
-            self.assert_close_blocked()
+            seen("← List")
             key("d")
             until("End test in all windows?")
             key("Down","Right")
@@ -115,74 +103,79 @@ class Test(unittest.TestCase):
             self.assertNotIn(self.target,e.panes())
 
     def test_close_confirmation_is_bound_to_original_session(self):
-        e.handoff("desk",True)
         with self.assertRaisesRegex(e.Problem,"会话已更换"):
             e.remove("desk",confirmed_target="hd-previous")
-        self.assertTrue(e.load("desk")["manual"])
         self.assertIn("READY",e.capture(self.i))
 
-    def test_takeover(self):
+    def test_legacy_manual_session(self):
+        (e.ROOT/"desk.json").write_text(json.dumps(dict(self.i,manual=True)))
+        self.assertNotIn("manual",e.listing()[0])
+        self.assertNotEqual(e.wait(["desk"],timeout=0)[0]["event"],"manual")
+        e.send("desk","usable")
+        self.assertNotIn("manual",e.load("desk"))
+        self.assertIn("usable",e.capture(self.i))
+
+    def test_shared_input(self):
         pid=e.getpane(self.i)["pid"]
         with self.browser() as (key,until):
-            key("Right")
-            until("Ctrl+]  take")
-            key("x","y","z")
-            e.send("desk","BOT")
-            time.sleep(.2)
+            key("x","y","z","Right")
+            self.assertIn("Sessions", until("← List"))
             self.assertNotIn("xyz",e.capture(self.i))
-            self.assertIn("BOT\n",e.capture(self.i)+"\n")
+            e.send("desk","BOT")
+            until("BOT")
             e.press("desk",["Escape"])
             until("CANCELLED")
-            key("C-]")
-            until("Ctrl+[  release")
-            self.assertRaises(e.Problem,e.send,"desk","block")
-            self.assertRaises(e.Problem,e.press,"desk",["Enter"])
-            self.assertRaises(e.Problem,e.remove,"desk")
-            key("C-]")  # taking control again must not release it
             key("人工草稿")
             until("人工草稿")
             self.assertIn("人工草稿",e.read("desk")["text"])
+            with self.assertRaisesRegex(e.Problem,"草稿"):
+                e.send("desk","oops",queue=True)
+            key("Left")
+            self.assertIn("人工草稿",until("→ Input"))
+            self.assertEqual(e.getpane(self.i)["attached"],0)
+            key("Right","续写")
+            until("人工草稿续写")
             key("Escape")
-            until("人工草稿CANCELLED")
+            until("续写CANCELLED")
             key("C-c")
             until("INTERRUPTED")
-            self.assertTrue(e.load("desk")["manual"])
-            key("-l", "\x1b[91;5u")
-            until("Ctrl+]  take")
-            self.assertFalse(e.load("desk")["manual"])
-            key("-l", "\x1b[91;5u")
-            time.sleep(.25)
-            until("Ctrl+]  take")
-            self.assertFalse(e.load("desk")["manual"])
-            key("Left")
-            until("Sessions")
-            key("C-]")
-            until("Ctrl+[  release")
-            key("C-\\")
-            until("Sessions")
-            self.assertEqual(e.wait(["desk"],timeout=0)[0]["event"],"manual")
-            key("-l", "\x1b[91;5u")
-            until("idle")
-            self.assertFalse(e.load("desk")["manual"])
-            key("C-]")
-            until("Ctrl+[  release")
-            key("C-\\")
-            until("Sessions")
-            key("Right")
-            until("Ctrl+]  take")
-            key("-l", "\x1b[91;5u")
-            time.sleep(.25)
-            until("Ctrl+]  take")
-            self.assertFalse(e.load("desk")["manual"])
-            key("F2")
-            until("Ctrl+[  release")
-            key("F2")
-            until("Ctrl+]  take")
-            self.assertFalse(e.load("desk")["manual"])
             self.assertEqual(e.getpane(self.i)["pid"],pid)
+            key("-l","\x1b[200~粘贴\n第二行\x1b[201~")
+            until("第二行")
+            key("Left","C-c","C-c")
+
+    def test_one_character_draft(self):
+        with self.browser() as (key,until):
+            key("Right","字")
+            until("字")
             key("Left")
-            until("Sessions")
-            key("C-c","C-c")
+            until("→ Input")
+            with self.assertRaisesRegex(e.Problem,"草稿"):
+                e.send("desk","oops")
+            self.assertNotIn("oops",e.capture(self.i))
+
+    def test_concurrent_windows_and_cli(self):
+        with self.browser("one","take","desk") as (first,seen), self.browser("two","view","desk") as (second,until):
+            self.assertIn("Sessions",seen("← List"))
+            until("→ Input")
+            second("Right")
+            until("← List")
+            first("ONE")
+            until("ONE")
+            second("TWO")
+            seen("ONETWO")
+            e.press("desk",["Escape"])
+            until("CANCELLED")
+            first("Left")
+            seen("→ Input")
+            second("SECOND")
+            seen("SECOND")
+            result=subprocess.run([str(ROOTDIR/"core/hdeck"),"close","desk","--yes","--json"],
+                                  text=True,capture_output=True,timeout=5)
+            self.assertEqual(result.returncode,0,result.stdout)
+            seen("New session")
+            until("New session")
+
     def test_trust(self):
         e.tm("send-keys","-t","="+self.target+":","-l","Trust this folder?")
         time.sleep(.1)

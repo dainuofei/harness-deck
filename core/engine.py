@@ -48,7 +48,8 @@ def load(key):
 def save(item):
     path=ROOT/(validate(item["id"])+".json")
     tmp=path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(item,ensure_ascii=False))
+    # Discard the obsolete ownership flag as old registrations are updated.
+    tmp.write_text(json.dumps({k:v for k,v in item.items() if k!="manual"},ensure_ascii=False))
     tmp.replace(path)
 
 def items():
@@ -95,7 +96,7 @@ def create(kind,key="",cwd="",title="",resume="",model=""):
             argv += ["--session-id",native]
         if model: argv+=["--model",model]
         i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,created=time.time(),
-               target=target,manual=False,native=native,model=model)
+               target=target,native=native,model=model)
         # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
         tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
            "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv)
@@ -111,9 +112,6 @@ def label(i):
     # A title is displayed, never evaluated as a terminal format.
     name=re.sub(r"[\x00-\x1f\x7f-\x9f#]", " ", i["title"])
     tm("set-option","-t",i["target"],"@deck-title",i["kind"]+"  /  "+name[:60])
-
-def writers(i):
-    return any(line==i["target"]+" 0" for line in tm("list-clients","-F","#{session_name} #{client_readonly}",check=False).splitlines())
 
 def getpane(i,live=None,allow_dead=False):
     p=(panes() if live is None else live).get(i["target"])
@@ -135,7 +133,6 @@ BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|a
 
 def status(i,p,s):
     if not p or p["dead"]: return "ended"
-    if i["manual"]: return "manual"
     tail="\n".join(compact(s).splitlines()[-12:])
     if GATE.search(tail): return "attention"
     if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I): return "error"
@@ -150,19 +147,13 @@ def listing(details=False):
     out=[]
     for i in entries:
         p=live.get(i["target"])
-        state="ended" if not p or p["dead"] else "manual" if i["manual"] else "active"
+        state="ended" if not p or p["dead"] else "active"
         if details and p and not p["dead"]:
             try: state=status(i,p,capture(i))
             except Problem: pass
-        out.append({k:i[k] for k in ("id","kind","title","cwd","created","manual","native","model")}|
+        out.append({k:i[k] for k in ("id","kind","title","cwd","created","native","model")}|
                    dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
     return out
-
-def assert_control(i):
-    if i["manual"]: raise Problem("人工接管中，自动输入已暂停。请等待用户交还。")
-    p=getpane(i)
-    if p["attached"] and writers(i): raise Problem("有人正在操作终端")
-    return p
 
 def clean(text):
     text=text.replace("\r\n","\n").replace("\r","\n")
@@ -171,30 +162,44 @@ def clean(text):
     if len(text.encode())>100000: raise Problem("输入过长，请改用本地文件")
     return text
 
+def paste(i,data,*,raw=False):
+    """Write under locked(). Keep key bytes out of argv and never parse them as commands."""
+    buf="hdeck-"+uuid.uuid4().hex
+    try:
+        tm("load-buffer","-b",buf,"-",";","paste-buffer","-drS" if raw else "-dp",
+           "-b",buf,"-t","="+i["target"]+":",data=data)
+    except Exception:
+        tm("delete-buffer","-b",buf,check=False)
+        raise
+
+def draft(i,p,s):
+    # The cursor can still be near the prompt after one letter or a CJK
+    # character. Check the actual cursor row as well as its column.
+    rows=s.split("\n")
+    row=rows[p["y"]] if p["y"]<len(rows) else ""
+    x=p["x"]
+    if i["kind"]=="opencode" and "Ask anything" in row: return False
+    return x>(5 if i["kind"]=="opencode" else 4) or any(c.isalnum() for c in row[:x])
+
 def send(key,text,timeout=18,queue=False,expected=None):
     text=clean(text)
     end=time.monotonic()+timeout
     while True:
         with locked():
             i=load(key)
-            p=assert_control(i)
+            p=getpane(i)
             s=capture(i)
             state=status(i,p,s)
             if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
-                if (p["x"]>4 and i["kind"] in ("codex","claude","agy")) or (i["kind"]=="opencode" and p["x"]>5 and "Ask anything" not in s):
+                if draft(i,p,s):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
-                buf="hdeck-"+uuid.uuid4().hex
                 # Paste as data, even for multiline prompts. A separate key event submits.
-                tm("load-buffer","-b",buf,"-",data=text.encode())
-                try:
-                    tm("paste-buffer","-d","-p","-b",buf,"-t","="+i["target"]+":")
-                    time.sleep(.24 if len(text)<2000 else .52)
-                    tm("send-keys","-c","","-t","="+i["target"]+":","Enter")
-                finally:
-                    tm("delete-buffer","-b",buf,check=False)
+                paste(i,text.encode())
+                time.sleep(.24 if len(text)<2000 else .52)
+                tm("send-keys","-c","","-t","="+i["target"]+":","Enter")
                 i.update(sent=time.time(),before=revision(s))
                 if not i["native"] and not i.get("probe"): i["probe"]=[revision(text.strip()),i["sent"]]
                 save(i)
@@ -207,21 +212,12 @@ def press(key,keys,expected=None):
     if not keys or any(x not in KEYS for x in keys): raise Problem("可用按键 "+" ".join(KEYS))
     with locked():
         i=load(key)
-        assert_control(i)
+        p=getpane(i)
         s=capture(i)
         if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
-        if status(i,getpane(i),s)=="attention" and any(x not in ("Escape","C-c") for x in keys):
-            raise Problem("确认界面需由用户接管")
+        if status(i,p,s)=="attention" and any(x not in ("Escape","C-c") for x in keys):
+            raise Problem("确认界面需要用户处理")
         tm("send-keys","-c","","-t","="+i["target"]+":",*keys)
-
-def handoff(key,manual):
-    with locked():
-        i=load(key)
-        if manual: getpane(i)
-        if writers(i): raise Problem("其他窗口正在操作该会话，请先在原窗口交还")
-        i["manual"]=manual
-        save(i)
-        return i
 
 def remove(key, *, confirmed_target=None):
     """Only the interactive confirmation identifies a specific terminal to close."""
@@ -231,8 +227,6 @@ def remove(key, *, confirmed_target=None):
         if confirmed_target is not None and confirmed_target != i["target"]:
             raise Problem("会话已更换，请重新确认")
         p=panes().get(i["target"])
-        if confirmed_target is None and (i["manual"] or (p and p["attached"])):
-            raise Problem("会话正在查看或接管中，请先交还并退出全屏")
         if p: tm("kill-session","-t","="+i["target"])
         (ROOT/(key+".json")).unlink()
         (ROOT/(key+".last")).unlink(missing_ok=True)
@@ -275,7 +269,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
             reason=None
-            if state in ("ended","manual","attention","error"): reason=state
+            if state in ("ended","attention","error"): reason=state
             elif (not after or rev!=after) and (not until or until in s):
                 if until: reason="match"
                 elif state not in ("busy","starting","inspect") and now-seen[k][1]>=idle:

@@ -1,4 +1,4 @@
-"""Ghostty session navigation. Use a direct tmux client only for full screen."""
+"""Ghostty session navigation and modal pickers."""
 import os
 import sqlite3
 import subprocess
@@ -17,46 +17,6 @@ def tty():
         raise e.Problem("Run hd in Ghostty")
     if os.environ.get("TMUX"):
         raise e.Problem("Open hd in a separate Ghostty tab")
-
-
-def adjacent(key, offset):
-    panes = e.panes()
-    ids = [i["id"] for i in e.items() if not panes.get(i["target"], {"dead": True})["dead"]]
-    return ids[(ids.index(key) + offset) % len(ids)] if key in ids else key
-
-
-def attach(key, take=False):
-    tty()
-    env = e.ENV.copy()
-    for name in ("TERM", "TERMINFO", "TERMINFO_DIRS", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"):
-        if name in os.environ:
-            env[name] = os.environ[name]
-    # Running Deck servers can predate this version. The extra table applies
-    # only to the viewing client. The native editor always keeps its arrows.
-    e.tm("source-file", str(e.BASE / "view.conf"))
-    while True:
-        i = e.load(key)
-        p = e.getpane(i)
-        if take:
-            i = e.handoff(key, True)
-        flags = [] if take else (["-r"] if p["attached"] else ["-f", "read-only"])
-        cmd = e.TM + ["attach-session", "-E", *flags, "-t", "=" + i["target"]]
-        if not take:
-            cmd += [";", "switch-client", "-T", "deck-view"]
-        code = subprocess.run(cmd, env=env).returncode
-        if not take and code in (43, 44):
-            key = adjacent(key, -1 if code == 43 else 1)
-        elif not take and code == 45:
-            # A detached draft may still have a manual lock. Never release
-            # another client's live editor from a read-only view.
-            if e.load(key)["manual"] and not e.writers(i):
-                e.handoff(key, False)
-        elif code == 42:
-            if take:
-                e.handoff(key, False)
-            take = not take
-        else:
-            return key
 
 
 def picker(lines, options):
@@ -83,8 +43,7 @@ def choose_kind(prompt):
 def actions(selected):
     options = [("new", "New", "n"), ("history", "History", "h")]
     if not selected.startswith("+"):
-        options += [("open", "Full screen", "→"), ("take", "Take over", "t"),
-                    ("release", "Release", "r"), ("rename", "Rename", "e"),
+        options += [("open", "Focus input", "→"), ("rename", "Rename", "e"),
                     ("close", "End session", "d")]
     return picker([op + "\t" + name.ljust(18) + paint(hint, 245) for op, name, hint in options],
                   ["--no-input", "--header=Actions\n"])
@@ -97,7 +56,7 @@ def confirm(question, yes):
 
 def start(kind, cwd, ident="", title=""):
     i = e.create(kind, cwd=cwd, resume=ident, title=title)
-    return attach(i["id"], True)
+    return i["id"]
 
 
 def recall(kind, cwd):
@@ -113,7 +72,7 @@ def recall(kind, cwd):
         if i["kind"] == kind and native.identify(i)["native"] == choice:
             found = e.panes().get(i["target"])
             if found and not found["dead"]:
-                return attach(i["id"])
+                return i["id"]
     return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
 
 
@@ -131,11 +90,9 @@ def perform(op, key):
                 return chosen
         return None
     if key.startswith("+"):
-        return start(key[1:], os.getcwd()) if op in ("open", "take") else None
+        return start(key[1:], os.getcwd()) if op == "open" else None
     i = e.load(key)
-    if op == "release":
-        e.handoff(key, False)
-    elif op == "close":
+    if op == "close":
         pane = e.panes().get(i["target"])
         scope = " in all windows" if pane and pane["attached"] else ""
         if not confirm("End " + i["title"] + scope + "?", "End session"):
@@ -152,10 +109,10 @@ def perform(op, key):
             if i["target"] in e.panes():
                 e.label(i)
             e.save(i)
-    elif op in ("open", "take"):
+    elif op == "open":
         p = e.panes().get(i["target"])
         if p and not p["dead"]:
-            return attach(key, op == "take")
+            return key
         ident = native.identify(i)["native"]
         if not ident:
             return recall(i["kind"], i["cwd"]) or None
@@ -165,29 +122,31 @@ def perform(op, key):
     return key
 
 
-def menu():
+def menu(last="", focus=False):
     tty()
-    last = note = ""
+    if last:
+        e.getpane(e.load(last), allow_dead=not focus)
+    note = ""
     query = None
     while True:
         try:
             browser = Browser(last, note, query)
-            op, key = browser.run()
+            op, key = browser.run(focus)
             if op == "quit":
                 return
-            last, note, query = key, "", browser.query
-            if op == "actions":
-                while choice := actions(key):
-                    chosen = perform(choice, key)
-                    if chosen:
-                        last = chosen
-                        break
-            else:
-                last = perform(op, key) or key
+            last, note, query, focus = key, "", browser.query, False
+            choices = iter(lambda: actions(key), "") if op == "actions" else [op]
+            for choice in choices:
+                chosen = perform(choice, key)
+                if chosen:
+                    last = chosen
+                    focus = choice in ("open", "new", "history")
+                    break
             if last != key:
                 query = None
         except (e.Problem, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as ex:
+            focus = False
             note = str(ex)
             time.sleep(.1)
         except KeyboardInterrupt:
-            pass
+            focus = False

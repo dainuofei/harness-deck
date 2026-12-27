@@ -1,4 +1,4 @@
 interface:
   display_name: "Harness Deck"
-  short_description: "在 Ghostty 管理和编排可接管的跨 Harness 原生会话"
+  short_description: "在 Ghostty 与 agent 共享和编排跨 Harness 原生会话"
   default_prompt: "用 $harness-deck 作为主控，先列出当前会话，再按我的任务分配和追踪工作。"
