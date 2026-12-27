@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harness Deck · 功能验收矩阵 · 0906b39</title><style>*{box-sizing:border-box} :root{--ink:#192f2b;--dim:#596b68;--line:#dce2df;--pine:#145746;--bg:#f5f7f5;--red:#a33a2b;--mono:"SFMono-Regular",Menlo,monospace;--cols:55px 68px minmax(0,1fr) 102px 128px 18px}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.62 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+button,select,input,textarea{font:inherit;color:inherit}button,select,summary{cursor:pointer}button,select,input,textarea{background:white;border:1px solid #d5deda;border-radius:8px;padding:8px 12px}button:hover,select:hover{border-color:#91aea4}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #6bac99;outline-offset:2px}button{font-weight:550}button.primary{background:var(--pine);color:white;border-color:var(--pine)}button.primary:hover{background:#0c4437}button.primary span{margin-left:9px}b,strong,h1,h2,h3{font-weight:650}a{color:var(--pine)}code,pre,.sid,.num,.meta,footer,.letter{font-family:var(--mono)}.wrap{width:min(1420px,94%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}.top,.brand,.actions,.headline,.caption,.toolbar,.section,footer,#scope>summary{display:flex;align-items:center;gap:12px}.top,.headline,#scope>summary,.section,footer{justify-content:space-between}.top{height:69px}.brand{font-size:18px;font-weight:650;letter-spacing:-.3px}.brand span{color:#abb6b2;font-size:15px;font-weight:400}.brand small{font-size:14px;color:var(--dim);font-weight:500}.actions{gap:9px;font-size:13px}
+.headline{margin:31px 0 24px;align-items:end}.meta{font-size:12px;color:var(--dim)}h1{font-size:34px;line-height:1.25;margin:11px 0 9px;letter-spacing:-1px}p{color:var(--dim);margin:0}p b{color:var(--ink)}.completion{width:265px;font-size:13px}.completion strong{float:right;font-family:var(--mono)}progress{display:block;width:100%;height:6px;accent-color:var(--pine);margin:10px 0;border:none;border-radius:6px;background:#dfe7e3}progress::-webkit-progress-bar{background:#dfe7e3;border-radius:6px}progress::-webkit-progress-value{background:var(--pine);border-radius:6px}.completion small{color:var(--dim);font-size:12px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:13px}.cards button{position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;padding:16px 20px;color:#53666b;--tint:#eef1f2;--edge:#697b81;line-height:1.4;border-radius:12px;gap:6px 0}.cards button.bad{--edge:var(--red);--tint:#fff4ef}.cards button.ask{--edge:#92600e;--tint:#fffaee}.cards button.good{--edge:#18705b;--tint:#effaf5}.cards button span{color:var(--ink);display:flex;align-items:center;gap:9px;font-size:15px}.cards button span:before{content:"";width:9px;height:9px;background:var(--edge);border-radius:3px}.cards button b{grid-area:1/2/3/3;font-size:33px;color:var(--edge);line-height:1;letter-spacing:-1px}.cards button small{font-size:12px;font-weight:400}.cards button[aria-pressed=true]{background:var(--tint);border-color:var(--edge);box-shadow:inset 0 0 0 .5px var(--edge)}.cards button:hover{border-color:var(--edge)}
+#scope{margin:12px 0 21px;border-bottom:1px solid var(--line)}#scope>summary{padding:7px 1px 15px;color:var(--dim);font-size:13px}#scope>summary span:first-child{font-weight:600;color:var(--pine)}.info{display:grid;gap:12px 30px;grid-template-columns:1fr 1fr;background:white;padding:18px 23px 25px;margin-bottom:18px;border-radius:12px;border:1px solid var(--line)}h3{font-size:15px;margin:0 0 7px}.info p{margin:0 0 12px}.base{grid-column:1/-1;min-width:0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f4;border-radius:7px;padding:11px;font-size:12px}.tests{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;font-size:13px}.testset summary{color:var(--pine)}
+.layout{display:grid;grid-template-columns:213px minmax(0,1fr);align-items:start;gap:29px}aside{position:sticky;top:22px}.section{font-weight:600;margin:9px 6px 13px}.section span{color:var(--dim);font-size:12px;font-weight:400}#groups button{display:flex;align-items:center;width:100%;border:none;background:transparent;padding:11px 7px;gap:10px;white-space:nowrap;font-weight:500;font-size:14px}#groups button:hover{background:#edf1ed}#groups button[aria-pressed=true]{background:#dceae3;color:#134f40;font-weight:650}.letter{font-size:12px;background:#fff;border:1px solid var(--line);border-radius:5px;color:var(--dim);width:23px;height:23px;line-height:21px}#groups button[aria-pressed=true] .letter{background:var(--pine);border-color:var(--pine);color:white}.num{margin-left:auto;font-size:12px;color:var(--dim)}i{font-style:normal;color:var(--red);font-weight:650}.smallhelp{border-top:1px solid var(--line);margin:15px 6px 0;padding-top:15px;font-size:12px;color:var(--dim)}
+.toolbar{gap:9px;font-size:13px}.toolbar>*{min-height:40px}.search{min-width:110px;flex:1;position:relative}.search svg{position:absolute;top:12px;left:12px;color:#718580}.search input{width:100%;height:40px;padding-left:37px;background:#fff}select{padding:7px 9px}.caption{margin:18px 0 12px;gap:9px}h2{font-size:17px;margin:0}.caption span{font-size:13px;color:var(--dim)}.caption button,#reset2{border:none;background:none;margin-left:auto;color:var(--pine);font-size:13px;padding:3px 0}
+.sheet{background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden}.columns,.row summary{display:grid;grid-template-columns:var(--cols);gap:8px;padding:0 18px;align-items:center}.columns{background:#edf1ef;font-size:12px;padding-block:11px;color:#4e625c;font-weight:600}.row{position:relative;border-top:1px solid #e4e9e6}.row summary{min-height:84px;padding-block:15px;list-style:none}.row summary:hover,.row details[open] summary{background:#f8fbf9}.row summary::-webkit-details-marker,#scope>summary::-webkit-details-marker{display:none}.sid{font-size:13px;font-weight:600;color:#546761}.badge{font:600 12px/1.25 -apple-system,"PingFang SC",sans-serif;border-radius:5px;justify-self:start;padding:5px 8px}.P1{background:#fbe2dd;color:#9e261c}.P2{background:#ffeedf;color:#a04a12}.P3{background:#eeeaf7;color:#635080}.Q{background:#fff2cb;color:#795506}.OK{background:#e2f3eb;color:#16624b}.NA{background:#ecf0f2;color:#58686f}.area{font-size:13px;color:var(--dim)}.topic{min-width:0;padding-right:13px}.topic strong{font-size:15px;display:block;line-height:1.5}.topic>span{font-size:13px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;color:var(--dim);margin-top:4px}.row details[open] .topic>span{display:none}.arrow{font-size:19px;grid-column:6;color:var(--dim);text-align:center}.row details[open] .arrow{transform:rotate(180deg)}.decision{position:absolute;right:55px;top:24px;width:116px;color:#62726c;font-size:13px}.decision>span{line-height:35px;padding-left:9px}.choice{width:100%;height:35px;padding:4px 7px;font-size:13px}.row[data-chosen=true] .choice{background:#e7f2ed;border-color:#a5c7b7;color:#114b3b}
+.expand{padding:0 21px 19px;background:#f8fbf9;font-size:14px;overflow-wrap:anywhere}.evidence{display:grid;grid-template-columns:1.2fr 1fr;gap:14px 23px;border-top:1px dashed #c9d6cf;padding-top:14px}.expand b,.note{display:block;margin-bottom:5px;color:#456258;font-size:12px;font-weight:600}.actual{grid-column:1/-1}.why{margin-top:14px}.note{margin-top:16px}.note input{display:block;width:100%;margin-top:5px;font-size:14px;font-weight:400}.source{border-top:1px solid var(--line);margin-top:16px;padding-top:12px;display:flex;gap:12px;color:var(--dim);font-size:12px;justify-content:space-between;flex-wrap:wrap}.source code{color:#41675b}#none{text-align:center;padding:30px}footer{font-size:11px;padding:36px 0;color:var(--dim);overflow-wrap:anywhere}footer a{flex-shrink:0}dialog{width:min(680px,92%);border:none;border-radius:16px;padding:25px;color:var(--ink)}dialog::backdrop{background:#0e2824aa}dialog .caption{margin-top:0}textarea{display:block;width:100%;height:42vh;margin:16px 0;font:13px/1.7 var(--mono)}
+@media(max-width:1150px){.layout{grid-template-columns:1fr;gap:15px}aside{position:static}.section,.smallhelp{display:none}#groups{display:flex;flex-wrap:wrap;gap:5px}#groups button{width:auto;border:1px solid var(--line);padding:6px 9px;font-size:13px}#groups .num,#groups .letter{display:none}.cards button{padding:15px}.cards button small{font-size:11px}}
+@media(max-width:830px){.headline{display:block;margin:20px 0}.completion{width:100%;margin-top:15px}.completion small,.brand span,.brand small{display:none}.cards{grid-template-columns:1fr 1fr;gap:9px}.info,.tests,.evidence{grid-template-columns:1fr}.topic{padding:0}.toolbar{flex-wrap:wrap}.search{flex-basis:100%}.columns{display:none}.row summary{grid-template-columns:48px auto 1fr 20px;gap:10px;padding:16px 14px 55px;min-height:0}.row .area{grid-area:1/3}.arrow{grid-area:1/4}.topic{grid-area:2/1/3/5}.decision{top:auto;bottom:12px;left:13px;right:auto}.row:has(details[open]) .decision{position:static;background:#f8fbf9;width:100%;padding:0 15px 17px}.row details[open] summary{padding-bottom:14px}.expand{padding:0 15px 12px}.decision>span{padding:0}.choice{max-width:180px}.row:first-child{border-top:0}#scope>summary{font-size:12px;gap:4px;flex-wrap:wrap}.top{height:60px}.brand{font-size:15px;gap:7px}.brand svg{width:23px}.actions{gap:5px}.actions button{font-size:12px;padding:7px 9px}.actions button span{display:none}.meta{font-size:10.5px}h1{font-size:28px}}
+@media(max-width:540px){.cards button{padding:12px;gap:3px}.cards button small{grid-column:1/-1}.cards button b{grid-area:1/2;font-size:24px}.cards button span{font-size:13px;gap:5px}.actions button{padding:6px}.toolbar{gap:6px}.toolbar select,.toolbar button{padding:5px;font-size:12px;min-height:34px}.wrap{width:92%}.brand{font-size:14px}.headline p{font-size:13px}.info{padding:15px}}
+@media print{header,aside,.actions,.cards,.completion,.toolbar,.caption button,footer,.arrow,#scope,dialog,.columns{display:none!important}.layout,.wrap{display:block;width:100%}.row{break-inside:avoid}.expand,.row summary,body{background:white!important}.sheet{border:0}.row summary{display:flex;padding:8px 125px 8px 0;min-height:60px}.decision{top:12px;right:0}.area{display:none}.topic>span{white-space:normal;display:block}.note:has(input:placeholder-shown){display:none}.expand{font-size:12px}.source{font-size:10px}.row[hidden]{display:none!important}}
+</style></head>
+<body>
+<header><div class="wrap top">
+<div class="brand"><svg width="29" height="29" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="7" fill="#15483e"/><path d="M8 7v16m6-16v16m5-14 4 5-4 5" fill="none" stroke="#ebfff6" stroke-width="2.2"/></svg> Harness Deck <span> / </span><small>质量验收</small></div>
+<div class="actions"><button id="digest">查看决定</button><button class="primary" id="save">保存含决定的副本 <span>↓</span></button></div>
+</div></header>
+<main class="wrap">
+<div class="headline"><div><div class="meta">2026.12.28　 /　macOS 27.2 · arm64　 /　基线 <code>0906b39</code></div>
+<h1>功能验收矩阵</h1><p>执行 86 个专项场景。建议先核对 <b>4 项 P1</b>，涉及草稿、会话登记、超时与忙碌状态。</p></div>
+<div class="completion"><div>已决定 <strong id="decided">0 / 32</strong></div><progress value="0" max="32" aria-label="已决定的问题数量"></progress><small id="persist">决定保存在本浏览器，可下载副本留存。</small></div></div>
+<nav class="cards" aria-label="按验收结果筛选">
+<button data-state="bug" class="bad"><span>已复现问题</span><b>18</b><small>P1 × 4　P2 × 9　P3 × 5</small></button>
+<button data-state="Q" class="ask"><span>待定规则</span><b>14</b><small>兼容范围或行为取舍</small></button>
+<button data-state="OK" class="good"><span>通过</span><b>54</b><small>已达到本次场景预期</small></button>
+<button data-state="NA"><span>未测</span><b>5</b><small>不计入已执行场景</small></button>
+</nav>
+<details id="scope"><summary><span>验收说明与测试基线</span><span>6 个子代理 + 主测　·　原有回归 40 / 40 通过　＋</span></summary>
+<div class="info">
+<div><h3>范围与计数</h3><p>6 个 GPT-6.3 Astra 子代理分组实测，主测补充创建、发送、并发与重点交叉复验。A–G 合计 86 项，另列 H 组补测计划。每行按可单独决策的场景计算，相同表现只计一次，问题数不代表独立代码根因数。</p>
+<p>B03 路径缩写问题并入 A12。E10 的三种兼容情形拆为三行。C01 和 C02 可联合复验，D02、D11 和 F01 都应对比窄窗与宽窗。所有选择初始为空，报告不执行修复。</p>
+<h3>证据边界</h3><p>使用独立实例、临时文件、真实 tmux、合成原生记录与本地模拟客户端。没有连接模型、操作用户项目会话或更改产品代码。未做安全测试。各项的来源和方法可在展开后查看。行号指向验收基线。</p></div>
+<div><h3>优先级由主测建议</h3>
+<p><b>P1</b>　可能提交错误文本、丢失会话入口或改变自动化判断。<br><b>P2</b>　影响编辑、选择、查找或操作，有替代路径。<br><b>P3</b>　局部提示或格式问题，主流程可继续。</p>
+<p><b>待定规则</b>　行为已经观察到，文档或真实客户端格式不足以直接判错。未测场景另列，避免把模拟结果当成真实模型验收。</p>
+<h3>如何使用</h3><p>点击状态卡或左侧模块筛选。展开标题查看证据，再选择处理决定。选项和备注只在本地保存。用「保存含决定的副本」下载带标记的独立 HTML，或用「查看决定」取得文字清单。筛选不影响导出范围。</p></div>
+<div class="base"><h3>已有回归基线 · 同一套 40 项，不与专项相加</h3><p>2026-12-28 本机运行。Python 3.9.6 用时 28.395 秒，Python 3.12.13 用时 25.410 秒，两次均为 OK。tmux 3.8a，fzf 0.73.1。</p><pre>python3 -B -m unittest discover -s tests -v
+/opt/homebrew/bin/python3.12 -B -m unittest discover -s tests -v</pre>
+<div class="tests"><details class="testset"><summary>tests/test_engine.py　14 项通过</summary><pre>test_close_confirmation_is_bound_to_original_session
+test_concurrent_windows_and_cli
+test_confirmed_close_with_viewer
+test_delete_from_list
+test_ended_claude_shows_scrolled_error_and_offers_recovery
+test_ended_pane_stays_listed
+test_left_crosses_lines_before_leaving_the_editor
+test_legacy_manual_session
+test_menu_keeps_direction_keys
+test_one_character_draft
+test_reopen_claude_with_and_without_saved_conversation
+test_send
+test_shared_input
+test_trust</pre></details><details class="testset"><summary>tests/test_preview.py　7 项通过</summary><pre>test_colour_resets_and_wide_glyphs
+test_copy_rejoins_only_preview_wraps
+test_dense_output_remains_scrollable
+test_header_and_footer_survive_shorter_viewport
+test_input_grid_preserves_cursor_alignment
+test_painted_grid_at_multiple_sizes
+test_select_wide_and_combining_characters_across_styles</pre></details><details class="testset"><summary>tests/test_recovery.py　5 项通过</summary><pre>test_agy_workspace_uri_step_count_and_conversation_file
+test_codex_name_only_compressed_and_missing_rollout
+test_manual_exit_hint_requires_clean_exit_and_exact_project_record
+test_opencode_empty_archived_and_child_sessions
+test_unlinked_session_never_guesses_latest_and_can_reuse_slot</pre></details><details class="testset"><summary>tests/test_screen.py　14 项通过</summary><pre>test_cancel_history_returns_to_kind_picker
+test_columns
+test_ctrl_c_requires_two_consecutive_presses
+test_drag_in_preview_freezes_rows_and_preserves_focus
+test_escape_only_goes_back
+test_focus_shortcut_and_modifiers
+test_focused_drag_consumes_mouse_only_for_selection
+test_input
+test_input_switches_mid_read
+test_launcher_clicks_and_filter
+test_live_selection
+test_prompt_boundaries
+test_scrolled_selection_cancellation_and_copy_failure
+test_welcome_and_new_share_the_same_compact_list</pre></details></div></div>
+</div></details>
+<noscript>当前未启用 JavaScript，以下展示全部场景。可展开阅读，筛选和决策保存需要浏览器启用 JavaScript。</noscript>
+<div class="layout">
+<aside><div class="section">验收模块 <span>问题 / 场景</span></div><div id="groups">
+<button data-group="all"><span class="letter">∗</span><span>全部模块</span><span class="num"><i>18</i> / 91</span></button><button data-group="A"><span class="letter">A</span><span>安装与更新</span><span class="num"><i>2</i> / 12</span></button><button data-group="B"><span class="letter">B</span><span>列表与导航</span><span class="num"><i>2</i> / 13</span></button><button data-group="C"><span class="letter">C</span><span>编辑与复制</span><span class="num"><i>4</i> / 11</span></button><button data-group="D"><span class="letter">D</span><span>等待与读取</span><span class="num"><i>3</i> / 12</span></button><button data-group="E"><span class="letter">E</span><span>历史与答复</span><span class="num"><i>2</i> / 13</span></button><button data-group="F"><span class="letter">F</span><span>退出与恢复</span><span class="num"><i>2</i> / 12</span></button><button data-group="G"><span class="letter">G</span><span>创建与发送</span><span class="num"><i>3</i> / 13</span></button><button data-group="H"><span class="letter">H</span><span>待补验证</span><span class="num">5</span></button>
+</div><div class="smallhelp">A–G 为已执行场景。H 组列出还需真实环境或额外时间的验证工作。</div></aside>
+<section class="matrix">
+<div class="toolbar"><div class="search"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><g stroke="currentColor" stroke-width="1.7" fill="none"><circle cx="8" cy="8" r="5.8"/><path d="m12.5 12.5 5 5"/></g></svg><input id="search" type="search" aria-label="搜索编号、现象或文件" placeholder="搜索编号、现象、源码…"></div>
+<select id="severity" aria-label="优先级"><option value="all">全部优先级</option><option>P1</option><option>P2</option><option>P3</option></select>
+<select id="decision" aria-label="按决定筛选"><option value="all">全部决定</option><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select>
+<button id="reset">显示全部</button></div>
+<div class="caption"><h2 id="heading">全部场景</h2><span id="count" aria-live="polite">91 项</span><button id="expand">展开本页证据</button></div>
+<div class="sheet"><div class="columns"><span>编号</span><span>判定</span><span>场景与实际观测</span><span>模块</span><span>处理决定</span><span></span></div>
+<div id="rows"><article class="row" id="D01" data-group="D" data-state="bug" data-sev="P1">
+<details><summary><span class="sid">D01</span><span class="badge P1">P1</span>
+<span class="topic"><strong>超过截止时间的事件仍返回成功</strong><span>实际 CLI 6/6 判成功，3 次 quiet、3 次 match，耗时 1.482–1.500 秒，退出码均为 0。模拟时钟 3/3 在 0、0.7、1.4 秒轮询。主测独立复验 1.520 秒返回 quiet/0。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>让稳定画面执行 hd wait a --idle 1.2 --timeout 1。另在 wait late --until 完成 --timeout 1 启动约 1.25 秒后才写入「完成」。</div><div><b>验收标准</b>两种条件均在 1 秒内无法成立，应返回 timeout 和退出码 3。</div><div class="actual"><b>实际观测</b>实际 CLI 6/6 判成功，3 次 quiet、3 次 match，耗时 1.482–1.500 秒，退出码均为 0。模拟时钟 3/3 在 0、0.7、1.4 秒轮询。主测独立复验 1.520 秒返回 quiet/0。</div></div>
+<div class="why"><b>影响与复验</b>不仅是返回慢，自动化分支也会选错。复验需同时核实事件类型、退出码、零超时立即检查。</div><label class="note">我的备注<input maxlength="400" aria-label="D01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>D01　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 272–301 · core/deck.py 105–110、151</code></div></div></details>
+<div class="decision"><select aria-label="D01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="D02" data-group="D" data-state="bug" data-sev="P1">
+<details><summary><span class="sid">D02</span><span class="badge P1">P1</span>
+<span class="topic"><strong>同样的忙碌提示在窄窗口被报为静默</strong><span>32 列在 Esc t 后折行，3/3 等待约 3.63 秒即 quiet/0。64 列得到 busy 和 timeout/3。主测独立复现，32 列 raw 仍能取到完整文字。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>启用括号粘贴，保持显示 Processing sample 1 of 3 · Esc to interrupt。先用 32 列，再用 64 列对照，调用 read、read --raw 和 wait --timeout 5。</div><div><b>验收标准</b>只改变窗口宽度不应改变 busy 识别。</div><div class="actual"><b>实际观测</b>32 列在 Esc t 后折行，3/3 等待约 3.63 秒即 quiet/0。64 列得到 busy 和 timeout/3。主测独立复现，32 列 raw 仍能取到完整文字。</div></div>
+<div class="why"><b>影响与复验</b>上层可能提前读取中间状态。复验时应区分屏幕软折行和原文换行。quiet 本身也不代表任务完成。</div><label class="note">我的备注<input maxlength="400" aria-label="D02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>D02　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 137–157、253–270、283–293</code></div></div></details>
+<div class="decision"><select aria-label="D02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="G01" data-group="G" data-state="bug" data-sev="P1">
+<details><summary><span class="sid">G01</span><span class="badge P1">P1</span>
+<span class="topic"><strong>仅大小写不同的 ID 会丢掉一条登记</strong><span>2/2 组均两次返回 created=true。每组新增 2 个窗格，列表只新增 1 行。两种拼写的 JSON 路径经 samefile 确认为同一文件。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在大小写不敏感的 Mac 测试目录内，先后用两个模拟器新建 Demo0 和 demo0。再换后缀 1 重做，比较 list 行数、tmux 窗格数和登记文件。</div><div><b>验收标准</b>两个 ID 若视为相同，第二次应拒绝。若视为不同，两条记录必须都能在列表找到。</div><div class="actual"><b>实际观测</b>2/2 组均两次返回 created=true。每组新增 2 个窗格，列表只新增 1 行。两种拼写的 JSON 路径经 samefile 确认为同一文件。</div></div>
+<div class="why"><b>影响与复验</b>创建成功后，第一项从列表消失，旧进程仍在运行。仅在当前不区分大小写的卷上验证。复验时同时数登记和实际终端。</div><label class="note">我的备注<input maxlength="400" aria-label="G01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>G01　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 41–57、75–94、108–116</code></div></div></details>
+<div class="decision"><select aria-label="G01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="G02" data-group="G" data-state="bug" data-sev="P1">
+<details><summary><span class="sid">G02</span><span class="badge P1">P1</span>
+<span class="topic"><strong>草稿光标移到开头后，新消息与草稿一起提交</strong><span>3/3 次退出码为 0。编辑器收到 BOThello、BOT明天、BOTN。屏幕有草稿时光标列为 2。对照组将光标放在 hello 末尾，退出码为 2。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>用真实 tmux + zsh vared 作为本地行编辑器，提示符为「› 」。键入 hello、明天或 N 后按 Ctrl+A，保留草稿，执行 hd send desk BOT。输入只送到测试编辑器。</div><div><b>验收标准</b>非空草稿应保持原样，并让控制端知道没有发送。</div><div class="actual"><b>实际观测</b>3/3 次退出码为 0。编辑器收到 BOThello、BOT明天、BOTN。屏幕有草稿时光标列为 2。对照组将光标放在 hello 末尾，退出码为 2。</div></div>
+<div class="why"><b>影响与复验</b>影响人和主控共用输入框。另测仅一个句点的草稿，光标在末尾也收到 .BOT。证据来自本地行编辑器，尚未在四种真实模型输入框逐一确认。</div><label class="note">我的备注<input maxlength="400" aria-label="G02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>G02　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 191–219 · tests/test_engine.py 215</code></div></div></details>
+<div class="decision"><select aria-label="G02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="B01" data-group="B" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">B01</span><span class="badge P2">P2</span>
+<span class="topic"><strong>点击搜索文字却触发已隐藏的底栏按钮</strong><span>两条路径均 2/2。依次打开 New session、Actions。无匹配时选择 Rename 得到「会话 ID 需为 1–56 位…」。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>98×24 窗口内有 10 个会话。输入 /alpha 后点击第 6 列第 23 行。再输入无匹配的 /longsearchtext，点第 15 列第 23 行，选 Rename。</div><div><b>验收标准</b>点击查询文字应停留在搜索栏。没有选择时不应提供会话级操作。</div><div class="actual"><b>实际观测</b>两条路径均 2/2。依次打开 New session、Actions。无匹配时选择 Rename 得到「会话 ID 需为 1–56 位…」。</div></div>
+<div class="why"><b>影响与复验</b>屏幕显示的搜索栏和点击区域不一致。对照 B06，键盘操作正常。</div><label class="note">我的备注<input maxlength="400" aria-label="B01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>B01　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 521–522 · core/tui.py 43–49、112</code></div></div></details>
+<div class="decision"><select aria-label="B01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="C01" data-group="C" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">C01</span><span class="badge P2">P2</span>
+<span class="topic"><strong>组合 emoji 后拖选，复制出错误字符</strong><span>三种组合字符各 3/3 复制出 💻、🏽、Q。单体 🙂 得到 ZQ。tmux 光标均在 (6,0)。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>46×10 外层终端，聚焦右侧输入「› 👩‍💻ZQ」，从 (22,4) 拖至 (23,4)。换成 👍🏽、❤️ 和 🙂 重做。坐标从 1 开始，拦截复制调用。</div><div><b>验收标准</b>选中并复制屏幕上的 ZQ。</div><div class="actual"><b>实际观测</b>三种组合字符各 3/3 复制出 💻、🏽、Q。单体 🙂 得到 ZQ。tmux 光标均在 (6,0)。</div></div>
+<div class="why"><b>影响与复验</b>复制给下一个工具的文本可能不同于所见。与 C02 共享字符宽度问题，可一并复验。</div><label class="note">我的备注<input maxlength="400" aria-label="C01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>C01　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/preview.py 24–29、91–98、209–234</code></div></div></details>
+<div class="decision"><select aria-label="C01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="C02" data-group="C" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">C02</span><span class="badge P2">P2</span>
+<span class="topic"><strong>窄预览在组合 emoji 中间换行</strong><span>3/3 次第一行以「👩 + U+200D」结束，第二行变成「💻Z」。tmux 实测 cursor_x=27。主测独立调用 view_lines 复现相同分行。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>72 列终端输出 24 个 A 再接 👩‍💻Z，用右侧 27 列预览并单独选择首行。</div><div><b>验收标准</b>与 tmux 一致，整行恰占 27 格，组合字符保持完整。</div><div class="actual"><b>实际观测</b>3/3 次第一行以「👩 + U+200D」结束，第二行变成「💻Z」。tmux 实测 cursor_x=27。主测独立调用 view_lines 复现相同分行。</div></div>
+<div class="why"><b>影响与复验</b>要同时检查渲染与复制，不能只看单体表情。与 C01 关联。</div><label class="note">我的备注<input maxlength="400" aria-label="C02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>C02　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/preview.py 24–29、146–154</code></div></div></details>
+<div class="decision"><select aria-label="C02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="C03" data-group="C" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">C03</span><span class="badge P2">P2</span>
+<span class="topic"><strong>首行为空时，第二行按左键误退列表</strong><span>两种输入分别 3/3。光标从 (5,1) 到 (3,1)，随后转到列表，原生光标仍在 (3,1)。首行有文字时正常。主测用 input_start 核对该位置，返回 True。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>带边框编辑器每行前缀为「┃  」。粘贴换行加乙，按两次 ←。再用首行两个空格重做。</div><div><b>验收标准</b>第二次按键应把光标送回第一行。</div><div class="actual"><b>实际观测</b>两种输入分别 3/3。光标从 (5,1) 到 (3,1)，随后转到列表，原生光标仍在 (3,1)。首行有文字时正常。主测用 input_start 核对该位置，返回 True。</div></div>
+<div class="why"><b>影响与复验</b>阻断连续编辑空段落。复验时空行、空格行和有字行都应能向上跨行。</div><label class="note">我的备注<input maxlength="400" aria-label="C03 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>C03　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/pane.py 40–48、110–122 · README.md 21</code></div></div></details>
+<div class="decision"><select aria-label="C03 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="C04" data-group="C" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">C04</span><span class="badge P2">P2</span>
+<span class="topic"><strong>Markdown 引用符使左键提前退出编辑</strong><span>3/3 从 (6,1) 到 (4,1) 后切回列表，光标没有继续左移。主测用 input_start 核对该位置，返回 True。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>首行提示符「› 」，续行缩进两格。粘贴「甲」换行后输入「&gt; 乙」，按两次 ←。</div><div><b>验收标准</b>光标继续编辑引用前缀。</div><div class="actual"><b>实际观测</b>3/3 从 (6,1) 到 (4,1) 后切回列表，光标没有继续左移。主测用 input_start 核对该位置，返回 True。</div></div>
+<div class="why"><b>影响与复验</b>续行正文与提示符外形相同。复验普通引用和真实首行提示符。</div><label class="note">我的备注<input maxlength="400" aria-label="C04 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>C04　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/pane.py 12、35–48 · README.md 21</code></div></div></details>
+<div class="decision"><select aria-label="C04 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="D03" data-group="D" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">D03</span><span class="badge P2">P2</span>
+<span class="topic"><strong>同轮命中时，--any 的第一项可能更晚完成</strong><span>6/6 返回 [slow, fast]，其中 3 次额外采样均证实 fast 先满足。一次采样为 0.372 秒仅 fast 完成，0.784 秒两个同时返回。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>执行 hd wait slow fast --any --until 阶段结束 --timeout 2。0.21 秒写入 fast，0.37 秒独立采样，0.54 秒写入 slow。</div><div><b>验收标准</b>按 README 的“最先满足条件”理解，应优先返回 fast，或明确同轮不保证顺序。</div><div class="actual"><b>实际观测</b>6/6 返回 [slow, fast]，其中 3 次额外采样均证实 fast 先满足。一次采样为 0.372 秒仅 fast 完成，0.784 秒两个同时返回。</div></div>
+<div class="why"><b>影响与复验</b>依赖数组首项选择最快会话时会选错。可调整实现，也可明确仅保证首个观察轮次，不承诺轮内先后。</div><label class="note">我的备注<input maxlength="400" aria-label="D03 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>D03　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 277–301 · README.md 91</code></div></div></details>
+<div class="decision"><select aria-label="D03 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E01" data-group="E" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">E01</span><span class="badge P2">P2</span>
+<span class="topic"><strong>缩小返回条数后，本项目唯一的 Claude 历史消失</strong><span>独立复跑 2/2，-n 1 返回 []，-n 2 返回 demo 周报。主测用 A-B 与 A_B 再次复现。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>合成两个项目「演示 项目-one」「演示 项目_one」。A 有 1 条记录，B 的 2 条更新，两者共用规范化后的 Claude 历史目录。分别查 A 的 -n 1、-n 2。</div><div><b>验收标准</b>限制返回条数时，A 唯一的对话都应能查到。</div><div class="actual"><b>实际观测</b>独立复跑 2/2，-n 1 返回 []，-n 2 返回 demo 周报。主测用 A-B 与 A_B 再次复现。</div></div>
+<div class="why"><b>影响与复验</b>先截取最近 2n 个文件再按目录筛选，其他目录记录挤占候选。真实项目暂未测发生频率，未观察到历史文件丢失。</div><label class="note">我的备注<input maxlength="400" aria-label="E01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E01　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 24–25、120–136</code></div></div></details>
+<div class="decision"><select aria-label="E01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E02" data-group="E" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">E02</span><span class="badge P2">P2</span>
+<span class="topic"><strong>Claude 首问之后的改名没有反映在历史列表</strong><span>2/2 追加后仍显示「初始提问」，标题置前则显示「周报」。主测独立复验一致。首问为文本块数组或 isMeta 开头时另见默认 Claude Code。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在同一 JSONL 依次写入用户「初始提问」、助手「已整理」，再追加 custom-title「周报」，查 history claude -n 1。把标题放首问前作对照。</div><div><b>验收标准</b>有自定义标题时显示最新名称。</div><div class="actual"><b>实际观测</b>2/2 追加后仍显示「初始提问」，标题置前则显示「周报」。主测独立复验一致。首问为文本块数组或 isMeta 开头时另见默认 Claude Code。</div></div>
+<div class="why"><b>影响与复验</b>在有多条相似首问的历史中难以辨认。证据来自合成 JSONL，未验证所有原生版本的写入顺序。</div><label class="note">我的备注<input maxlength="400" aria-label="E02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E02　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 116–136</code></div></div></details>
+<div class="decision"><select aria-label="E02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="F01" data-group="F" data-state="bug" data-sev="P2">
+<details><summary><span class="sid">F01</span><span class="badge P2">P2</span>
+<span class="topic"><strong>窄窗口退出时，预览写 Reopen，按键却是 Resume</strong><span>Codex 2/2、OpenCode 2/2。预览显示 No linked conversation，按 → 出现带正确 ID 的 Resume。确认后实际恢复成功，窗格 89×21。对照捕获中 UUID 仅在彩色预览里断行。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>无预绑定 ID 的模拟 Codex、OpenCode 有已存记录。聚焦后从 120×25 缩到 60×14，右侧 41×11。正常输出续接提示并退出，放大到 120×24 后按 →。</div><div><b>验收标准</b>预览和动作应都显示 Resume。</div><div class="actual"><b>实际观测</b>Codex 2/2、OpenCode 2/2。预览显示 No linked conversation，按 → 出现带正确 ID 的 Resume。确认后实际恢复成功，窗格 89×21。对照捕获中 UUID 仅在彩色预览里断行。</div></div>
+<div class="why"><b>影响与复验</b>属于提示错误，按 → 仍可继续。与 D02、D11 都涉及软折行，复验要检查显示和动作。</div><label class="note">我的备注<input maxlength="400" aria-label="F01 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>F01　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/screen.py 256–266 · core/tui.py 134–136 · core/engine.py 137–142 · core/native.py 93–114</code></div></div></details>
+<div class="decision"><select aria-label="F01 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="A09" data-group="A" data-state="bug" data-sev="P3">
+<details><summary><span class="sid">A09</span><span class="badge P3">P3</span>
+<span class="topic"><strong>普通文件被安装器称为目录</strong><span>普通文件 2/2 被提示 Existing directory preserved。两种情形均正确停止，退出 1，没有创建链接。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>把临时 HOME 中 .local/share/harness-deck 预建成普通文件，安装两次。再用未标记的同名目录对照。</div><div><b>验收标准</b>两种冲突都应保留原内容，提示准确描述对象。</div><div class="actual"><b>实际观测</b>普通文件 2/2 被提示 Existing directory preserved。两种情形均正确停止，退出 1，没有创建链接。</div></div>
+<div class="why"><b>影响与复验</b>提示类型有误，文件未受影响，容易误导排错。</div><label class="note">我的备注<input maxlength="400" aria-label="A09 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>A09　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh 10–12</code></div></div></details>
+<div class="decision"><select aria-label="A09 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="A12" data-group="A" data-state="bug" data-sev="P3">
+<details><summary><span class="sid">A12</span><span class="badge P3">P3</span>
+<span class="topic"><strong>临时 HOME 路径缩写多出 /private</strong><span>A 组 4/4、B 组 2/2，分别出现 /private~/项目 甲 和 /private~/Orchid。规范路径对照组正常，list 和实际进程目录正确。B03 已合并到此条。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>将 HOME 设在 /tmp 下，进入其子目录「项目 甲」打开首页和会话。以 /private/tmp 下规范路径对照。</div><div><b>验收标准</b>缩写为 ~/项目 甲，或显示完整有效路径。</div><div class="actual"><b>实际观测</b>A 组 4/4、B 组 2/2，分别出现 /private~/项目 甲 和 /private~/Orchid。规范路径对照组正常，list 和实际进程目录正确。B03 已合并到此条。</div></div>
+<div class="why"><b>影响与复验</b>仅显示不正确。复验需同时看欢迎页和会话标题。</div><label class="note">我的备注<input maxlength="400" aria-label="A12 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>A12　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>core/screen.py 42–43、310、375 · core/engine.py 70–73</code></div></div></details>
+<div class="decision"><select aria-label="A12 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="B02" data-group="B" data-state="bug" data-sev="P3">
+<details><summary><span class="sid">B02</span><span class="badge P3">P3</span>
+<span class="topic"><strong>最小可用窗口遮住更多操作提示</strong><span>2/2 次 46×8 显示「+ new   /   │」，放大后恢复 ?。按键本身始终有效。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>把列表缩到 46×8，再放大到 65×12，观察底栏并按 ?。</div><div><b>验收标准</b>可用尺寸内，提示完整或主动使用紧凑文案。</div><div class="actual"><b>实际观测</b>2/2 次 46×8 显示「+ new   /   │」，放大后恢复 ?。按键本身始终有效。</div></div>
+<div class="why"><b>影响与复验</b>新用户可能找不到菜单。复验时检查分隔线左边留有完整提示。</div><label class="note">我的备注<input maxlength="400" aria-label="B02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>B02　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 358–360、392–403</code></div></div></details>
+<div class="decision"><select aria-label="B02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="F02" data-group="F" data-state="bug" data-sev="P3">
+<details><summary><span class="sid">F02</span><span class="badge P3">P3</span>
+<span class="topic"><strong>历史稍后写入时预览没有更新</strong><span>2/2 经过两次以上刷新仍显示 Reopen 和 Saved conversation unavailable。按 → 已能 Resume，取消后才更新提示。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>模拟 Claude 已结束，选中时无存档。补入同 ID 的 JSONL，保持选中 3.35 秒后按 →，再取消。</div><div><b>验收标准</b>在历史落盘后，列表后续刷新应反映可恢复状态。</div><div class="actual"><b>实际观测</b>2/2 经过两次以上刷新仍显示 Reopen 和 Saved conversation unavailable。按 → 已能 Resume，取消后才更新提示。</div></div>
+<div class="why"><b>影响与复验</b>合成延迟落盘可稳定复现，真实客户端出现频率未知。</div><label class="note">我的备注<input maxlength="400" aria-label="F02 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>F02　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/screen.py 195–202、260–278 · core/tui.py 134–136</code></div></div></details>
+<div class="decision"><select aria-label="F02 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="G03" data-group="G" data-state="bug" data-sev="P3">
+<details><summary><span class="sid">G03</span><span class="badge P3">P3</span>
+<span class="topic"><strong>实例名写错时 JSON 命令输出 Python 堆栈</strong><span>2/2 都拒绝了名称，但退出码为 1，标准输出为空，标准错误为 Traceback … ValueError: Invalid instance。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>分别将 HDECK_INSTANCE 设为 Dev 和 work_2，运行 hd list --json。两者都不符合安装指南规定。</div><div><b>验收标准</b>拒绝名称并给出可读的格式提示，JSON 调用应能读取错误对象。</div><div class="actual"><b>实际观测</b>2/2 都拒绝了名称，但退出码为 1，标准输出为空，标准错误为 Traceback … ValueError: Invalid instance。</div></div>
+<div class="why"><b>影响与复验</b>调用脚本必须额外处理非 JSON 响应。此项评估错误呈现，名称规则本身符合文档。</div><label class="note">我的备注<input maxlength="400" aria-label="G03 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>G03　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 7–10 · core/deck.py 1–4、129–155</code></div></div></details>
+<div class="decision"><select aria-label="G03 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="A08" data-group="A" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">A08</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>安装中途停止是否应保留已完成步骤</strong><span>三个位置分别留下 0、1、3 个链接。移开同名文件后能补齐。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>让冲突依次发生在 hd、hdeck、Codex 技能链接，检查退出时的文件。</div><div><b>验收标准</b>现有文档只承诺停止并能重装，是否要求整体回退待定。</div><div class="actual"><b>实际观测</b>三个位置分别留下 0、1、3 个链接。移开同名文件后能补齐。</div></div>
+<div class="why"><b>需要确认</b>可维持现状并在提示中说明部分安装，也可要求开始前一次性检查所有目标。</div><label class="note">我的备注<input maxlength="400" aria-label="A08 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>A08　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh 13–33</code></div></div></details>
+<div class="decision"><select aria-label="A08 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="B04" data-group="B" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">B04</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>Home 和 End 的两种终端编码</strong><span>2/2 前一组能跳到 s10、s01，后一组无响应。独立 tmux PTY 收到的确为后一组序列。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在 10 条记录间用 ESC [ H、ESC [ F，再用 ESC [ 1 ~、ESC [ 4 ~ 跳至首尾。</div><div><b>验收标准</b>前一组已支持，是否也支持后一组需确定。</div><div class="actual"><b>实际观测</b>2/2 前一组能跳到 s10、s01，后一组无响应。独立 tmux PTY 收到的确为后一组序列。</div></div>
+<div class="why"><b>需要确认</b>指南未承诺 Home、End。未核实 Ghostty 默认发送哪种编码。</div><label class="note">我的备注<input maxlength="400" aria-label="B04 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>B04　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 25–30、150–161</code></div></div></details>
+<div class="decision"><select aria-label="B04 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="B13" data-group="B" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">B13</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>预览应能翻到多少历史</strong><span>tmux 能见 row01，列表预览最早停在 row38。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>让 112×36 的运行中终端输出 72 行，在预览中连续 Page Up，再与 tmux 滚动区比较。</div><div><b>验收标准</b>文档只说可回看预览，需确定是否应包含整个滚动区。</div><div class="actual"><b>实际观测</b>tmux 能见 row01，列表预览最早停在 row38。</div></div>
+<div class="why"><b>需要确认</b>当前运行中的预览只读可见网格。可保留范围并说明，也可增加按需回看。</div><label class="note">我的备注<input maxlength="400" aria-label="B13 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>B13　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 255–258</code></div></div></details>
+<div class="decision"><select aria-label="B13 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="B14" data-group="B" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">B14</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>欢迎页可创建但放不下会话页</strong><span>2/2 可以创建，随后显示 Resize terminal。放大后会话正常。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>把欢迎页缩至 34×8，选 Codex 按 →，再放大。</div><div><b>验收标准</b>需要决定是否在创建前提示更大的尺寸要求。</div><div class="actual"><b>实际观测</b>2/2 可以创建，随后显示 Resize terminal。放大后会话正常。</div></div>
+<div class="why"><b>需要确认</b>首次使用可能以为创建失败。两个页面的最小尺寸不同。</div><label class="note">我的备注<input maxlength="400" aria-label="B14 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>B14　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 392–425</code></div></div></details>
+<div class="decision"><select aria-label="B14 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="C11" data-group="C" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">C11</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>拖选时滚轮是否应该扩展选区</strong><span>3/3 选区消失。scroll=3，drag=None，copy_calls=0。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在 12 行预览中按住鼠标选两行，不松手向上滚动一次，再松开。</div><div><b>验收标准</b>文档未规定按住鼠标跨屏滚动的语义。</div><div class="actual"><b>实际观测</b>3/3 选区消失。scroll=3，drag=None，copy_calls=0。</div></div>
+<div class="why"><b>需要确认</b>可选择跨屏扩选、冻结滚动，或保留现有取消行为并写入说明。</div><label class="note">我的备注<input maxlength="400" aria-label="C11 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>C11　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/screen.py 464–503</code></div></div></details>
+<div class="decision"><select aria-label="C11 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="D11" data-group="D" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">D11</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>--until 是否跨软折行</strong><span>22 列显示 DO 换行 NE，3/3 timeout/3。原始读取能看到 DONE。30 列立即 match/0。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>22 列终端输出 12345678901234567890DONE，执行 wait wrap --until DONE --timeout 0，再放宽到 30 列。</div><div><b>验收标准</b>需确定匹配对象是物理行还是连续逻辑文本。</div><div class="actual"><b>实际观测</b>22 列显示 DO 换行 NE，3/3 timeout/3。原始读取能看到 DONE。30 列立即 match/0。</div></div>
+<div class="why"><b>需要确认</b>同一串输出会随尺寸改变匹配结果。与 D02、F01 一同评估。</div><label class="note">我的备注<input maxlength="400" aria-label="D11 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>D11　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 137–142、283–291</code></div></div></details>
+<div class="decision"><select aria-label="D11 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="D12" data-group="D" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">D12</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>增量是否保留删除和截断信息</strong><span>3/3 纯删除时 rev 改变而 text 为空。-n 1 只返回附录，随后 -n 0 为空。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>建立基线后只删一行，再读 --delta。另同时替换一行并增加附录，先 -n 1 后 -n 0。</div><div><b>验收标准</b>需要确定是否应报告删除，以及截断后未显示的变化是否仍保留。</div><div class="actual"><b>实际观测</b>3/3 纯删除时 rev 改变而 text 为空。-n 1 只返回附录，随后 -n 0 为空。</div></div>
+<div class="why"><b>需要确认</b>共享基线已推进到完整画面。调用者需要了解这一行为才能正确使用增量。</div><label class="note">我的备注<input maxlength="400" aria-label="D12 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>D12　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 262–269</code></div></div></details>
+<div class="decision"><select aria-label="D12 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E08" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E08</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>assistant 表示最近文本还是最终答复</strong><span>2/2 在 busy 时仍得到 assistant「我先整理一下」。正式答复后返回正文，支线未覆盖，API 429 正确标记 error。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在 Claude 第二轮写入含文字和工具调用的助手消息、工具结果、正式答复和支线答复，分步读 result。</div><div><b>验收标准</b>确定主控何时可把 source=assistant 作为完成判断。</div><div class="actual"><b>实际观测</b>2/2 在 busy 时仍得到 assistant「我先整理一下」。正式答复后返回正文，支线未覆盖，API 429 正确标记 error。</div></div>
+<div class="why"><b>需要确认</b>文档写的是最近答复。若需最终结果，应另约定完成条件。</div><label class="note">我的备注<input maxlength="400" aria-label="E08 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E08　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 185–198 · core/deck.py 90–102</code></div></div></details>
+<div class="decision"><select aria-label="E08 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E09" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E09</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>OpenCode 字符串型答复是否应兼容</strong><span>4/4 普通字符串回退 screen，数组正确返回 assistant。混合 text、output_text 也能取得正文。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>分别用普通字符串和文本块数组作为合成 session_message 的 data.content，读 result。</div><div><b>验收标准</b>需要界定支持的数据格式。</div><div class="actual"><b>实际观测</b>4/4 普通字符串回退 screen，数组正确返回 assistant。混合 text、output_text 也能取得正文。</div></div>
+<div class="why"><b>需要确认</b>未确认实际客户端会写普通字符串格式，未按实际版本缺陷计数。</div><label class="note">我的备注<input maxlength="400" aria-label="E09 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E09　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 212–217</code></div></div></details>
+<div class="decision"><select aria-label="E09 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E10a" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E10a</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>Codex 新轮只有 user_message 时的结果</strong><span>2/2 仍返回 complete 第一轮。正常 task_started 的对照见 E06。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>第一轮完成后追加第二轮 user_message，不写 task_started，再读 result。</div><div><b>验收标准</b>需确定新一轮从哪个事件开始。</div><div class="actual"><b>实际观测</b>2/2 仍返回 complete 第一轮。正常 task_started 的对照见 E06。</div></div>
+<div class="why"><b>需要确认</b>生产客户端是否有这一事件顺序未核实。不能据此认定真实请求一定会返回旧答案。</div><label class="note">我的备注<input maxlength="400" aria-label="E10a 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E10a　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 199–211</code></div></div></details>
+<div class="decision"><select aria-label="E10a 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E10b" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E10b</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>Codex 压缩记录可列出但不能直接提取答复</strong><span>2/2 历史可见 c1，result 回退 screen 模拟屏幕。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>保留原始索引路径，将对应文件压缩为 .jsonl.zst，比较 history 和 result。</div><div><b>验收标准</b>决定是否要求可列出的压缩记录也能读出原生答复。</div><div class="actual"><b>实际观测</b>2/2 历史可见 c1，result 回退 screen 模拟屏幕。</div></div>
+<div class="why"><b>需要确认</b>符合当前屏幕回退约定，建议明确压缩历史的支持范围。</div><label class="note">我的备注<input maxlength="400" aria-label="E10b 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E10b　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 42–52、199–211</code></div></div></details>
+<div class="decision"><select aria-label="E10b 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E10c" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E10c</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>旧索引缺少 name 列</strong><span>2/2 缺列时退出 2，返回 no such column: name，补回后正常。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>合成 threads 表，仅保留 title 没有 name。查询后再补回 name 列。</div><div><b>验收标准</b>若需支持该架构，可用 title。当前未指定最低索引版本。</div><div class="actual"><b>实际观测</b>2/2 缺列时退出 2，返回 no such column: name，补回后正常。</div></div>
+<div class="why"><b>需要确认</b>仅为合成兼容性检查，未确认受影响的客户端版本。</div><label class="note">我的备注<input maxlength="400" aria-label="E10c 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E10c　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 42–52</code></div></div></details>
+<div class="decision"><select aria-label="E10c 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="E11" data-group="E" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">E11</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>屏幕来源的 -n 0 仍只返回末尾 18 行</strong><span>普通多轮仅取新答复，无答复返回空。25 行时仅得到第 8–25 行。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>让 Agy 模拟器依次显示旧问答、新两行答复、无答复及 25 行答复，执行 result agy -n 0。</div><div><b>验收标准</b>需区分取消字符截断和提取全部可见行。</div><div class="actual"><b>实际观测</b>普通多轮仅取新答复，无答复返回空。25 行时仅得到第 8–25 行。</div></div>
+<div class="why"><b>需要确认</b>文档已说明屏幕回退可能截断。需决定是否要在 CLI 帮助中标出行数。</div><label class="note">我的备注<input maxlength="400" aria-label="E11 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>E11　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 220–227 · core/deck.py 37–38</code></div></div></details>
+<div class="decision"><select aria-label="E11 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="G04" data-group="G" data-state="Q" data-sev="Q">
+<details><summary><span class="sid">G04</span><span class="badge Q">待定规则</span>
+<span class="topic"><strong>新建成功指登记成功，还是工具可以使用</strong><span>2/2 次 new 退出 0 并返回 created=true。随后的 read 都为 ended，退出横幅为 status 7。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>让本地模拟器启动即打印 Local demo exited 并退出 7。运行 hd new codex ex0 --json，0.4 秒后 read，再换 ex1 重试。</div><div><b>验收标准</b>需约定 created 的语义。如果它只表示已创建窗格，建议明确还需 read 或 wait。</div><div class="actual"><b>实际观测</b>2/2 次 new 退出 0 并返回 created=true。随后的 read 都为 ended，退出横幅为 status 7。</div></div>
+<div class="why"><b>需要确认</b>若自动化依赖启动就绪，需要区分登记和原生程序的实际状态。未把异步启动本身计为缺陷。</div><label class="note">我的备注<input maxlength="400" aria-label="G04 备注" placeholder="可选，写下取舍或复验要求"></label><div class="source"><span>G04　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 108–125 · core/deck.py 72–86</code></div></div></details>
+<div class="decision"><select aria-label="G04 处理决定" class="choice"><option value="0">待决定</option><option value="1">本轮修复</option><option value="2">以后处理</option><option value="3">保持现状</option><option value="4">先补验证</option></select></div></article>
+<article class="row" id="A01" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A01</span><span class="badge OK">通过</span>
+<span class="topic"><strong>从源码包首次安装</strong><span>自动运行 doctor，.hdeck 标记、程序和技能副本都存在。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>将 0906b39 用 git archive 打包，解到空 HOME，按指南运行 install.sh。</div><div><b>验收标准</b>安装完成并自动输出依赖检查。</div><div class="actual"><b>实际观测</b>自动运行 doctor，.hdeck 标记、程序和技能副本都存在。</div></div>
+<div class="source"><span>A01　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>INSTALL.md 56–81 · install.sh</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A02" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A02</span><span class="badge OK">通过</span>
+<span class="topic"><strong>两个入口和空账户</strong><span>两者指向同一 core/hdeck，doctor 输出一致，列表均为 []。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>首装后分别用 hd 和 hdeck 调用 doctor --json、list --json。</div><div><b>验收标准</b>两个入口行为相同，新实例没有记录。</div><div class="actual"><b>实际观测</b>两者指向同一 core/hdeck，doctor 输出一致，列表均为 []。</div></div>
+<div class="source"><span>A02　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh 23–34</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A03" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A03</span><span class="badge OK">通过</span>
+<span class="topic"><strong>程序副本和六个技能目录</strong><span>逐文件内容相同，8 个链接的目标符合指南。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>按安装清单用 cmp 比较副本并数链接。</div><div><b>验收标准</b>程序、技能副本与源码相同，两个入口和六个技能目录可用。</div><div class="actual"><b>实际观测</b>逐文件内容相同，8 个链接的目标符合指南。</div></div>
+<div class="source"><span>A03　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>INSTALL.md 112–121</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A04" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A04</span><span class="badge OK">通过</span>
+<span class="topic"><strong>从旧副本重复更新</strong><span>两个文件 cmp 通过，PATH 设置仍为 1 条，新登录 zsh 找到两个入口。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在临时已安装 deck.py 和 SKILL.md 追加旧版本标记，按指南重新安装。</div><div><b>验收标准</b>还原源码版本且 PATH 不重复。</div><div class="actual"><b>实际观测</b>两个文件 cmp 通过，PATH 设置仍为 1 条，新登录 zsh 找到两个入口。</div></div>
+<div class="source"><span>A04　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>INSTALL.md 71–81 · install.sh</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A05" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>依赖可用性显示</strong><span>最初三项为 null，系统 Codex 可见。第二次四项都指向临时 HOME，tmux 和 fzf 路径正确。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>先用空 HOME 运行 doctor，再加入四个可执行模拟器。</div><div><b>验收标准</b>区分可见与未安装工具。</div><div class="actual"><b>实际观测</b>最初三项为 null，系统 Codex 可见。第二次四项都指向临时 HOME，tmux 和 fzf 路径正确。</div></div>
+<div class="source"><span>A05　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>core/deck.py 67–68</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A06" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>中文和空格安装路径</strong><span>hd list --json 得到 []，hdeck doctor --json 正常。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>使用「源码 A」「临时 家 A」作源码目录和 HOME，从第三个目录执行完整路径安装。</div><div><b>验收标准</b>命令可直接启动。</div><div class="actual"><b>实际观测</b>hd list --json 得到 []，hdeck doctor --json 正常。</div></div>
+<div class="source"><span>A06　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh 1–22</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A07" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>已有同名普通文件</strong><span>每个位置均 2/2 返回 1 和 Existing path preserved。内容仍为 sample，重装后均有 8 个链接。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>分别在 hd、hdeck 及 Codex 技能位置预放内容为 sample 的文件，执行安装，移开后重装。</div><div><b>验收标准</b>遇到冲突停止，原文件保留，重试可恢复。</div><div class="actual"><b>实际观测</b>每个位置均 2/2 返回 1 和 Existing path preserved。内容仍为 sample，重装后均有 8 个链接。</div></div>
+<div class="source"><span>A07　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh 17–33 · INSTALL.md 129</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A10" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>首次进入和退出列表</strong><span>观察到 New session、MOCK_GOT hello、Ctrl+C again to exit、EXIT 0。list 仍有会话，close 后为空。首次短窗口只见回显，放宽等待后连续三次收到应答。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>125×36 PTY，中文工作目录，选本地模拟器并输入 hello，按 Ctrl+反斜杠返回，连按两次 Ctrl+C。</div><div><b>验收标准</b>出现启动页，可输入，退出列表保留工作进程。</div><div class="actual"><b>实际观测</b>观察到 New session、MOCK_GOT hello、Ctrl+C again to exit、EXIT 0。list 仍有会话，close 后为空。首次短窗口只见回显，放宽等待后连续三次收到应答。</div></div>
+<div class="source"><span>A10　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>core/screen.py · README.md 19–43</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="A11" data-group="A" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">A11</span><span class="badge OK">通过</span>
+<span class="topic"><strong>运行中重复安装</strong><span>两次均看到 MOCK_READY claude，画面版本同为 4aff4c2493a9，标题与工作目录保留。</span></span><span class="area">安装与更新</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>启动模拟 Claude，设置标题「测试 更新」，重装后用 hdeck 读取。</div><div><b>验收标准</b>原登记与运行终端保留。</div><div class="actual"><b>实际观测</b>两次均看到 MOCK_READY claude，画面版本同为 4aff4c2493a9，标题与工作目录保留。</div></div>
+<div class="source"><span>A11　Copernicus · 临时 HOME，git archive 安装，125×36 PTY 与模拟 CLI。</span><code>install.sh · core/engine.py 159–172</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B05" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>欢迎页循环、搜索和最小宽度</strong><span>首项向上到 Antigravity，无匹配显示 No matches，退格恢复 Codex。33 列提示调整，34 列显示四种工具。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>空实例按 ↑，输入 /CODExz，退格、Esc，再缩为 33×8 和 34×8。</div><div><b>验收标准</b>首尾循环，退格恢复，过窄时提示。</div><div class="actual"><b>实际观测</b>首项向上到 Antigravity，无匹配显示 No matches，退格恢复 Codex。33 列提示调整，34 列显示四种工具。</div></div>
+<div class="source"><span>B05　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py · tests/test_screen.py 200–241</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B06" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>关键词和空结果下的键盘操作</strong><span>匹配 3、1、5、1 项。空结果未触发打开，退格恢复。与 B01 鼠标路径不同。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>10 个会话依次搜 /aLpHa、/备忘、/Maple、/s05，再追加 zzz 后按上下、Enter、→，然后退格。</div><div><b>验收标准</b>能按不同字段搜索，空结果不进入会话。</div><div class="actual"><b>实际观测</b>匹配 3、1、5、1 项。空结果未触发打开，退格恢复。与 B01 鼠标路径不同。</div></div>
+<div class="source"><span>B06　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 203–217、528–573</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B07" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>两个窗口重命名后同步搜索结果</strong><span>/alpha 从 3 降至 2，/Orion 先变为 No matches，随后恢复 s05。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>将 s05 的 Alpha 草案改为 Orion 定稿。另一窗口再改为 Iris 和 Orion Revised。</div><div><b>验收标准</b>ID 不变，筛选结果跟随更新。</div><div class="actual"><b>实际观测</b>/alpha 从 3 降至 2，/Orion 先变为 No matches，随后恢复 s05。</div></div>
+<div class="source"><span>B07　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/tui.py 112–129 · core/screen.py 195–217</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B08" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B08</span><span class="badge OK">通过</span>
+<span class="topic"><strong>回退和取消结束操作</strong><span>New session → Actions → 列表。默认取消保留 10 条，确认结束最后一个后显示欢迎页。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>按 ? 选 New，再按 ← 和 Esc。按 d 直接 Enter，最后单独确认结束最后一个测试会话。</div><div><b>验收标准</b>逐层返回，结束默认取消，空列表显示欢迎页。</div><div class="actual"><b>实际观测</b>New session → Actions → 列表。默认取消保留 10 条，确认结束最后一个后显示欢迎页。</div></div>
+<div class="source"><span>B08　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/tui.py 43–56、96–122</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B09" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B09</span><span class="badge OK">通过</span>
+<span class="topic"><strong>多会话刷新、循环和同名选择</strong><span>s01 保持选中，可循环至 s10 后返回。两个同名会话的 ID 分别为 orch、map，预览目录随之变化。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>选中 s01 后增加 9 条，向下和向上循环，切换两个标题相同的「草案」。</div><div><b>验收标准</b>刷新保持选择，可跨出可视范围并区分同名项。</div><div class="actual"><b>实际观测</b>s01 保持选中，可循环至 s10 后返回。两个同名会话的 ID 分别为 orch、map，预览目录随之变化。</div></div>
+<div class="source"><span>B09　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 195–220、330–383</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B10" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>翻页与滚轮不改变原终端尺寸</strong><span>row53–72 上翻至 row38–58。滚轮上移到 row50–70，切换后重置。10 个原窗格都为 112×36、attached=0。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在 98×24 窗口预览 72 行，Page Up、Page Down、上滚再切换会话。</div><div><b>验收标准</b>可翻页、返回末尾，切换后重置，原窗口大小不变。</div><div class="actual"><b>实际观测</b>row53–72 上翻至 row38–58。滚轮上移到 row50–70，切换后重置。10 个原窗格都为 112×36、attached=0。</div></div>
+<div class="source"><span>B10　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 245–278、460–552</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B11" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B11</span><span class="badge OK">通过</span>
+<span class="topic"><strong>窗口缩放时保留筛选</strong><span>前两个尺寸提示 Resize terminal，恢复后查询与选择仍在，46×8 可打开和取消菜单。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>选中 s05，搜 /Orion 后调至 45×8、46×7、46×8、60×12、98×24。</div><div><b>验收标准</b>过小时给出提示，恢复时保留查询和选择。</div><div class="actual"><b>实际观测</b>前两个尺寸提示 Resize terminal，恢复后查询与选择仍在，46×8 可打开和取消菜单。</div></div>
+<div class="source"><span>B11　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 392–425</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="B12" data-group="B" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">B12</span><span class="badge OK">通过</span>
+<span class="topic"><strong>两秒内双击 Ctrl+C 退出</strong><span>首次 Ctrl+C again 超时消失。连续两次退出 0，10 个会话和 10 个窗格全部保留。</span></span><span class="area">列表与导航</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在列表按一次，等超过 2 秒，再连按两次。</div><div><b>验收标准</b>单次超时取消，连续两次退出且保留终端。</div><div class="actual"><b>实际观测</b>首次 Ctrl+C again 超时消失。连续两次退出 0，10 个会话和 10 个窗格全部保留。</div></div>
+<div class="source"><span>B12　Newton · 真实 tmux、fzf 和按键序列。两个项目、10 个模拟会话、每个 72 行输出。</span><code>core/screen.py 526–574</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C05" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>宽字换行和逻辑行复制</strong><span>显示三行，复制恢复两行，PTY 仍为 72 列。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>输出 26 个 A 再接「中🙂Z」，换行「尾声」。用 27 列预览并全选。</div><div><b>验收标准</b>宽字整体换行，复制仅保留原始换行，不改 PTY 宽度。</div><div class="actual"><b>实际观测</b>显示三行，复制恢复两行，PTY 仍为 72 列。</div></div>
+<div class="source"><span>C05　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/preview.py 146–154、209–234</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C06" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>分段 UTF-8 输入和退格</strong><span>中🙂B → 中B → 中好B。光标列为 7、6、4、6。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>将「中🙂B」的 UTF-8 字节分三段输入，按 ←、退格，再输入「好」。</div><div><b>验收标准</b>可编辑，不出现乱码。</div><div class="actual"><b>实际观测</b>中🙂B → 中B → 中好B。光标列为 7、6、4、6。</div></div>
+<div class="source"><span>C06　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/screen.py 87–168 · core/pane.py</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C07" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>切换焦点后保留草稿和光标</strong><span>重新聚焦后仍为 (6,0)，再依次到 (4,0)、(2,0)、列表。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>空输入按 ←，再输入「中好B」，Ctrl+反斜杠返回，重新聚焦，反复按 ←。</div><div><b>验收标准</b>空输入直接退出，有草稿时仅在真正起点退出。</div><div class="actual"><b>实际观测</b>重新聚焦后仍为 (6,0)，再依次到 (4,0)、(2,0)、列表。</div></div>
+<div class="source"><span>C07　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/pane.py 110–122</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C08" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C08</span><span class="badge OK">通过</span>
+<span class="topic"><strong>普通多行草稿跨行移动</strong><span>普通输入 (4,1) → (2,1) → (6,0)，边框输入 (5,1) → (3,1) → (9,0)，均保持焦点。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>普通编辑器粘贴「甲🙂」换行「乙」，边框编辑器用「第一行」换行「乙」，连续左移。</div><div><b>验收标准</b>第二行行首继续回上一行。</div><div class="actual"><b>实际观测</b>普通输入 (4,1) → (2,1) → (6,0)，边框输入 (5,1) → (3,1) → (9,0)，均保持焦点。</div></div>
+<div class="source"><span>C08　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/pane.py 19–51、110–122</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C09" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C09</span><span class="badge OK">通过</span>
+<span class="topic"><strong>正反拖选中文和组合音标</strong><span>两次得到相同的「中🙂é」加空行和缩进后的「月」。聚焦复制显示 Copied 后仍能输入 C。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在含中日韩宽字、🙂、é、空行和两格缩进的文本上双向跨行拖选，聚焦区反向复制后继续输入。</div><div><b>验收标准</b>双向结果相同，空行、音标和缩进保留。</div><div class="actual"><b>实际观测</b>两次得到相同的「中🙂é」加空行和缩进后的「月」。聚焦复制显示 Copied 后仍能输入 C。</div></div>
+<div class="source"><span>C09　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/preview.py 209–234 · core/screen.py 430–503</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="C10" data-group="C" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">C10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>拖选时内容刷新及 Esc 取消</strong><span>拖动显示 L05–L11，松开后为 L06–L12，上滚后 L03–L09。Esc 组的复制调用数为 0。</span></span><span class="area">编辑与复制</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>拖选 L05–L11 期间追加 L12。松开、上滚三行、再次选择，再用 Esc 取消另一选区。</div><div><b>验收标准</b>拖动冻结选区，松开后刷新，取消不复制。</div><div class="actual"><b>实际观测</b>拖动显示 L05–L11，松开后为 L06–L12，上滚后 L03–L09。Esc 组的复制调用数为 0。</div></div>
+<div class="source"><span>C10　Confucius · Python 3.9.6、tmux 与合成编辑器，含 46×10 窗口。复制通过 mock 或 select_lines 核对，未使用系统剪贴板。</span><code>core/screen.py 370–389、464–515</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D04" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D04</span><span class="badge OK">通过</span>
+<span class="topic"><strong>启动、活动、静默的时间边界</strong><span>starting → active → quiet。无粘贴模式时 14.999 秒 starting、15 秒 inspect。活动间隔 1.999 秒 active、2 秒 quiet。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>先关闭再启用括号粘贴并输出「就绪」，等待 2.15 秒。另用模拟时钟测 15 秒和 2 秒界线。</div><div><b>验收标准</b>状态随可输入性和活动时间变化。</div><div class="actual"><b>实际观测</b>starting → active → quiet。无粘贴模式时 14.999 秒 starting、15 秒 inspect。活动间隔 1.999 秒 active、2 秒 quiet。</div></div>
+<div class="source"><span>D04　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 150–157</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D05" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>静止画面与宽屏忙碌画面</strong><span>普通 3.656 秒 quiet/0，忙碌画面 timeout/3。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>普通静止窗口 wait --timeout 5，宽屏忙碌窗口 wait --idle 0.2 --timeout 0.9。</div><div><b>验收标准</b>普通画面静默，存在完整忙碌提示时继续等待。</div><div class="actual"><b>实际观测</b>普通 3.656 秒 quiet/0，忙碌画面 timeout/3。</div></div>
+<div class="source"><span>D05　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 272–301</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D06" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>版本和字面词同时生效</strong><span>旧版 51aa38b52051 零超时结果 timeout/3，新版 513d1ce0dc2d 在 1.505 秒时 match/0，随后读取一致。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>读出旧 rev，等 --after REV --until 完成。先保持含目标文字的旧画面，再更新为「正在整理」和「报告 [v2]. 完成」。</div><div><b>验收标准</b>旧版本不触发，两个条件都满足后命中。</div><div class="actual"><b>实际观测</b>旧版 51aa38b52051 零超时结果 timeout/3，新版 513d1ce0dc2d 在 1.505 秒时 match/0，随后读取一致。</div></div>
+<div class="source"><span>D06　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 283–295</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D07" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>单项命中、全等和重复 ID</strong><span>任一 0.078 秒返回 b:match/0。全部为 b:match、a:timeout，退出 3。重复参数只返回两项。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>a 就绪，b 已显示 [v1].，分别带和不带 --any 等待，再传入重复 b。</div><div><b>验收标准</b>分清任一和全部满足，重复 ID 只收一次。</div><div class="actual"><b>实际观测</b>任一 0.078 秒返回 b:match/0。全部为 b:match、a:timeout，退出 3。重复参数只返回两项。</div></div>
+<div class="source"><span>D07　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/deck.py 105–110 · core/engine.py 277–301</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D08" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D08</span><span class="badge OK">通过</span>
+<span class="topic"><strong>字面匹配与时间参数校验</strong><span>分别 match/0、timeout/3，四类时间参数均返回 2 并提示非负有限数。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>用 --timeout 0 匹配 [v1]. 和 [v1]x，再传负数、nan、inf、负 idle。</div><div><b>验收标准</b>字面匹配，零超时检查一次，非法时间明确报错。</div><div class="actual"><b>实际观测</b>分别 match/0、timeout/3，四类时间参数均返回 2 并提示非负有限数。</div></div>
+<div class="source"><span>D08　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/deck.py 105–110</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D09" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D09</span><span class="badge OK">通过</span>
+<span class="topic"><strong>等待中正常退出</strong><span>0.790 秒返回 ended/0，read 识别 ended，list 为 ended 且 exit=0。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>0.33 秒后让进程结束，同时等 --after REV --until 未出现 --timeout 2，随后 read --raw 和 list。</div><div><b>验收标准</b>终止事件优先于等待条件。</div><div class="actual"><b>实际观测</b>0.790 秒返回 ended/0，read 识别 ended，list 为 ended 且 exit=0。</div></div>
+<div class="source"><span>D09　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 272–301</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="D10" data-group="D" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">D10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>增量、行数和颜色重绘</strong><span>重复读取为空。变更仅返回阶段 2 和尾行。默认、-n 0、-n 1 分别为 24、26、1 行。四次颜色重绘保持 6df1b12219bb。</span></span><span class="area">等待与读取</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>合成中文和分隔线，重复读 --delta，替换一行并新增尾行，再读 26 行输出，重绘相同文字不同颜色。</div><div><b>验收标准</b>重复增量为空，新增和替换行可见，纯颜色变化不影响文本版本。</div><div class="actual"><b>实际观测</b>重复读取为空。变更仅返回阶段 2 和尾行。默认、-n 0、-n 1 分别为 24、26、1 行。四次颜色重绘保持 6df1b12219bb。</div></div>
+<div class="source"><span>D10　Beauvoir · 独立 tmux 服务，12 个定时重绘窗格。命令行实测，时间边界另用模拟时钟核对。</span><code>core/engine.py 253–270</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="E03" data-group="E" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">E03</span><span class="badge OK">通过</span>
+<span class="topic"><strong>按项目筛选四类历史</strong><span>A 分别返回 c1,c0、ses_1,ses_0、a1,a0、l1,l0。B 分别只返回对应的第 2 号记录。路径映射相同的特例见 E01。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>合成两个不同目录的对话和归档、子会话、空记录等样例，逐个运行 history 工具名 --cwd 项目。</div><div><b>验收标准</b>普通目录分离，按更新时间倒序。</div><div class="actual"><b>实际观测</b>A 分别返回 c1,c0、ses_1,ses_0、a1,a0、l1,l0。B 分别只返回对应的第 2 号记录。路径映射相同的特例见 E01。</div></div>
+<div class="source"><span>E03　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 42–71、120–143</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="E04" data-group="E" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">E04</span><span class="badge OK">通过</span>
+<span class="topic"><strong>中文目录、标题整理与数量限制</strong><span>标题变成「整理 月报」，URI 目录匹配。默认 12 条，-n 2 为 new14,new13，四类合成历史文件摘要不变。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>用含中文、空格、换行的标题、百分号编码 workspace URI 和另外 15 条 Codex 记录。比较默认及 -n 2，核对前后文件。</div><div><b>验收标准</b>路径与标题正常，顺序和条数准确，原历史不变。</div><div class="actual"><b>实际观测</b>标题变成「整理 月报」，URI 目录匹配。默认 12 条，-n 2 为 new14,new13，四类合成历史文件摘要不变。</div></div>
+<div class="source"><span>E04　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 32–71、116–143</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="E05" data-group="E" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">E05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>仅关联唯一首问候选</strong><span>首次分别绑定 c1、ses_1、a1。双候选时前两者保持 native 为空并使用 screen。时间移开后正确绑定。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>为 Codex、OpenCode、Agy 登记首问指纹并执行 result。前两者再增加同目录同时间同首问候选，最后让其早 600 秒。</div><div><b>验收标准</b>仅有唯一匹配时绑定，歧义时不猜。</div><div class="actual"><b>实际观测</b>首次分别绑定 c1、ses_1、a1。双候选时前两者保持 native 为空并使用 screen。时间移开后正确绑定。</div></div>
+<div class="source"><span>E05　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 144–179</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="E06" data-group="E" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">E06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>Codex 多轮开始、结束和中止</strong><span>complete 第一轮 → busy screen → complete 新答复 → screen 模拟屏幕。中止和空完成都未误报前文。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>按顺序写入首轮完成、新轮 task_started、中间消息、完成、中止、空完成，每步运行 result。</div><div><b>验收标准</b>新轮开始清除旧答复，完成时返回新答复，中止和空答复回退。</div><div class="actual"><b>实际观测</b>complete 第一轮 → busy screen → complete 新答复 → screen 模拟屏幕。中止和空完成都未误报前文。</div></div>
+<div class="source"><span>E06　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 199–211</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="E07" data-group="E" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">E07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>长历史与中文字符截断</strong><span>两份文件约 8.37、9.08 MB，默认含标记 3203 字符，-n 0 为 5003，-n 2 均为 […]尾🙂。OpenCode 返回答复12000。</span></span><span class="area">历史与答复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>Codex、Claude 各合成 5000 轮和 5003 字符的最新答复，OpenCode 写入 12000 条消息。比较默认、-n 0、-n 2。</div><div><b>验收标准</b>只返回最近答复，截断不破坏 Unicode 字符。</div><div class="actual"><b>实际观测</b>两份文件约 8.37、9.08 MB，默认含标记 3203 字符，-n 0 为 5003，-n 2 均为 […]尾🙂。OpenCode 返回答复12000。</div></div>
+<div class="source"><span>E07　Epicurus · 四类合成 JSONL、SQLite、会话文件与模拟屏幕，实际调用 CLI。格式覆盖不等于所有客户端版本。</span><code>core/native.py 16–22、185–217 · core/deck.py 90–102</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F03" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F03</span><span class="badge OK">通过</span>
+<span class="topic"><strong>未保存的 Claude 原地新开</strong><span>保留 fresh、Title fresh、small。原生 ID 从 31b482d5… 变为 85028057…，旧窗格已移除。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>未保存的会话退出，按 → 选 Start a new conversation here。</div><div><b>验收标准</b>保留 hd ID、标题、模型，分配新原生 ID。</div><div class="actual"><b>实际观测</b>保留 fresh、Title fresh、small。原生 ID 从 31b482d5… 变为 85028057…，旧窗格已移除。</div></div>
+<div class="source"><span>F03　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 62–65、130–151 · core/engine.py 75–125</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F04" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F04</span><span class="badge OK">通过</span>
+<span class="topic"><strong>Claude 恢复原生历史</strong><span>启动 claude --resume 85028057… --model small，attached=1。已登记且缺记录时 new --resume 退出 2。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>补入已存 Claude JSONL，结束后选择 Resume。另查已登记但没有存档的 CLI 请求。</div><div><b>验收标准</b>有效记录继续，缺失记录给出提示。</div><div class="actual"><b>实际观测</b>启动 claude --resume 85028057… --model small，attached=1。已登记且缺记录时 new --resume 退出 2。</div></div>
+<div class="source"><span>F04　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 130–151 · core/deck.py 72–86</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F05" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>正常宽度下手动会话的退出提示</strong><span>分别启动 codex resume 43c10e2c… --model small 和 opencode --session ses_Fgroup1234，均显示 ← List。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>无预绑定 ID 的模拟 Codex、OpenCode 输出正常退出提示，在项目库有对应记录，再按 → 确认。</div><div><b>验收标准</b>显示候选 ID，继续对应对话并聚焦。</div><div class="actual"><b>实际观测</b>分别启动 codex resume 43c10e2c… --model small 和 opencode --session ses_Fgroup1234，均显示 ← List。</div></div>
+<div class="source"><span>F05　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/native.py 93–114 · core/tui.py 130–151</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F06" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>没有关联时明确选择空白会话</strong><span>提示 No linked conversation。实际启动 codex --model small，native 仍为空。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>同目录有多条历史，未绑定的 Codex 退出后按 → 选新开。</div><div><b>验收标准</b>不擅自选择最近的历史。</div><div class="actual"><b>实际观测</b>提示 No linked conversation。实际启动 codex --model small，native 仍为空。</div></div>
+<div class="source"><span>F06　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 130–151</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F07" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>Antigravity 无关联时挑选项目历史</strong><span>首次显示 No history here · Antigravity，随后启动 agy --conversation 880b8979… --model small。保留 unset 登记。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>先在空项目选历史，再提供合成记录并选 F report。</div><div><b>验收标准</b>无历史时提示，有历史时按选择启动。</div><div class="actual"><b>实际观测</b>首次显示 No history here · Antigravity，随后启动 agy --conversation 880b8979… --model small。保留 unset 登记。</div></div>
+<div class="source"><span>F07　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 67–96、130–151</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F08" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F08</span><span class="badge OK">通过</span>
+<span class="topic"><strong>已有同一历史时复用登记</strong><span>运行中启动计数保持 6，直接聚焦 unset。结束后计数到 7，原地恢复 unset。again 登记不变。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>从 again 选择对应 unset 的历史，分别让 unset 运行和结束。</div><div><b>验收标准</b>优先复用匹配记录，不多建一个同名条目。</div><div class="actual"><b>实际观测</b>运行中启动计数保持 6，直接聚焦 unset。结束后计数到 7，原地恢复 unset。again 登记不变。</div></div>
+<div class="source"><span>F08　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 67–96</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F09" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F09</span><span class="badge OK">通过</span>
+<span class="topic"><strong>取消恢复保留筛选和现场</strong><span>旧窗格仍在，登记对象相同，启动计数不变。筛选栏仍显示 filter。历史选择器 Esc 直接回列表。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>分别在 Reopen 按 ←、Resume 的默认 Cancel 按 Enter、历史选择器按 Esc，另带 /filter 重试。</div><div><b>验收标准</b>取消不启动客户端，保留选择与查询。</div><div class="actual"><b>实际观测</b>旧窗格仍在，登记对象相同，启动计数不变。筛选栏仍显示 filter。历史选择器 Esc 直接回列表。</div></div>
+<div class="source"><span>F09　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 130–179</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F10" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>原目录移动后可重试</strong><span>两种操作均显示找不到目录及对应路径，恢复目录后能再用 --resume 启动。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>结束后改名项目目录，尝试 Reopen 和 Resume，再恢复目录名重试。</div><div><b>验收标准</b>目录失效给出提示，保留原记录。</div><div class="actual"><b>实际观测</b>两种操作均显示找不到目录及对应路径，恢复目录后能再用 --resume 启动。</div></div>
+<div class="source"><span>F10　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/engine.py 70–85</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F11" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F11</span><span class="badge OK">通过</span>
+<span class="topic"><strong>后台 tmux 服务消失后重新打开</strong><span>初始 panes 为空。分别出现 Resume、Reopen，确认后新窗格均为 89×22、attached=1。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>保留登记，停止测试实例的 tmux 服务，分别 hd take 已关联 Claude 和未关联 Agy。</div><div><b>验收标准</b>没有原窗格时仍可进入恢复流程。</div><div class="actual"><b>实际观测</b>初始 panes 为空。分别出现 Resume、Reopen，确认后新窗格均为 89×22、attached=1。</div></div>
+<div class="source"><span>F11　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/tui.py 130–161 · core/screen.py 574–590</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="F12" data-group="F" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">F12</span><span class="badge OK">通过</span>
+<span class="topic"><strong>重新打开后放大缩小</strong><span>最终为 93×25，dead=False、attached=1。启动计数保持 2，原生 ID 不变。</span></span><span class="area">退出与恢复</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>Reopen 后从 120×25 缩到 72×13，再放大至 124×28。</div><div><b>验收标准</b>保持焦点、原生身份和运行状态。</div><div class="actual"><b>实际观测</b>最终为 93×25，dead=False、attached=1。启动计数保持 2，原生 ID 不变。</div></div>
+<div class="source"><span>F12　Bernoulli · 真实 tmux、fzf、hd TUI 和按键。四类模拟客户端，核对参数、登记和焦点。</span><code>core/screen.py 392–425 · core/pane.py 68–87</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G05" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G05</span><span class="badge OK">通过</span>
+<span class="topic"><strong>四类工具按对应入口启动</strong><span>4/4 都显示 HD_LOCAL_FIXTURE 和对应名称。Claude 收到 --session-id 和 UUID，另外三种默认参数为空。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在临时 HOME 的 .local/bin 放置四个记录 argv 的终端模拟器，用 new 分别启动 claude、codex、opencode、agy。</div><div><b>验收标准</b>进入指定项目，各工具收到正确的启动参数。</div><div class="actual"><b>实际观测</b>4/4 都显示 HD_LOCAL_FIXTURE 和对应名称。Claude 收到 --session-id 和 UUID，另外三种默认参数为空。</div></div>
+<div class="source"><span>G05　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 99–112</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G06" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G06</span><span class="badge OK">通过</span>
+<span class="topic"><strong>中文目录、标题、模型与首条任务</strong><span>返回 created=true 和 before 版本。记录的目录包含空格和中文，参数为 --model MOCK-1，完整粘贴后只收到一次 Enter。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>在「项目 甲」目录用 new agy first --model MOCK-1 --title &quot;第一 组&quot; --task -，从标准输入送入两行中文。</div><div><b>验收标准</b>工作目录和模型正确，多行内容只提交一次。</div><div class="actual"><b>实际观测</b>返回 created=true 和 before 版本。记录的目录包含空格和中文，参数为 --model MOCK-1，完整粘贴后只收到一次 Enter。</div></div>
+<div class="source"><span>G06　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/deck.py 57–60、72–86 · core/engine.py 99–112</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G07" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G07</span><span class="badge OK">通过</span>
+<span class="topic"><strong>多行消息和长文本完整送达</strong><span>5/5 逐字符相等，接收长度依次为 6、7、6、2201、5。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>向真实 zsh vared 行编辑器经 hd send desk - 分别发送中文换行、emoji、中间空行、2201 字符长串和普通短句。对比编辑器实际收到的字符串。</div><div><b>验收标准</b>五组内容与输入一致，无额外提交。</div><div class="actual"><b>实际观测</b>5/5 逐字符相等，接收长度依次为 6、7、6、2201、5。</div></div>
+<div class="source"><span>G07　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 174–189、215–222</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G08" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G08</span><span class="badge OK">通过</span>
+<span class="topic"><strong>导航键和中断分别传给终端</strong><span>4/4 都收到包含「你好，一」和 second line 的括号粘贴，随后是回车、上箭头及一次 Esc。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>依次向四个模拟器发送多行文本、hd key ID Up、hd interrupt ID。检查模拟器的原始收件记录。</div><div><b>验收标准</b>粘贴、回车、方向键、一次 Esc 顺序一致。</div><div class="actual"><b>实际观测</b>4/4 都收到包含「你好，一」和 second line 的括号粘贴，随后是回车、上箭头及一次 Esc。</div></div>
+<div class="source"><span>G08　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 181–189、226–236</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G09" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G09</span><span class="badge OK">通过</span>
+<span class="topic"><strong>画面变化后拒绝使用过期版本发送</strong><span>退出 2，返回「画面已变，请先重新读取」。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>读取 codex 的 rev，再按 Up 让画面变化，带旧值调用 send --if-rev。</div><div><b>验收标准</b>停止提交，提示重新读取。</div><div class="actual"><b>实际观测</b>退出 2，返回「画面已变，请先重新读取」。</div></div>
+<div class="source"><span>G09　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 205–210</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G10" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G10</span><span class="badge OK">通过</span>
+<span class="topic"><strong>连续发送与显式排队</strong><span>退出码依次 0、2、0，回显仅含「新任务」与「排队」。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>正常发送「新任务」，立即再发「紧接着」，随后用 --queue 发「排队」。</div><div><b>验收标准</b>普通重复提交被提醒，明确排队的消息可以发出。</div><div class="actual"><b>实际观测</b>退出码依次 0、2、0，回显仅含「新任务」与「排队」。</div></div>
+<div class="source"><span>G10　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 211–222</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G11" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G11</span><span class="badge OK">通过</span>
+<span class="topic"><strong>四个并发创建请求使用同一 ID</strong><span>成功一次，其余三次都提示 ID 已使用。退出码排序为 0、2、2、2。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>四类模拟器同时申请 sim，在同一实例内收集退出码。</div><div><b>验收标准</b>同名请求只成功一个。</div><div class="actual"><b>实际观测</b>成功一次，其余三次都提示 ID 已使用。退出码排序为 0、2、2、2。</div></div>
+<div class="source"><span>G11　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 26–30、83–94</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G12" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G12</span><span class="badge OK">通过</span>
+<span class="topic"><strong>两个独立实例可使用同一名称</strong><span>第二组显示 kind=claude，关闭后第一组仍能读取原来的 codex 回显。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>给两个临时实例各注册名为 codex 的会话，第二组用 Claude 模拟器。关闭第二组同名记录并读第一组。</div><div><b>验收标准</b>互不影响，两组可独立关闭。</div><div class="actual"><b>实际观测</b>第二组显示 kind=claude，关闭后第一组仍能读取原来的 codex 回显。</div></div>
+<div class="source"><span>G12　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 7–12、238–248</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="G13" data-group="G" data-state="OK" data-sev="OK">
+<details><summary><span class="sid">G13</span><span class="badge OK">通过</span>
+<span class="topic"><strong>常规参数报错和关闭后复用</strong><span>三次均退出 2，依次提示 ID 已使用、请在原生界面选择模型、找不到目录。sim 关闭后重新创建成功。</span></span><span class="area">创建与发送</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>复现或验证步骤</b>分别创建同名会话、给 OpenCode 指定 --model、指定缺失目录，再关闭 sim 并重新创建。</div><div><b>验收标准</b>三个错误有明确提示。已关闭的名称允许复用。</div><div class="actual"><b>实际观测</b>三次均退出 2，依次提示 ID 已使用、请在原生界面选择模型、找不到目录。sim 关闭后重新创建成功。</div></div>
+<div class="source"><span>G13　主测 · 独立 HOME、临时实例、实际 hd CLI。四个本地终端模拟器和 zsh vared 编辑器，消息不发往模型。</span><code>core/engine.py 70–94、238–248</code></div></div></details>
+<div class="decision"><span>已通过</span></div></article>
+<article class="row" id="H01" data-group="H" data-state="NA" data-sev="NA">
+<details><summary><span class="sid">H01</span><span class="badge NA">未测</span>
+<span class="topic"><strong>四种真实客户端的完整问答和续接</strong><span>本轮用模拟客户端和合成历史，不调用模型。此前个别人工验证未并入本次统计。</span></span><span class="area">待补验证</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>补测步骤</b>分别建立全新示例项目，发一条无副作用的问题，等待生成完毕后退出、恢复，再追问并比较命令行和屏幕。</div><div><b>验收标准</b>原会话上下文延续，主控拿到的答复与该轮一致。</div><div class="actual"><b>未测原因</b>本轮用模拟客户端和合成历史，不调用模型。此前个别人工验证未并入本次统计。</div></div>
+<div class="why"><b>补测条件</b>需要真实账号、可用模型与计费额度。Antigravity 的目录确认仍交给用户。</div><div class="source"><span>H01　覆盖边界 · 以下是补测计划，尚未执行，不纳入通过或缺陷统计。</span><code>core/native.py · core/tui.py</code></div></div></details>
+<div class="decision"><span>尚未执行</span></div></article>
+<article class="row" id="H02" data-group="H" data-state="NA" data-sev="NA">
+<details><summary><span class="sid">H02</span><span class="badge NA">未测</span>
+<span class="topic"><strong>真实 Ghostty、输入法与系统剪贴板</strong><span>本次以 PTY、tmux 和拦截复制调用验证。没有覆盖实际字体、候选框和系统剪贴板往返。</span></span><span class="area">待补验证</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>补测步骤</b>在 Ghostty 中以中文输入法输入，再切换字号和窗口大小，正反向拖选并粘贴到文本编辑器。</div><div><b>验收标准</b>候选框、光标、选区、实际粘贴文本一致。</div><div class="actual"><b>未测原因</b>本次以 PTY、tmux 和拦截复制调用验证。没有覆盖实际字体、候选框和系统剪贴板往返。</div></div>
+<div class="why"><b>补测条件</b>建议覆盖组合 emoji、空段落及窄栏，核对 C01–C04。</div><div class="source"><span>H02　覆盖边界 · 以下是补测计划，尚未执行，不纳入通过或缺陷统计。</span><code>core/pane.py · core/preview.py · core/screen.py</code></div></div></details>
+<div class="decision"><span>尚未执行</span></div></article>
+<article class="row" id="H03" data-group="H" data-state="NA" data-sev="NA">
+<details><summary><span class="sid">H03</span><span class="badge NA">未测</span>
+<span class="topic"><strong>真实重启与长时间运行</strong><span>只覆盖停止临时 tmux 服务，未重启设备，也没有做跨日持续运行。</span></span><span class="area">待补验证</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>补测步骤</b>在专用测试账户中持续运行一天并做系统重启，记录待恢复项目、保存状态和恢复结果。</div><div><b>验收标准</b>重启后已保存的历史可继续，未保存的提示明确。</div><div class="actual"><b>未测原因</b>只覆盖停止临时 tmux 服务，未重启设备，也没有做跨日持续运行。</div></div>
+<div class="why"><b>补测条件</b>F11 通过只证明后台服务消失时的界面路径。</div><div class="source"><span>H03　覆盖边界 · 以下是补测计划，尚未执行，不纳入通过或缺陷统计。</span><code>core/engine.py · core/tui.py</code></div></div></details>
+<div class="decision"><span>尚未执行</span></div></article>
+<article class="row" id="H04" data-group="H" data-state="NA" data-sev="NA">
+<details><summary><span class="sid">H04</span><span class="badge NA">未测</span>
+<span class="topic"><strong>全新 Mac 安装和跨版本升级</strong><span>本次复用机器现有依赖，以空 HOME 校验安装。没有联网、实际换机或大版本迁移。</span></span><span class="area">待补验证</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>补测步骤</b>在独立 Apple Silicon Mac 依照 INSTALL.md 安装依赖，分别从发布包和上一版本更新并运行一次。</div><div><b>验收标准</b>工具链、CLI、技能路径及已有登记符合指南。</div><div class="actual"><b>未测原因</b>本次复用机器现有依赖，以空 HOME 校验安装。没有联网、实际换机或大版本迁移。</div></div>
+<div class="why"><b>补测条件</b>Intel Mac、Linux 和 Windows 不在当前安装指南的适用范围。</div><div class="source"><span>H04　覆盖边界 · 以下是补测计划，尚未执行，不纳入通过或缺陷统计。</span><code>INSTALL.md · install.sh</code></div></div></details>
+<div class="decision"><span>尚未执行</span></div></article>
+<article class="row" id="H05" data-group="H" data-state="NA" data-sev="NA">
+<details><summary><span class="sid">H05</span><span class="badge NA">未测</span>
+<span class="topic"><strong>大量会话与长时并行运行</strong><span>本轮覆盖 10 个列表会话、12 个计时测试窗格与四个并发同名请求，未做正式性能容量测试。</span></span><span class="area">待补验证</span><span class="arrow">⌄</span></summary>
+<div class="expand">
+<div class="evidence"><div><b>补测步骤</b>在测试环境逐级增加到 25、50、100 个模拟终端并持续刷新。采集按键响应、CPU、内存和列表更新延迟。</div><div><b>验收标准</b>先确定可接受的延迟和资源预算，再按预算评价。</div><div class="actual"><b>未测原因</b>本轮覆盖 10 个列表会话、12 个计时测试窗格与四个并发同名请求，未做正式性能容量测试。</div></div>
+<div class="why"><b>补测条件</b>属于容量验证空白，未据此推断存在性能问题。</div><div class="source"><span>H05　覆盖边界 · 以下是补测计划，尚未执行，不纳入通过或缺陷统计。</span><code>core/screen.py · core/engine.py</code></div></div></details>
+<div class="decision"><span>尚未执行</span></div></article></div><p hidden id="none">没有符合条件的场景。<button id="reset2">清除筛选</button></p></div>
+</section></div>
+<footer><span>HARNESS DECK　/　0906b395102ec00058aeecd21e4673d2477eea89</span><a href="#top" id="back">返回顶部 ↑</a></footer>
+</main>
+<dialog id="review"><form method="dialog"><div class="caption"><h2>我的处理决定</h2><button>关闭</button></div></form><p>包含所有已选项及备注。可以复制给后续负责修复的人。</p><textarea readonly id="text" aria-label="处理决定文字清单"></textarea><button class="primary" id="copy">复制文字清单</button></dialog>
+<script type="application/json" id="seed">{}</script>
+<script>(()=>{
+'use strict';
+const $=q=>document.querySelector(q), $$=q=>Array.from(document.querySelectorAll(q));
+const rows=$$('.row'), todo=rows.filter(r=>r.querySelector('select'));
+const seed=JSON.parse($('#seed').textContent);
+const key='hdeck-review-0906b39/'+location.pathname+'/'+(seed.id||'base');
+let values=seed.values||{}, localOK=true, status='bug',group='all';
+const names={bug:'已复现问题',OK:'通过',Q:'待定规则',NA:'待补验证',all:'全部场景'};
+try{const temp=localStorage.getItem(key);if(temp)values=JSON.parse(temp)}catch{localOK=false}
+const assigned=r=>(values[r.id]||{}).dec||'0';
+const text=r=>(values[r.id]||{}).note||'';
+function progress(){
+  const n=todo.filter(r=>assigned(r)!=='0').length;
+  $('progress').value=n;$('#decided').textContent=n+' / '+todo.length;
+  $('#persist').textContent=localOK?'选择自动暂存于此浏览器，下载可留存。':'当前仅在页面内保存，请下载副本留存。';
+}
+function update(r){
+  const dec=r.querySelector('.choice').value, note=r.querySelector('input').value;
+  values[r.id]={dec,note};
+  r.dataset.chosen=dec!=='0';
+  try{localStorage.setItem(key,JSON.stringify(values))}catch{localOK=false}
+  progress();
+}
+for(const r of todo){
+  const sel=r.querySelector('.choice'),note=r.querySelector('input');
+  sel.value=assigned(r);note.value=text(r);r.dataset.chosen=sel.value!=='0';
+  sel.onchange=()=>{update(r);filter()};
+  note.oninput=()=>update(r);
+}
+function toggleLabel(){
+ const visible=rows.filter(r=>!r.hidden);
+ $('#expand').disabled=!visible.length;
+ $('#expand').textContent=visible.length&&visible.every(r=>r.querySelector('details').open)?'收起本页证据':'展开本页证据';
+}
+function filter(){
+ const word=$('#search').value.trim().toLowerCase(),sev=$('#severity').value,dec=$('#decision').value;
+ let count=0;
+ for(const r of rows){
+  const ds=r.dataset;
+  r.hidden=!(status==='all'||ds.state===status)||!(group==='all'||ds.group===group)||!(sev==='all'||ds.sev===sev)
+   ||!(dec==='all'||(r.querySelector('select')&&assigned(r)===dec))
+   ||!(r.querySelector('details').textContent+' '+text(r)).toLowerCase().includes(word);
+  if(!r.hidden)count++;
+ }
+ for(const b of $$('.cards button'))b.setAttribute('aria-pressed',String(b.dataset.state===status));
+ for(const b of $$('#groups button'))b.setAttribute('aria-pressed',String(b.dataset.group===group));
+ $('#count').textContent=count+' 项';$('#none').hidden=!!count;$('#heading').textContent=names[status];toggleLabel();
+}
+for(const b of $$('.cards button'))b.onclick=()=>{
+ status=status===b.dataset.state?'all':b.dataset.state;
+ $('#severity').value=$('#decision').value='all';filter()
+};
+for(const b of $$('#groups button'))b.onclick=()=>{
+ group=b.dataset.group;
+ if(group==='H'){status='NA';$('#decision').value=$('#severity').value='all'}
+ else if(status==='NA'){status='all'}
+ filter();
+};
+$('#severity').onchange=()=>{if($('#severity').value!=='all')status='bug';filter()};
+$('#decision').onchange=()=>{if($('#decision').value!=='all'&&['NA','OK'].includes(status))status='all';filter()};
+$('#search').oninput=()=>{if($('#search').value){status='all';group='all';$('#decision').value=$('#severity').value='all'}filter()};
+$('#reset').onclick=$('#reset2').onclick=()=>{status=group='all';$('#search').value='';$('#severity').value=$('#decision').value='all';filter()};
+$('#expand').onclick=()=>{
+ const targets=rows.filter(r=>!r.hidden).map(r=>r.querySelector('details'));
+ const open=targets.some(d=>!d.open);for(const d of targets)d.open=open;toggleLabel();
+};
+for(const d of $$('.row details'))d.ontoggle=toggleLabel;
+$('#digest').onclick=()=>{
+ const selected=todo.filter(r=>assigned(r)!=='0'||text(r).trim());
+ const output=['Harness Deck · 验收基线 0906b39','已决定 '+todo.filter(r=>assigned(r)!=='0').length+' / '+todo.length,''];
+ for(const r of selected){
+   const label=r.querySelector('select').selectedOptions[0].textContent;
+   output.push('['+label+'] '+r.id+'　'+r.querySelector('strong').textContent);
+   if(text(r).trim())output.push('  '+text(r).trim());
+ }
+ if(!selected.length)output.push('尚未选择处理方式。可在每行右侧标记决定。');
+ $('#text').value=output.join('\n');$('#copy').textContent='复制文字清单';$('#review').showModal()
+};
+$('#copy').onclick=async()=>{
+ const t=$('#text');t.focus();t.select();
+ try{await navigator.clipboard.writeText(t.value);$('#copy').textContent='已复制'}
+ catch{$('#copy').textContent='已选中，请按 ⌘C 或 Ctrl+C'}
+};
+$('#save').onclick=()=>{
+ const root=document.documentElement.cloneNode(true);
+ root.querySelector('#seed').textContent=JSON.stringify({id:Date.now(),values}).replace(/</g,'\\u003c');
+ root.querySelectorAll('.row').forEach(r=>r.hidden=false);
+ root.querySelectorAll('details,dialog').forEach(d=>d.open=false);
+ root.querySelector('#heading').textContent='全部场景';root.querySelector('#count').textContent=rows.length+' 项';
+ root.querySelector('#none').hidden=true;
+ const url=URL.createObjectURL(new Blob(['<!doctype html>\n',root.outerHTML],{type:'text/html;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download='Harness-Deck-验收决定-0906b39.html';link.click();
+ setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+$('#back').onclick=e=>{e.preventDefault();window.scrollTo({top:0})};
+if(seed.id)status='all';
+progress();filter();
+})();
+</script>
+</body></html>
