@@ -286,6 +286,27 @@ class Test(unittest.TestCase):
                 e.tm("send-keys","-t",target,"Enter")
                 self.assertEqual(e.wait(["desk"],timeout=2,until="RECEIVED "+text)[0]["event"],"match")
 
+    def test_pending_send_cannot_follow_a_reused_id(self):
+        starting=dict(self.i,created=time.time())
+        replacement=dict(self.i,target="hd-replacement")
+        with patch.object(e,"load",side_effect=[starting,replacement]), \
+             patch.object(e.time,"sleep"), patch.object(e,"paste") as paste:
+            with self.assertRaisesRegex(e.Problem,"会话已更换.*未发送"):
+                e.send("desk","old task",queue=True)
+            paste.assert_not_called()
+        self.assertNotIn("sent",e.load("desk"))
+
+    def test_initial_task_and_stdin_bind_before_sending(self):
+        old=dict(self.i,target="hd-old")
+        for op,argv in (("create",["new","codex","desk","--task","first"]),
+                        ("load",["send","desk","-"])):
+            with self.subTest(op=op), patch.object(deck,op,return_value=old), \
+                 patch.object(deck,"message",return_value="old task"), patch.object(e,"paste") as paste:
+                with self.assertRaisesRegex(e.Problem,"会话已更换.*未发送"):
+                    deck.execute(deck.parser().parse_args(argv))
+                paste.assert_not_called()
+        self.assertNotIn("sent",e.load("desk"))
+
     def test_left_crosses_lines_before_leaving_the_editor(self):
         # Use a real line editor with a two-cell prompt and no startup files.
         # The draft is never submitted.

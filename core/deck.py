@@ -81,7 +81,7 @@ def execute(a):
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         out=dict(id=i["id"],kind=i["kind"],created=True)
         if msg:
-            try: out["before"]=send(i["id"],msg)
+            try: out["before"]=send(i["id"],msg,target=i["target"])
             except Problem as e: raise Problem("已创建 "+i["id"]+"。"+str(e)) from e
         return out
     if op=="history":
@@ -100,7 +100,10 @@ def execute(a):
             source,text="screen",native.screen_reply(i["kind"],tail)
         if a.chars>0 and len(text)>a.chars: text="[…]"+text[-a.chars:]
         return dict(id=a.id,state=state,source=source,rev=revision(s),text=text)
-    if op=="send": return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev))
+    if op=="send":
+        # Reading a message from stdin may itself block while the ID is reused.
+        target=load(a.id)["target"]
+        return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev,target=target))
     if op=="wait":
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")

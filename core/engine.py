@@ -210,12 +210,16 @@ def draft(i):
     x,y,visible=map(int,meta.split())
     return has_draft(i["kind"],raw,x,y,visible)
 
-def send(key,text,timeout=18,queue=False,expected=None):
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
     text=clean(text)
     end=time.monotonic()+timeout
     while True:
         with locked():
             i=load(key)
+            # Public IDs are reusable. A startup wait must stay with the
+            # terminal that was selected before the first sleep.
+            if target is None: target=i["target"]
+            if i["target"]!=target: raise Problem("会话已更换，请先检查新会话。未发送")
             p=getpane(i)
             s,joined=screen_pair(i)
             state=status(i,p,joined)
