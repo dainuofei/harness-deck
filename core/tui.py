@@ -7,7 +7,7 @@ import time
 
 import engine as e
 import native
-from screen import Browser, NAMES, PALETTE, paint, safe, shortpath
+from screen import Browser, NAMES, paint, safe, shortpath
 
 FZF = "/opt/homebrew/bin/fzf"
 
@@ -35,9 +35,9 @@ def picker(lines, options):
     return out.stdout.decode().rstrip("\0")
 
 
-def choose_kind(prompt):
-    return picker([k + "\t" + paint(v, PALETTE[k], True) for k, v in NAMES.items()],
-                  ["--no-input", "--header=" + prompt + "\n"])
+def choose_kind(mode):
+    op, key = Browser(picker=mode).run()
+    return key[1:] if op == "open" else ""
 
 
 def actions(selected):
@@ -79,12 +79,12 @@ def recall(kind, cwd):
 def perform(op, key):
     """Return the next selection, or None to go back to the invoking menu."""
     if op == "new":
-        kind = choose_kind("New   " + shortpath(os.getcwd()))
+        kind = choose_kind(op)
         return start(kind, os.getcwd()) if kind else None
     if op == "history":
         if key.startswith("+"):
             return recall(key[1:], os.getcwd()) or None
-        while kind := choose_kind("History   " + shortpath(os.getcwd())):
+        while kind := choose_kind(op):
             chosen = recall(kind, os.getcwd())
             if chosen:
                 return chosen

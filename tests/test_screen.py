@@ -15,7 +15,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0, str(ROOT / "core"))
 import engine as e
 import tui
-from screen import Browser, Input, Paste, SGR, clip, view_lines
+from screen import Browser, Input, NAMES, PALETTE, Paste, SGR, clip, paint, view_lines, width
 
 class TestScreen(unittest.TestCase):
     def test_input(self):
@@ -87,6 +87,56 @@ class TestScreen(unittest.TestCase):
             self.assertEqual(kinds.call_count, 2)
             records.assert_called_once_with("codex", os.getcwd())
 
+    def render(self, browser, cols=118, rows=34):
+        with patch("screen.os.get_terminal_size", return_value=(cols, rows)), patch("screen.sys.stdout"):
+            browser.draw()
+        lines = [SGR.sub("", row) for row in browser.frame]
+        self.assertEqual(len(lines), rows)
+        self.assertTrue(all(sum(map(width, line)) <= cols for line in lines))
+        return lines
+
+    def test_welcome_and_new_share_the_same_compact_list(self):
+        welcome, picker = Browser(), Browser(picker="new")
+        with patch.object(e, "listing", return_value=[]) as listing, \
+             patch("screen.os.getcwd", return_value="/very/long/parent/directory/研究项目"):
+            welcome.index()
+            picker.index()
+            listing.assert_called_once_with(True)
+        for cols, rows in [(118, 34), (34, 8), (79, 19)]:
+            lines = self.render(welcome, cols, rows)
+            self.render(picker, cols, rows)
+            self.assertEqual(sum(a != b for a, b in zip(welcome.frame, picker.frame)), 1)
+            self.assertIn("…/研究项目", "\n".join(lines))
+            first = next(j for j, row in enumerate(lines) if "Claude Code" in row)
+            for j, (kind, name) in enumerate(NAMES.items()):
+                self.assertIn(paint(name, PALETTE[kind], j == 0), welcome.frame[first + j])
+            self.assertIn("→ start", lines[first])
+            footer = next(j for j, row in enumerate(lines) if "h history" in row)
+            self.assertIn(footer - first - len(NAMES), (0, 1))
+
+    def test_launcher_clicks_and_filter(self):
+        browser = Browser()
+        with patch.object(e, "listing", return_value=[]):
+            browser.index()
+        def click(text):
+            y, row = next((j, line) for j, line in enumerate(lines) if text in line)
+            return browser.event((0, row.index(text) + 1, y + 1, b"M"))
+        lines = self.render(browser)
+        self.assertIsNone(click("Codex"))
+        self.assertEqual(browser.selected, "+codex")
+        lines = self.render(browser, 46, 9)
+        self.assertEqual(click("→ start"), "open")
+        self.assertEqual(click("h history"), "history")
+        self.assertEqual(click("? more"), "actions")
+        browser.event("/")
+        browser.event("雪")
+        lines = self.render(browser)
+        self.assertIn("No matches", "\n".join(lines))
+        self.assertNotIn("│", "".join(lines))
+        self.assertIsNone(browser.event("right"))
+        browser.event("esc")
+        self.assertIn("h history", "\n".join(self.render(browser)))
+
     def test_columns(self):
         self.assertEqual(clip("任务Alpha", 6), "任务A…")
         lines = view_lines("  a\n\n\033[31m一二三\033[0m\n──────────\n  b", 5)
@@ -136,6 +186,12 @@ class TestScreen(unittest.TestCase):
             run("set-option","-g","status","off")
             run("set-option","-t","ui","remain-on-exit","on")
             wait("New session")
+            key("n")
+            wait("esc back", "h history")
+            key("Down")
+            wait("▎ Codex")
+            key("Left")
+            wait("h history", "esc back")
             key("Escape")
             key("q","C-d")
             key("C-c")
@@ -181,7 +237,7 @@ class TestScreen(unittest.TestCase):
             key("?")
             wait("Actions","Quit")
             key("Enter")
-            wait("New   ")
+            wait("New session")
             key("Escape")
             wait("Actions")
             key("Escape")

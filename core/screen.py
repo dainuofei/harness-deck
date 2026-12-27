@@ -18,6 +18,7 @@ STATES = {"attention": ("confirm", 215), "error": ("error", 203),
           "busy": ("busy", 114), "active": ("live", 115), "quiet": ("idle", 245),
           "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
 ACCENT = 115
+LAUNCH_WIDTH = 30
 QUIT_WINDOW = 2.0
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
@@ -51,6 +52,16 @@ def clip(text, cells):
             return text[:j] + '…'
         used += w
     return text
+
+
+def project_path(path):
+    """Keep the project name visible when the parent directories don't fit."""
+    path = shortpath(path)
+    parent, sep, name = path.rpartition('/')
+    prefix = parent + sep
+    if sum(map(width, path)) > LAUNCH_WIDTH:
+        prefix = '…/'
+    return paint(prefix, 245) + paint(clip(name, LAUNCH_WIDTH - sum(map(width, prefix))), 249)
 
 
 @contextlib.contextmanager
@@ -150,7 +161,8 @@ class Input:
 
 
 class Browser:
-    def __init__(self, last='', note='', query=None):
+    def __init__(self, last='', note='', query=None, *, picker=''):
+        self.picker = picker
         self.selected = last
         self.notice = note
         self.quit_until = 0
@@ -170,12 +182,13 @@ class Browser:
         self.cursor = None
 
     def index(self):
-        # Only the selected terminal is sampled at the interactive frame rate.
-        entries = e.listing(True)
+        # A modal picker stays open even if sessions appear in another window.
+        entries = [] if self.picker else e.listing(True)
+        self.empty = not entries
         self.entries = entries or [dict(id='+' + k, title=NAMES[k], kind=k, cwd=os.getcwd(),
                                        state='new') for k in NAMES]
         self.filter()
-        self.next_index = time.monotonic() + 1.5
+        self.next_index = float('inf') if self.picker else time.monotonic() + 1.5
 
     def filter(self):
         q = (self.query or '').casefold()
@@ -235,32 +248,69 @@ class Browser:
         else:
             self.next_frame += .14
 
-    def draw(self):
-        cols, rows = os.get_terminal_size()
-        if self.size != (cols, rows):
-            self.size = cols, rows
-            self.frame = []
-            self.next_frame = 0
-            self.side = max(14, min(28, cols // 5 + 2))
-            self.body_width = max(1, cols - self.side - 5)
-            if self.pane:
-                if cols < 46 or rows < 8:
-                    self.blur()
-                else:
-                    self.pane.resize(self.body_width, rows - 3)
-        if time.monotonic() >= self.next_frame:
-            self.sample()
-        height = max(1, rows - 3)
+    def launcher_hints(self, left, y):
+        if self.picker:
+            links = [('/ search', 'find'), ('esc back', 'back')]
+        else:
+            links = [('h history', 'history'), ('? more', 'actions')]
+        line = paint('↑↓', 251) + paint(' select', 246)
+        used = len('↑↓ select')
+        for i, (label, op) in enumerate(links):
+            start = used + 3 if i == 0 else LAUNCH_WIDTH - len(label)
+            key, text = label.split(' ', 1)
+            line += ' ' * (start - used) + paint(key, 251) + paint(' ' + text, 246)
+            used = start + len(label)
+            for x in range(start, used):
+                self.shortcuts[left + x, y] = op
+        return line
+
+    def launcher_frame(self, footer):
+        """The welcome screen and the explicit picker share a single column."""
+        cols, rows = self.size
+        frame = [''] * rows
+        left = (cols - LAUNCH_WIDTH) // 2
+        pad = ' ' * left
+        # Keep the header and controls stationary while filtering.
+        gap = int(rows >= len(NAMES) + 6)
+        top = (rows - len(NAMES) - 3 - 2 * gap) // 2
+        first = top + 2 + gap
+        bottom = first + len(NAMES) + gap
+        heading, action = ('History', '→ browse') if self.picker == 'history' else ('New session', '→ start')
+        mark = ''.join(paint('▰', PALETTE[k]) for k in NAMES)
+        frame[top] = pad + paint(heading.ljust(LAUNCH_WIDTH - len(NAMES)), 255, True) + mark
+        frame[top + 1] = pad + project_path(self.entries[0]['cwd'])
+        self.launch_columns = range(left - 2, left + LAUNCH_WIDTH)
+        for j, item in enumerate(self.shown):
+            color = PALETTE[item['kind']]
+            name = item['title']
+            focus = j == self.pos
+            row = pad[:-2] + paint('▎ ', color) if focus else pad
+            row += paint(name, color, focus)
+            if focus:
+                row += paint(action.rjust(LAUNCH_WIDTH - len(name)), color)
+                for x in range(left + LAUNCH_WIDTH - len(action), left + LAUNCH_WIDTH):
+                    self.shortcuts[x, first + j] = 'open'
+            frame[first + j] = row
+            self.targets[first + j] = j
+        if not self.shown:
+            frame[first] = pad + paint('No matches', 246)
+        frame[bottom] = pad + (footer or self.launcher_hints(left, bottom))
+        if self.notice:
+            note = clip(self.notice, cols - 2)
+            indent = min(left, (cols - sum(map(width, note))) // 2)
+            frame[min(bottom + 2, rows - 1)] = ' ' * indent + paint(note, 215)
+        return frame
+
+    def session_frame(self, footer):
+        rows = self.size[1]
+        height = rows - 3
         stride = 3 if rows >= 20 else 2 if rows >= 12 else 1
         count = max(1, (rows - 5) // stride)
         self.first = max(0, min(self.first, len(self.shown) - count, self.pos))
         self.first = max(self.first, self.pos - count + 1)
         left, right = {}, {}
-        self.targets = {}
-        empty = self.entries[0]['state'] == 'new'
-        left[1] = '  ' + paint('New session' if empty else 'Sessions', 245 if self.pane else ACCENT, True)
-        if not empty:
-            left[1] += paint('  ' + str(len(self.entries)), 244)
+        left[1] = '  ' + paint('Sessions', 245 if self.pane else ACCENT, True)
+        left[1] += paint('  ' + str(len(self.entries)), 244)
         for j in range(self.first, min(len(self.shown), self.first + count)):
             item = self.shown[j]
             k = item['kind']
@@ -268,28 +318,20 @@ class Browser:
             focus = j == self.pos
             mark = paint('▎ ', 244 if self.pane else ACCENT, True) if focus else '  '
             title = clip(item['title'], self.side - 4)
-            left[y] = mark + paint(title, PALETTE[k] if empty and focus else 255 if focus else 249, focus)
+            left[y] = mark + paint(title, 255 if focus else 249, focus)
             self.targets[y] = j
-            if stride > 1 and not empty:
+            if stride > 1:
                 state, color = STATES[item['state']]
                 tag = NAMES[k] if len(NAMES[k]) + len(state) + 5 <= self.side else k
                 caption = paint('  ' + state, color) if len(tag) + len(state) + 4 < self.side else paint(' ●', color)
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption
                 self.targets[y + 1] = j
-        self.empty = empty and bool(self.shown)
-        pending = time.monotonic() < self.quit_until
-        hint = 'Ctrl+C again to exit' if self.empty or self.side >= 23 else 'Ctrl+C again'
-        if pending:
-            left[rows - 2] = '  ' + paint(hint, 222)
-        elif self.query is not None:
-            left[rows - 2] = '  ' + paint('/ ', ACCENT) + clip(self.query, self.side - 6) + paint('▏', ACCENT)
-        elif self.pane:
-            left[rows - 2] = '  ' + paint('Shift+← cursor' if self.side >= 17 else 'Shift+←', 245)
-        else:
-            left[rows - 2] = '  ' + paint('h history    ?' if empty else '+ new   /   ?', 245)
+        if not footer and self.pane:
+            footer = paint('Shift+← cursor' if self.side >= 17 else 'Shift+←', 245)
+        left[rows - 2] = '  ' + (footer or paint('+ new   /   ?', 245))
         if not self.shown:
             right[1] = paint('No matches', 246)
-        elif not empty:
+        else:
             i = self.shown[self.pos]
             k = i['kind']
             hint_key = '← List' if self.pane else '→ Input' if i['state'] != 'ended' else '→ Resume'
@@ -305,31 +347,45 @@ class Browser:
                 right[3] = paint('Ended  ·  h history', 245)
         if self.notice:
             right[1] = paint(clip(self.notice, self.body_width), 215)
-        if self.empty:
-            left_pad = max(0, (cols - 28) // 2)
-            offset = max(0, (rows - 4 * stride - 6) // 2)
-            self.targets = {y + offset: pos for y, pos in self.targets.items()}
-        frame = []
-        for y in range(rows):
-            if cols < 46 or rows < 8:
-                message = hint if pending else '  Resize terminal'
-                row = paint(clip(message, cols), 245) if y == min(1, rows - 1) else ''
-            elif self.empty:
-                # One compact launcher at startup, without an empty preview pane.
-                row = ' ' * left_pad + left.get(y - offset, '') + RESET
-                if y == offset + 2:
-                    row = ' ' * (left_pad + 2) + paint(clip(shortpath(os.getcwd()), 26), 244)
-                if y == rows - 2:
-                    row = ' ' * left_pad + left[y]
-                if self.notice and y == rows - 1:
-                    row = paint(clip(self.notice, cols - 1), 215)
-            else:
-                row = (left.get(y, '') + RESET + '\033[' + str(self.side + 1) + 'G' +
-                       paint('│', ACCENT if self.pane else 238) + '  ' + right.get(y, '') + RESET)
-            frame.append(row)
+        divider = RESET + f'\033[{self.side + 1}G' + paint('│', ACCENT if self.pane else 238) + '  '
+        return [left.get(y, '') + divider + right.get(y, '') + RESET for y in range(rows)]
+
+    def draw(self):
+        cols, rows = os.get_terminal_size()
+        if self.size != (cols, rows):
+            self.size = cols, rows
+            self.frame = []
+            self.next_frame = 0
+            self.side = max(14, min(28, cols // 5 + 2))
+            self.body_width = max(1, cols - self.side - 5)
+            if self.pane:
+                if cols < 46 or rows < 8:
+                    self.blur()
+                else:
+                    self.pane.resize(self.body_width, rows - 3)
+        self.targets = {}
+        self.shortcuts = {}
+        self.launch_columns = range(0)
+        pending = time.monotonic() < self.quit_until
+        hint = 'Ctrl+C again to exit' if self.empty or self.side >= 23 else 'Ctrl+C again'
+        footer = ''
+        if pending:
+            footer = paint(hint, 222)
+        elif self.query is not None:
+            limit = LAUNCH_WIDTH - 3 if self.empty else self.side - 6
+            footer = paint('/ ', ACCENT) + clip(self.query, limit) + paint('▏', ACCENT)
+        if cols < (LAUNCH_WIDTH + 4 if self.empty else 46) or rows < 8:
+            message = hint if pending else '  Resize terminal'
+            frame = [paint(clip(message, cols), 245) if y == min(1, rows - 1) else '' for y in range(rows)]
+        elif self.empty:
+            frame = self.launcher_frame(footer)
+        else:
+            if time.monotonic() >= self.next_frame:
+                self.sample()
+            frame = self.session_frame(footer)
         changes = [f'\033[{y+1};1H\033[2K' + row for y, row in enumerate(frame)
                    if y >= len(self.frame) or row != self.frame[y]]
-        title = 'hd' if empty or not self.selected else 'hd · ' + safe(self.selected)
+        title = 'hd' if self.empty or not self.selected else 'hd · ' + safe(self.selected)
         if self.title != title:
             changes.insert(0, '\033]2;' + title + '\007')
             self.title = title
@@ -345,6 +401,8 @@ class Browser:
 
     def event(self, key):
         self.notice = ''
+        if self.picker and (key == 'ctrl-c' or self.query is None and key in ('esc', 'left')):
+            return 'back'
         if self.pane:
             if key == 'left':
                 self.blur()
@@ -373,18 +431,19 @@ class Browser:
         self.quit_until = 0
         if isinstance(key, tuple):
             button, x, y, _ = key
-            if self.empty:
-                x = max(1, x - max(0, (self.size[0] - 28) // 2))
-                if y == self.size[1] - 1 and button == 0:
-                    return 'history' if x < 14 else 'actions'
             if button in (64, 65):
-                if x > self.side:
+                if not self.empty and x > self.side:
                     self.scroll += 3 if button == 64 else -3
                     return
                 key = 'up' if button == 64 else 'down'
-            elif button == 0 and x > self.side and not self.empty and self.selected:
-                return 'open'
-            elif button == 0 and x <= self.side:
+            elif button == 0:
+                if self.empty:
+                    if x - 1 not in self.launch_columns:
+                        return
+                    if (x - 1, y - 1) in self.shortcuts:
+                        return self.shortcuts[x - 1, y - 1]
+                elif x > self.side:
+                    return 'open' if self.selected else None
                 if y - 1 in self.targets:
                     j = self.targets[y - 1]
                     self.choose(j)
@@ -392,7 +451,7 @@ class Browser:
                     self.click = time.monotonic(), j
                     if old == j and self.click[0] - then < .4:
                         return 'open'
-                elif y == self.size[1] - 1:
+                elif not self.empty and y == self.size[1] - 1:
                     return 'new' if x < 10 else 'find' if x < 14 else 'actions'
                 return
             else:
@@ -417,7 +476,7 @@ class Browser:
             self.query = ''
         elif key in ('j', 'k'):
             self.choose(self.pos + (1 if key == 'j' else -1))
-        else:
+        elif not self.picker:
             return {'n': 'new', '+': 'new', 'h': 'history',
                     'e': 'rename', 'd': 'close',
                     '?': 'actions'}.get(key)
