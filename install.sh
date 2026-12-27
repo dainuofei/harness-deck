@@ -2,7 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 dest="$HOME/.local/share/harness-deck"
-bin="$HOME/.local/bin/hdeck"
+bin="$HOME/.local/bin/hd"
+legacy="$HOME/.local/bin/hdeck"
 for tool in /opt/homebrew/bin/fzf /opt/homebrew/bin/tmux; do
     if ! test -x "$tool"; then echo "Missing $tool" >&2; exit 1; fi
 done
@@ -20,10 +21,11 @@ link() {
     if [ -e "$2" ] || [ -L "$2" ]; then echo "Existing path preserved: $2" >&2; return 1; fi
     ln -s "$1" "$2"
 }
-if test -L "$bin" && test "$(readlink "$bin")" = "$HOME/Applications/Harness Deck.app/Contents/Resources/core/hdeck"; then
-    unlink "$bin"
+if test -L "$legacy" && test "$(readlink "$legacy")" = "$HOME/Applications/Harness Deck.app/Contents/Resources/core/hdeck"; then
+    unlink "$legacy"
 fi
 link "$dest/core/hdeck" "$bin"
+link "$dest/core/hdeck" "$legacy"
 for base in "$HOME/.agents/skills" "$HOME/.codex/skills" "$HOME/.claude/skills" "$HOME/.config/opencode/skills" "$HOME/.gemini/antigravity-cli/skills" "$HOME/.gemini/config/skills"; do
     link "$dest/harness-deck" "$base/harness-deck"
 done

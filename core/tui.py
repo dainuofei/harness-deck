@@ -14,9 +14,9 @@ FZF = "/opt/homebrew/bin/fzf"
 
 def tty():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise e.Problem("Run hdeck in Ghostty")
+        raise e.Problem("Run hd in Ghostty")
     if os.environ.get("TMUX"):
-        raise e.Problem("Open hdeck in a separate Ghostty tab")
+        raise e.Problem("Open hd in a separate Ghostty tab")
 
 
 def adjacent(key, offset):

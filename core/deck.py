@@ -4,7 +4,7 @@ from engine import *
 import native
 
 def parser():
-    r=argparse.ArgumentParser(prog="hdeck",description="Harness Deck · 操作同一批原生 AI 会话")
+    r=argparse.ArgumentParser(prog="hd",description="Harness Deck · 操作同一批原生 AI 会话")
     p=r.add_subparsers(dest="op",required=True)
     def cmd(name,desc,session=True):
         a=p.add_parser(name,help=desc)
@@ -140,6 +140,6 @@ if __name__=="__main__":
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
     except (Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError) as e:
         if "args" in locals() and args.json: print(json.dumps(dict(error=str(e)),ensure_ascii=False))
-        else: print("hdeck:",e,file=sys.stderr)
+        else: print("hd:",e,file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt: sys.exit(130)

@@ -256,7 +256,7 @@ class Browser:
             frame.append(row)
         changes = [f'\033[{y+1};1H\033[2K' + row for y, row in enumerate(frame)
                    if y >= len(self.frame) or row != self.frame[y]]
-        title = 'hdeck' if empty or not self.selected else 'hdeck · ' + safe(self.selected)
+        title = 'hd' if empty or not self.selected else 'hd · ' + safe(self.selected)
         if self.title != title:
             changes.insert(0, '\033]2;' + title + '\007')
             self.title = title
