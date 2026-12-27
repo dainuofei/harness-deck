@@ -22,6 +22,11 @@ class TestScreen(unittest.TestCase):
         self.assertEqual(list(events.feed(b"B\033[A\033[C\033[D")), ["down","up","right","left"])
         self.assertEqual(list(events.feed(b"\033[200~tdq\r\033[201~")), [])
         self.assertEqual(list(events.feed("中文".encode())), ["中", "文"])
+        self.assertEqual(list(events.feed(b"\x1d\x1b[91;")), ["take-control"])
+        self.assertEqual(list(events.feed(b"5u")), ["release-control"])
+        self.assertEqual(list(events.feed(b"\x1b[93;5u\x1b[27;5;91~")), ["take-control", "release-control"])
+        self.assertEqual(list(events.feed(b"\x1b")), [])
+        self.assertEqual(list(events.feed(b"")), ["esc"])
 
     def test_columns(self):
         self.assertEqual(clip("任务Alpha", 6), "任务A…")
@@ -77,7 +82,7 @@ class TestScreen(unittest.TestCase):
             run("resize-window","-t","ui","-x","82","-y","18")
             wait("任务 B")
             key("Right")
-            wait("F2  take")
+            wait("Ctrl+]  take")
             key("x", "Down")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
             self.assertNotIn("x", e.capture(b))

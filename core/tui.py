@@ -46,6 +46,11 @@ def attach(key, take=False):
         code = subprocess.run(cmd, env=env).returncode
         if not take and code in (43, 44):
             key = adjacent(key, -1 if code == 43 else 1)
+        elif not take and code == 45:
+            # A detached draft may still have a manual lock. Never release
+            # another client's live editor from a read-only view.
+            if e.load(key)["manual"] and not e.writers(i):
+                e.handoff(key, False)
         elif code == 42:
             if take:
                 e.handoff(key, False)

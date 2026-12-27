@@ -19,6 +19,9 @@ STATES = {"manual": ("manual", 222), "attention": ("confirm", 215), "error": ("e
 ACCENT = 115
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
+        # Ghostty distinguishes Ctrl+[ from Escape with an extended key.
+        b'\x1d': 'take-control', b'\x1b[93;5u': 'take-control', b'\x1b[27;5;93~': 'take-control',
+        b'\x1b[91;5u': 'release-control', b'\x1b[27;5;91~': 'release-control',
         b'\x1bOQ': 'take', b'\x1b[12~': 'take', b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
         b'\x1b[H': 'home', b'\x1b[F': 'end', b'\r': 'right', b'\n': 'right',
         b'\x03': 'quit', b'\x04': 'quit', b'\x7f': 'erase', b'\x08': 'erase'}
@@ -290,6 +293,10 @@ class Browser:
                 return
         if key == 'quit':
             return 'quit'
+        if key in ('take-control', 'release-control'):
+            if self.selected and not self.selected.startswith('+'):
+                return 'take' if key == 'take-control' else 'release'
+            return
         if key in ('up', 'down'):
             self.choose(self.pos + (1 if key == 'down' else -1))
         elif key in ('home', 'end'):
