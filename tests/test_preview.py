@@ -1,0 +1,76 @@
+"""Screen geometry regressions for full-width native TUIs."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
+from preview import SGR, _grid, view_lines, width
+
+
+def plain(lines):
+    return [SGR.sub('', line) for line in lines]
+
+
+class PreviewTest(unittest.TestCase):
+    def test_painted_grid_at_multiple_sizes(self):
+        # tmux carries SGR state across lines. The logo and box use different
+        # margins. The first logo row contains a single pixel near the right.
+        canvas = '\033[48;2;10;10;10m'
+        box = '\033[48;2;30;30;30m'
+        rows = [' ' * 175 for _ in range(43)]
+        rows[0] = canvas + rows[0]
+        rows[15] = ' ' * 101 + '▄' + ' ' * 73
+        rows[16] = ' ' * 68 + '█' * 39 + ' ' * 68
+        for n in range(22, 26):
+            text = '  Prompt' if n == 23 else ''
+            rows[n] = ' ' * 50 + '┃' + box + text.ljust(74) + canvas + ' ' * 50
+        rows[26] = ' ' * 50 + '╹' + '▀' * 74 + ' ' * 50
+        rows[27] = ' ' * 50 + 'Working dir' + ' ' * 53 + 'Preferences' + ' ' * 50
+        rows[41] = ' ' * 167 + 'v1.2.3  '
+        raw = '\n'.join(rows) + '\n'
+        for cols, height in [(142, 41), (88, 30), (64, 21), (180, 50)]:
+            with self.subTest(cols=cols, height=height):
+                out = view_lines(raw, cols, height)
+                grid = _grid('\n'.join(out) + '\n')
+                self.assertEqual(len(grid), height)
+                for line in grid:
+                    self.assertEqual(sum(c[1] for c in line), cols)
+                    self.assertTrue(all(c[2][1] for c in line))
+                text = plain(out)
+                self.assertEqual(text[-2], 'v1.2.3  '.rjust(cols))
+                logo = next(n for n, line in enumerate(text) if '█' in line)
+                self.assertLessEqual(abs(text[logo].index('█') * 2 + 39 - cols), 1)
+                self.assertEqual(text[logo - 1].index('▄') - text[logo].index('█'), 33)
+                start = next(n for n, line in enumerate(text) if '┃' in line)
+                edge = text[start].index('┃')
+                for j in range(start, start + 4):
+                    self.assertEqual(text[j].index('┃'), edge)
+                    self.assertEqual(sum(c[2][1] == '48;2;30;30;30' for c in grid[j]), min(74, cols - 1))
+                self.assertEqual(text[start + 4].index('╹'), edge)
+                self.assertIn('Preferences', text[start + 5])
+
+    def test_header_and_footer_survive_shorter_viewport(self):
+        rows = [''] * 43
+        rows[1:4] = ['  Header 1', '  Header 2', '  Header 3']
+        rows[-4:] = ['─' * 175, '❯ Prompt', '─' * 175, '  status']
+        for cols, height in [(142, 41), (60, 18), (140, 54)]:
+            with self.subTest(cols=cols, height=height):
+                result = plain(view_lines('\n'.join(rows) + '\n', cols, height))
+                self.assertEqual(len(result), height)
+                self.assertEqual(result[:4], rows[:4])
+                self.assertEqual(result[-4:], ['─' * cols, '❯ Prompt', '─' * cols, '  status'])
+
+    def test_colour_resets_and_wide_glyphs(self):
+        out = view_lines('\033[1;48;5;33m A中文B\033[0m\n  C', 5)
+        self.assertTrue(all(sum(map(width, line)) <= 5 for line in plain(out)))
+        self.assertIn('中文', ''.join(plain(out)))
+        grid = _grid('\n'.join(out))
+        self.assertEqual(grid[-1][-1][2][1], '')
+
+    def test_dense_output_remains_scrollable(self):
+        rows = ['item ' + str(n) for n in range(52)]
+        self.assertEqual(plain(view_lines('\n'.join(rows), 35, 20)), rows)
+
+
+if __name__ == '__main__':
+    unittest.main()

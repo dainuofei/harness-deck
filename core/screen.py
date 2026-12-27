@@ -7,19 +7,16 @@ import sys
 import termios
 import time
 import tty
-import unicodedata
 
 import engine as e
+from preview import CONTROL, RESET, SGR, view_lines, width
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
 STATES = {"manual": ("manual", 222), "attention": ("confirm", 215), "error": ("error", 203),
           "busy": ("busy", 114), "active": ("live", 115), "quiet": ("idle", 245),
           "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
-RESET = "\033[0m"
 ACCENT = 115
-SGR = re.compile(r'\x1b\[[0-9;:]*m')
-CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
         b'\x1bOQ': 'take', b'\x1b[12~': 'take', b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
@@ -40,14 +37,6 @@ def shortpath(path):
     return safe(path).replace(str(e.HOME) + '/', '~/')
 
 
-def width(c):
-    if ord(c) < 128:
-        return 1
-    if unicodedata.combining(c) or c in '\u200d\ufe0e\ufe0f':
-        return 0
-    return 2 if unicodedata.east_asian_width(c) in ('W', 'F') else 1
-
-
 def clip(text, cells):
     text = safe(text)
     if cells < 1:
@@ -61,53 +50,18 @@ def clip(text, cells):
     return text
 
 
-def view_lines(raw, columns):
-    """Preserve line layout and SGR. No escape sequences from the pane are executed."""
-    columns = max(1, columns)
-    lines = []
-    style = ''
-    for row in raw.rstrip('\n').split('\n'):
-        # Some TUIs paint the entire width, even after the final character.
-        parts = re.split(r'(\x1b\[[0-9;:]*m)', row)
-        plain = ''.join(parts[::2]).rstrip()
-        remaining = len(plain)
-        rule = bool(re.fullmatch(r'[ ━─═╌│┌┐└┘╭╮╰╯┃▀╹]+', plain))
-        line, used = style, 0
-        for idx, part in enumerate(parts):
-            if idx % 2:
-                style = '' if part in ('\033[0m', '\033[m') else (style + part)[-256:]
-                if not style.startswith('\033'):
-                    style = ''
-                line += part
-                continue
-            visible = part[:remaining]
-            remaining -= len(visible)
-            chunk = CONTROL.sub('', visible)
-            for char in chunk:
-                w = width(char)
-                if used + w > columns:
-                    if rule:
-                        break
-                    lines.append(line + RESET)
-                    line, used = style, 0
-                line += char
-                used += w
-        lines.append((line + RESET) if used else '')
-    return lines
-
-
 @contextlib.contextmanager
 def terminal():
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        sys.stdout.write('\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h\033[?2004h\033[2J')
+        sys.stdout.write('\033[22;0t\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h\033[?2004h\033[2J')
         sys.stdout.flush()
         yield fd
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l')
+        sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1000l\033[?7h\033[?25h\033[?1049l\033[23;0t')
         sys.stdout.flush()
 
 
@@ -174,6 +128,7 @@ class Browser:
         self.next_frame = self.next_index = 0
         self.click = (0, -1)
         self.size = None
+        self.title = None
 
     def index(self):
         # Only the selected terminal is sampled at the interactive frame rate.
@@ -209,9 +164,10 @@ class Browser:
             raw = e.capture(i, color=True)
         except (e.Problem, OSError):
             raw = ''
-        mark = (self.selected, self.body_width, raw)
+        height = max(1, self.size[1] - 3)
+        mark = (self.selected, self.body_width, height, raw)
         if self.cache != mark:
-            self.lines = view_lines(raw, self.body_width)
+            self.lines = view_lines(raw, self.body_width, height)
             self.cache = mark
         else:
             self.next_frame += .14
@@ -297,6 +253,10 @@ class Browser:
             frame.append(row)
         changes = [f'\033[{y+1};1H\033[2K' + row for y, row in enumerate(frame)
                    if y >= len(self.frame) or row != self.frame[y]]
+        title = 'hdeck' if empty or not self.selected else 'hdeck · ' + safe(self.selected)
+        if self.title != title:
+            changes.insert(0, '\033]2;' + title + '\007')
+            self.title = title
         if changes:
             sys.stdout.write('\033[?2026h' + ''.join(changes) + '\033[?2026l')
             sys.stdout.flush()

@@ -120,7 +120,7 @@ def getpane(i,live=None,allow_dead=False):
     return p
 
 def capture(i,history=0,color=False,join=False):
-    opts=["-e"] if color else []
+    opts=["-e", "-N"] if color else []
     if join: opts+=["-J"]
     if history: opts+=["-S","-"+str(min(30000,max(int(history),0)))]
     text=tm("capture-pane","-p",*opts,"-t","="+i["target"]+":")
