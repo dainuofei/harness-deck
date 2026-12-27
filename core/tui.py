@@ -94,7 +94,7 @@ def recall(kind, cwd, *, replace=None):
     return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
 
 
-def perform(op, key):
+def perform(op, key, *, displayed_target=None):
     """Return the next selection, or None to go back to the invoking menu."""
     if op == "new":
         kind = choose_kind(op)
@@ -128,6 +128,8 @@ def perform(op, key):
                 e.label(i)
             e.save(i)
     elif op == "open":
+        if displayed_target is not None and i["target"] != displayed_target:
+            raise e.Problem("会话已更换，请重新确认")
         p = e.panes().get(i["target"])
         if p and not p["dead"]:
             return key
@@ -167,7 +169,8 @@ def menu(last="", focus=False):
             last, note, query, focus = key, "", browser.query, False
             choices = iter(lambda: actions(key), "") if op == "actions" else [op]
             for choice in choices:
-                chosen = perform(choice, key)
+                target = browser.shown[browser.pos].get("target") if choice == "open" and browser.shown else None
+                chosen = perform(choice, key, displayed_target=target)
                 if chosen:
                     last = chosen
                     focus = choice in ("open", "new", "history")

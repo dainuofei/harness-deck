@@ -200,6 +200,33 @@ class Test(unittest.TestCase):
             e.remove("desk",confirmed_target="hd-previous")
         self.assertIn("READY",e.capture(self.i))
 
+    def test_focus_checks_the_displayed_terminal_not_just_the_id(self):
+        self.assertNotIn("target",e.listing(True)[0])
+        browser=tui.Browser("desk")
+        browser.index()
+        self.assertEqual(browser.shown[0]["target"],self.target)
+        with self.assertRaisesRegex(e.Problem,"会话已更换"):
+            tui.perform("open","desk",displayed_target="hd-previous")
+        browser.size=(100,24)
+        browser.body_width=70
+        # Keep even the title, kind and directory identical.
+        replacement=dict(self.i,target="hd-replacement")
+        with patch.object(e,"load",return_value=replacement), \
+             patch.object(e,"getpane") as getpane, patch("screen.Pane") as attach:
+            with self.assertRaisesRegex(e.Problem,"会话已更换"):
+                browser.focus()
+            getpane.assert_not_called()
+            attach.assert_not_called()
+            with patch.object(e,"capture") as capture:
+                browser.sample()
+                capture.assert_not_called()
+        # An unrelated title change does not prevent normal focus.
+        e.save(dict(self.i,title="New title"))
+        with patch("screen.Pane") as attach:
+            browser.focus()
+            self.assertEqual(attach.call_args.args[0]["target"],self.target)
+            browser.blur()
+
     def test_create_respects_registration_volume_case_sensitivity(self):
         # Never launch a real client, including on a case-sensitive volume.
         alias=e.ROOT/"Desk.json"

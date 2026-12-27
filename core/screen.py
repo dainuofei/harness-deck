@@ -194,7 +194,7 @@ class Browser:
 
     def index(self):
         # A modal picker stays open even if sessions appear in another window.
-        entries = [] if self.picker else e.listing(True)
+        entries = [] if self.picker else e.listing(True, targets=True)
         self.empty = not entries
         self.entries = entries or [dict(id='+' + k, title=NAMES[k], kind=k, cwd=os.getcwd(),
                                        state='new') for k in NAMES]
@@ -218,10 +218,19 @@ class Browser:
             self.cache = None
             self.selected = key
 
+    def displayed_item(self):
+        # A public ID can be reused between drawing the sidebar and Right.
+        # Never mix the old label with the replacement's preview or input.
+        item = e.load(self.selected)
+        if item.get('target') != self.shown[self.pos].get('target'):
+            self.next_index = 0
+            raise e.Problem('会话已更换，请重新确认')
+        return item
+
     def focus(self):
         if self.size[0] < 46 or self.size[1] < 8:
             return
-        item = e.load(self.selected)
+        item = self.displayed_item()
         e.getpane(item)
         self.pane = Pane(item, self.body_width, self.size[1] - 3)
         self.click = (0, -1)
@@ -252,7 +261,7 @@ class Browser:
         ended = selected['state'] == 'ended'
         item = selected
         try:
-            item = e.load(self.selected)
+            item = self.displayed_item()
             raw = e.capture(item, history=e.EXIT_HISTORY if ended else 0, color=True)
         except (e.Problem, OSError):
             raw = ''

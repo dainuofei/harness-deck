@@ -170,7 +170,7 @@ def status(i,p,s):
     if not p["paste"]: return "starting" if time.time()-i["created"]<15 else "inspect"
     return "quiet" if time.time()-p["activity"]>=2 else "active"
 
-def listing(details=False):
+def listing(details=False,*,targets=False):
     entries=items()
     if not entries: return []
     live=panes()
@@ -183,6 +183,7 @@ def listing(details=False):
             except Problem: pass
         out.append({k:i[k] for k in ("id","kind","title","cwd","created","native","model")}|
                    dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
+        if targets: out[-1]["target"]=i["target"]
     return out
 
 def clean(text):
