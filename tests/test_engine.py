@@ -30,6 +30,14 @@ class Test(unittest.TestCase):
     def tearDown(self):
         e.tm("kill-session","-t","="+self.target,check=False)
         (e.ROOT/"desk.json").unlink(missing_ok=True)
+    def test_ended_pane_stays_listed(self):
+        # remain-on-exit can leave pane_pid empty after the process exits.
+        e.tm("respawn-pane","-k","-t","="+self.target+":","/bin/sh","-c","exit 0")
+        deadline=time.monotonic()+3
+        while not e.panes()[self.target]["dead"] and time.monotonic()<deadline:
+            time.sleep(.05)
+        row=next(i for i in e.listing(True) if i["id"]=="desk")
+        self.assertEqual((row["state"],row["exit"]),("ended","0"))
     def test_send(self):
         rev=e.read("desk",delta=True)["rev"]
         e.send("desk","中文 A\n第二行 $(echo xyz) ; ' ",expected=rev)

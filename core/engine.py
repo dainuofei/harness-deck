@@ -60,7 +60,8 @@ def panes():
     for line in tm("list-panes","-a","-F",fmt,check=False).splitlines():
         s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code=line.split(" ",11)
         result[s]=dict(pane=pane,dead=dead=="1",activity=int(activity or 0),cols=int(cols),rows=int(rows),
-                       paste=ready=="1",x=int(x),y=int(y),pid=int(pid),attached=int(attached),code=code)
+                       paste=ready=="1",x=int(x),y=int(y),pid=int(pid) if pid else None,
+                       attached=int(attached),code=code)
     return result
 
 def directory(cwd):
