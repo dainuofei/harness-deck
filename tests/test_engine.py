@@ -80,8 +80,9 @@ class Test(unittest.TestCase):
         self.addCleanup(transcript.unlink,missing_ok=True)
         transcript.write_text('{"type":"mode"}\n')
         with patch.object(native,"project",return_value=e.ROOT), patch.object(e,"tm",offline_tm):
-            with patch.object(tui,"picker",return_value="history"), patch.object(tui,"recall",return_value="other") as recall:
-                self.assertEqual(tui.perform("open","desk"),"other")
+            other=dict(self.i,id="other",target="hd-other")
+            with patch.object(tui,"picker",return_value="history"), patch.object(tui,"recall",return_value=other) as recall:
+                self.assertEqual(tui.perform("open","desk"),other)
                 recall.assert_called_once_with("claude",self.i["cwd"],replace=self.i)
             self.assertFalse(launches)
             transcript.write_text('{"type":"custom-title","customTitle":"Saved chat"}\n' +
@@ -90,7 +91,7 @@ class Test(unittest.TestCase):
             self.assertEqual(native.history("claude",self.i["cwd"])[0]["title"],"Saved chat")
             e.read("desk",delta=True)
             with patch.object(tui,"confirm",return_value=True):
-                self.assertEqual(tui.perform("open","desk"),"desk")
+                self.assertEqual(tui.perform("open","desk"), e.load("desk"))
             self.assertEqual(launches,[("claude","--resume",self.i["native"],"--model","example")])
             self.assertNotIn(self.target,e.panes())
             self.assertFalse((e.ROOT/"desk.last").exists())
@@ -101,7 +102,7 @@ class Test(unittest.TestCase):
             self.end_pane()
             transcript.unlink()
             with patch.object(tui,"picker",return_value="new"):
-                self.assertEqual(tui.perform("open","desk"),"desk")
+                self.assertEqual(tui.perform("open","desk"), e.load("desk"))
             item,=e.items()
             self.assertNotEqual(item["native"],self.i["native"])
             self.assertEqual(launches[1],("claude","--session-id",item["native"],"--model","example"))
@@ -294,6 +295,17 @@ class Test(unittest.TestCase):
                 confirm.assert_not_called()
                 self.assertIn("会话已更换",browser.call_args.args[1])
                 self.assertIn("READY",e.capture(self.i))
+
+    def test_take_and_focus_input_pass_the_selected_target_to_the_next_view(self):
+        for action in ("take", "actions"):
+            with self.subTest(action=action), patch.object(tui,"tty"), \
+                 patch.object(tui,"Browser") as browser, patch.object(tui,"actions",side_effect=["open",""]):
+                view=browser.return_value
+                view.query,view.pos=None,0
+                view.shown=[self.i]
+                view.run.side_effect=([("actions","desk")] if action=="actions" else [])+[("quit","desk")]
+                tui.menu("desk",focus=action=="take")
+                self.assertEqual(view.run.call_args.args,(self.target,))
 
     def test_focus_checks_the_displayed_terminal_not_just_the_id(self):
         self.assertNotIn("target",e.listing(True)[0])

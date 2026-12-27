@@ -580,15 +580,20 @@ class Browser:
                     'e': 'rename', 'd': 'close',
                     '?': 'actions'}.get(key)
 
-    def run(self, focus=False):
+    def run(self, focus_target=None):
         events = Input(lambda: self.pane is not None)
         with terminal() as fd, contextlib.ExitStack() as cleanup:
             cleanup.callback(self.blur)
-            if focus:
+            if focus_target:
                 selected = self.selected
                 self.index()
+                # A picker or take chose a particular terminal before this
+                # refresh. Keep pending input away from any replacement.
+                if (self.selected != selected or not self.shown or
+                        self.shown[self.pos].get('target') != focus_target):
+                    raise e.Problem('会话已更换，请重新确认')
                 self.draw()
-                if self.selected == selected and self.shown[self.pos]['state'] != 'ended':
+                if self.shown[self.pos]['state'] != 'ended':
                     self.focus()
             while True:
                 if time.monotonic() >= self.next_index:

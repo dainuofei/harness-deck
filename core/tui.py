@@ -55,13 +55,12 @@ def confirm(question, yes):
 
 
 def start(kind, cwd, ident="", title=""):
-    i = e.create(kind, cwd=cwd, resume=ident, title=title)
-    return i["id"]
+    return e.create(kind, cwd=cwd, resume=ident, title=title)
 
 
 def reopen(item, ident):
     return e.create(item["kind"], key=item["id"], cwd=item["cwd"], title=item["title"],
-                    resume=ident, model=item["model"], replace_target=item["target"])["id"]
+                    resume=ident, model=item["model"], replace_target=item["target"])
 
 
 def matching_session(kind, cwd, ident):
@@ -71,7 +70,7 @@ def matching_session(kind, cwd, ident):
         if i["kind"] == kind and native.identify(i)["native"] == ident:
             found = live.get(i["target"])
             if found and not found["dead"]:
-                return i["id"], None
+                return i, None
             if not ended and i["cwd"] == cwd:
                 ended = i
     return None, ended
@@ -85,7 +84,7 @@ def recall(kind, cwd, *, replace=None):
                "   " + safe(j["title"]) for j in records]
     choice = picker(options, ["--prompt=/ ", "--header=" + NAMES[kind] + "   " + shortpath(cwd) + "\n"])
     if not choice:
-        return ""
+        return None
     active, ended = matching_session(kind, cwd, choice)
     if active:
         return active
@@ -95,13 +94,13 @@ def recall(kind, cwd, *, replace=None):
 
 
 def perform(op, key, *, displayed_target=None):
-    """Return the next selection, or None to go back to the invoking menu."""
+    """Return the chosen registration, or None to go back to the invoking menu."""
     if op == "new":
         kind = choose_kind(op)
         return start(kind, os.getcwd()) if kind else None
     if op == "history":
         if key.startswith("+"):
-            return recall(key[1:], os.getcwd()) or None
+            return recall(key[1:], os.getcwd())
         while kind := choose_kind(op):
             chosen = recall(kind, os.getcwd())
             if chosen:
@@ -132,7 +131,7 @@ def perform(op, key, *, displayed_target=None):
     elif op == "open":
         p = e.panes().get(i["target"])
         if p and not p["dead"]:
-            return key
+            return i
         i = native.identify(i)
         tail = e.capture(i, e.EXIT_HISTORY, join=True) if p and not i["native"] else ""
         ident, reason = native.recovery(i, tail)
@@ -143,30 +142,33 @@ def perform(op, key, *, displayed_target=None):
             if choice == "new":
                 return reopen(i, "")
             if choice == "history":
-                return recall(i["kind"], i["cwd"], replace=i) or None
+                return recall(i["kind"], i["cwd"], replace=i)
             return None
         label = i["title"] if i["native"] else i["title"] + " · " + ident
         if not confirm("Resume " + label + "?", "Resume"):
             return None
         active, _ = matching_session(i["kind"], i["cwd"], ident)
         return active or reopen(i, ident)
-    return key
+    return i
 
 
 def menu(last="", focus=False):
     tty()
+    focus_target = None
     if last:
         # The registration is still useful after the tmux server has exited.
-        e.load(last)
+        initial = e.load(last)
+        if focus:
+            focus_target = initial["target"]
     note = ""
     query = None
     while True:
         try:
             browser = Browser(last, note, query)
-            op, key = browser.run(focus)
+            op, key = browser.run(focus_target)
             if op == "quit":
                 return
-            last, note, query, focus = key, "", browser.query, False
+            last, note, query, focus_target = key, "", browser.query, None
             choices = iter(lambda: actions(key), "") if op == "actions" else [op]
             for choice in choices:
                 # The same public ID and title can refer to another terminal
@@ -174,14 +176,15 @@ def menu(last="", focus=False):
                 target = browser.shown[browser.pos].get("target") if choice in ("open", "close") and browser.shown else None
                 chosen = perform(choice, key, displayed_target=target)
                 if chosen:
-                    last = chosen
-                    focus = choice in ("open", "new", "history")
+                    last = chosen["id"]
+                    if choice in ("open", "new", "history"):
+                        focus_target = chosen["target"]
                     break
             if last != key:
                 query = None
         except (e.Problem, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as ex:
-            focus = False
+            focus_target = None
             note = str(ex)
             time.sleep(.1)
         except KeyboardInterrupt:
-            focus = False
+            focus_target = None

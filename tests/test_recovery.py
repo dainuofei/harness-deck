@@ -52,7 +52,7 @@ class Recovery(unittest.TestCase):
                      patch.object(e, "panes", return_value={}), \
                      patch.object(tui, "picker", return_value="new"), patch.object(tui, "confirm", return_value=True), \
                      patch.object(e, "create", return_value=i) as create:
-                    self.assertEqual(tui.perform("open", "desk"), "desk")
+                    self.assertEqual(tui.perform("open", "desk"), i)
                     create.assert_called_once_with(kind, key="desk", cwd=self.cwd, title="original",
                                                    resume=ident if ident in saved else "", model="", replace_target="old")
                 args = deck.parser().parse_args(["new", kind, "--cwd", self.cwd, "--resume", ident])
@@ -119,7 +119,7 @@ class Recovery(unittest.TestCase):
                  patch.object(e, "panes", return_value={"old": {"dead": True}, "second": {"dead": False}}), \
                  patch.object(e, "capture", return_value=screen), patch.object(tui, "confirm", return_value=True), \
                  patch.object(tui, "reopen") as reopen:
-                self.assertEqual(tui.perform("open", "desk"), "live")
+                self.assertEqual(tui.perform("open", "desk"), other)
                 reopen.assert_not_called()
 
     def test_agy_workspace_uri_step_count_and_conversation_file(self):
@@ -145,13 +145,13 @@ class Recovery(unittest.TestCase):
                  patch.object(e, "panes", return_value={}), patch.object(e, "items", return_value=[item]), \
                  patch.object(native, "history", return_value=rows) as history, \
                  patch.object(tui, "picker", side_effect=["", "new", "history", "chosen"]), \
-                 patch.object(tui, "reopen", return_value="desk") as reopen:
+                 patch.object(tui, "reopen", return_value=item) as reopen:
                 self.assertIsNone(tui.perform("open", "desk"))
                 reopen.assert_not_called()
-                self.assertEqual(tui.perform("open", "desk"), "desk")
+                self.assertEqual(tui.perform("open", "desk"), item)
                 reopen.assert_called_once_with(item, "")
                 history.assert_not_called()
-                self.assertEqual(tui.perform("open", "desk"), "desk")
+                self.assertEqual(tui.perform("open", "desk"), item)
                 history.assert_called_once_with(kind, self.cwd, 80)
                 reopen.assert_called_with(item, "chosen")
 

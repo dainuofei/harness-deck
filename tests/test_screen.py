@@ -77,6 +77,28 @@ class TestScreen(unittest.TestCase):
         self.assertFalse(input_start("❯ 中\033[7m文\033[27m", 0, 0, False))
         self.assertFalse(input_start("❯ \033[7mselected\033[27m", 0, 0, False))
 
+    def test_automatic_focus_rejects_replacement_before_accepting_pending_text(self):
+        row = dict(id="desk", kind="claude", title="Same", cwd="/project", state="active", target="new")
+        for entries in ([row], [], [dict(row, id="elsewhere")]):
+            browser = Browser("desk")
+            with self.subTest(rows=entries), patch("screen.terminal"), \
+                 patch.object(e, "listing", return_value=entries), patch.object(browser, "focus") as focus, \
+                 patch("screen.os.read") as read:
+                with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                    browser.run("original")
+                focus.assert_not_called()
+                read.assert_not_called()
+
+    def test_automatic_focus_allows_renaming_the_same_terminal(self):
+        row = dict(id="desk", kind="claude", title="Updated", cwd="/project", state="active", target="original")
+        browser = Browser("desk")
+        with patch("screen.terminal") as terminal, patch.object(e, "listing", return_value=[row]), \
+             patch.object(browser, "draw"), patch.object(browser, "focus") as focus, \
+             patch("screen.select.select", return_value=([5], [], [])), patch("screen.os.read", return_value=b""):
+            terminal.return_value.__enter__.return_value = 5
+            self.assertEqual(browser.run("original"), ("quit", "desk"))
+            focus.assert_called_once_with()
+
     def test_ctrl_c_requires_two_consecutive_presses(self):
         browser = Browser()
         events = Input()
@@ -111,7 +133,7 @@ class TestScreen(unittest.TestCase):
 
     def test_cancel_history_returns_to_kind_picker(self):
         with patch.object(tui, "choose_kind", side_effect=["codex", ""]) as kinds, \
-             patch.object(tui, "recall", return_value="") as records:
+             patch.object(tui, "recall", return_value=None) as records:
             self.assertIsNone(tui.perform("history", "a"))
             self.assertEqual(kinds.call_count, 2)
             records.assert_called_once_with("codex", os.getcwd())
