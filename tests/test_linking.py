@@ -1,0 +1,122 @@
+"""Native attribution must survive delayed writes and repeated prompts."""
+import contextlib
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+if "engine" not in sys.modules:
+    os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
+import engine
+import native
+
+
+class Linking(unittest.TestCase):
+    submitted = 1767000000
+    prompt = "继续"
+
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        stack.enter_context(patch.object(native, "HOME", home))
+        stack.enter_context(patch.object(engine, "ROOT", home / "registration"))
+        engine.ROOT.mkdir()
+        self.item = dict(id="desk", kind="codex", native="", cwd=str(home), target="A",
+                         created=self.submitted-60, probe_end=self.submitted+.005,
+                         probe=[engine.revision(self.prompt), self.submitted])
+
+    def index(self, kind, schema):
+        self.item["kind"] = kind
+        file = native.HOME / native.DB[kind]
+        file.parent.mkdir(parents=True)
+        db = sqlite3.connect(file)
+        self.addCleanup(db.close)
+        db.executescript(schema)
+        return db
+
+    def identify(self):
+        engine.save(self.item)
+        result = native.identify(self.item.copy())
+        self.assertEqual(result, engine.load("desk"))
+        return result["native"]
+
+    def test_codex_first_turn_not_thread_creation_or_latest_question(self):
+        db = self.index("codex", "CREATE TABLE threads(id,cwd,created_at,first_user_message,rollout_path)")
+        def add(uid, *times):
+            transcript = native.HOME / (uid+".jsonl")
+            with transcript.open("w") as f:
+                for offset in times:
+                    stamp = datetime.fromtimestamp(self.submitted+offset, timezone.utc)
+                    f.write(json.dumps(dict(type="event_msg", timestamp=stamp.isoformat(),
+                                            payload=dict(type="task_started")))+"\n")
+            with db:
+                db.execute("INSERT INTO threads VALUES(?,?,?,?,?)",
+                           (uid,self.item["cwd"],self.submitted-30,self.prompt,str(transcript)))
+        add("other", -8, 0)
+        self.assertEqual(self.identify(), "")
+        add("mine", .018)
+        self.assertEqual(self.identify(), "mine")
+
+    def test_codex_undated_or_ambiguous_turns_stay_unlinked(self):
+        db = self.index("codex", "CREATE TABLE threads(id,cwd,created_at,first_user_message,rollout_path)")
+        file = native.HOME / "partial.jsonl"
+        with db:
+            db.execute("INSERT INTO threads VALUES(?,?,?,?,?)",
+                       ("partial",self.item["cwd"],self.submitted,self.prompt,str(file)))
+        file.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+        self.assertEqual(self.identify(), "")
+        with patch.object(native, "prompt_events", return_value=[
+                ("first",self.submitted*1000), ("second",self.submitted*1000+30)]):
+            self.assertEqual(self.identify(), "")
+
+    def test_opencode_ignores_older_followup_when_own_index_is_late(self):
+        db = self.index("opencode", """CREATE TABLE session_v2(id,directory);
+            CREATE TABLE session_message(session_id,type,data,time_created);""")
+        for uid, delay, expected in (("previous", -2000, ""), ("mine", 60, "mine")):
+            with db:
+                db.execute("INSERT INTO session_v2 VALUES(?,?)", (uid,self.item["cwd"]))
+                db.execute("INSERT INTO session_message VALUES(?,?,?,?)",
+                           (uid,"user",json.dumps(dict(text=self.prompt)),self.submitted*1000+delay))
+            self.assertEqual(self.identify(), expected)
+
+    def test_agy_reopened_slot_does_not_resume_previous_conversation(self):
+        self.item["kind"] = "agy"
+        path = native.HOME / ".gemini/antigravity-cli/history.jsonl"
+        path.parent.mkdir(parents=True)
+        for uid, delay, expected in (("previous", -3750, ""), ("mine", 25, "mine")):
+            with path.open("a") as f:
+                f.write(json.dumps(dict(conversationId=uid, timestamp=self.submitted*1000+delay,
+                                        display="/plan "+self.prompt, workspace=self.item["cwd"]))+"\n")
+            self.assertEqual(self.identify(), expected)
+
+    def test_unidentified_sibling_can_post_while_index_is_late(self):
+        other = dict(self.item, id="other", target="B")
+        del other["probe"]
+        engine.save(other)
+        with patch.object(native, "prompt_events", return_value=[("foreign",self.submitted*1000+125)]):
+            self.assertEqual(self.identify(), "")
+            self.item["probe_peers"] = ["B"]
+            (engine.ROOT / "other.json").unlink()
+            self.assertEqual(self.identify(), "")
+
+    def test_recheck_old_automatic_link_but_never_change_explicit_resume(self):
+        self.item["native"] = "earlier"
+        del self.item["probe_end"]
+        with patch.object(native, "prompt_events", return_value=[]):
+            self.assertEqual(self.identify(), "earlier")
+        with patch.object(native, "prompt_events", return_value=[("earlier",self.submitted*1000-2000)]):
+            self.assertEqual(self.identify(), "")
+            del self.item["probe"]
+            self.assertEqual(self.identify(), "earlier")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -211,6 +211,12 @@ def draft(i):
     x,y,visible=map(int,meta.split())
     return has_draft(i["kind"],raw,x,y,visible)
 
+def unlinked_peers(i, entries):
+    """Other terminals that could produce the same native history event."""
+    return {o["target"] for o in entries if o["target"]!=i["target"]
+            and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
+            and not o["native"] and not o.get("probe")}
+
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
     text=clean(text)
     end=time.monotonic()+timeout
@@ -242,9 +248,15 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                                 "capture-pane","-p","-t",pane).partition("\n")
                     if codex_queue_hint(grid,int(y)):
                         submit="Tab"
+                # The client can timestamp the turn before tmux returns.
+                submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=revision(s))
-                if not i["native"] and not i.get("probe"): i["probe"]=[revision(text.strip()),i["sent"]]
+                if not i["native"] and not i.get("probe"):
+                    i["probe"]=[revision(text.strip()),submitted]
+                    i["probe_end"]=i["sent"]
+                    peers=unlinked_peers(i,items())
+                    if peers: i["probe_peers"]=sorted(peers)
                 save(i)
                 return i["before"]
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")

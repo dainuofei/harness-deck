@@ -1,7 +1,8 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
 import json, re, sqlite3, contextlib, urllib.parse, os
+from datetime import datetime
 from pathlib import Path
-from engine import HOME, ROOT, revision, locked, load, save, compact
+from engine import HOME, ROOT, revision, locked, load, save, compact, items, unlinked_peers
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
     "agy":".gemini/antigravity-cli/conversation_summaries.db"}
@@ -141,42 +142,88 @@ def history(kind,cwd,n=15):
                 if len(rows)>=n: break
     return [dict(id=i,title=simple(t) or i,updated=int(ts)) for i,t,ts in rows]
 
-def identify(i):
-    """Only bind a native record on a unique exact prompt, directory and time match."""
-    if i["native"] or not i.get("probe"): return i
-    kind=i["kind"]
-    fingerprint,ts=i["probe"]
-    def ok(s): return revision(s.strip())==fingerprint
-    found=set()
+def codex_first_turn(path):
+    """Thread creation may precede the first prompt by hours."""
+    if not path: return None
     try:
-        if kind=="agy":
-            for j in jsonlines(HOME/".gemini/antigravity-cli/history.jsonl",256000):
-                if j.get("workspace")==i["cwd"] and abs(j.get("timestamp",0)/1000-ts)<6:
-                    msg=j.get("display","")
-                    if ok(msg) or ok(re.sub(r'^/(?:plan|auto|accept-edits|fast) +','',msg)):
-                        found.add(j.get("conversationId"))
+        for row in jsonlines(Path(path)):
+            if row.get("type")!="event_msg": continue
+            if row.get("payload",{}).get("type") in ("task_started","user_message"):
+                stamp=row.get("timestamp")
+                if not stamp: return None
+                return int(datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()*1000)
+    except (OSError,ValueError,TypeError,AttributeError,OverflowError):
+        pass
+    return None
+
+def prompt_events(i):
+    """Matching native input events, including older ones for upgrade checks."""
+    fingerprint,ts=i["probe"]
+    kind=i["kind"]
+    def ok(s): return isinstance(s,str) and revision(s.strip())==fingerprint
+    if kind=="agy":
+        for j in jsonlines(HOME/".gemini/antigravity-cli/history.jsonl",256000):
+            if j.get("workspace")!=i["cwd"]: continue
+            msg=j.get("display","")
+            if ok(msg) or ok(re.sub(r'^/(?:plan|auto|accept-edits|fast) +','',msg)):
+                yield j.get("conversationId"),j.get("timestamp")
+    elif kind=="codex":
+        sql="""SELECT id,first_user_message,rollout_path FROM threads
+               WHERE cwd=? AND created_at BETWEEN ? AND ?"""
+        with database(kind) as c:
+            for ident,msg,path in c.execute(sql,(i["cwd"],i["created"]-2,ts+5)):
+                if ok(msg): yield ident,codex_first_turn(path)
+    elif kind=="opencode":
+        sql="""SELECT s.id,json_extract(m.data,'$.text'),m.time_created
+               FROM session_v2 s JOIN session_message m ON m.session_id=s.id
+               WHERE s.directory=? AND m.type='user' AND m.time_created BETWEEN ? AND ?"""
+        with database(kind) as c:
+            for ident,msg,when in c.execute(sql,(i["cwd"],(ts-4)*1000,(ts+6)*1000)):
+                if ok(msg): yield ident,when
+
+def identify(i):
+    """Bind only a unique, timely input from this terminal's project."""
+    if not i.get("probe"): return i
+    fingerprint,ts=i["probe"]
+    # Use the event timestamp, never the time the index became readable.
+    # A previous "continue" might be the only record visible so far.
+    start=int(ts*1000)
+    try:
+        events=[(uid,t) for uid,t in prompt_events(i) if uid and isinstance(t,(int,float))]
+    except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):
+        return i
+    # Older automatic links kept their probe. Invalidate one only on
+    # contradictory evidence. Explicit resumes never carry a probe.
+    if not events or (i["native"] and not any(uid==i["native"] for uid,_ in events)): return i
+    # Leave room for local rendering and recording, not for a later turn.
+    # Delayed index publication is fine if the event itself was on time.
+    found={uid for uid,t in events if start<=t<=start+1000}
+    if not i["native"] and len(found)!=1: return i
+    with locked():
+        cur=load(i["id"])
+        if cur["target"]!=i["target"]: return i
+        if cur.get("probe")!=i["probe"] or cur["native"]!=i["native"]: return cur
+        others=[o for o in items() if o["target"]!=i["target"] and o["kind"]==i["kind"]]
+        # A client may need time to record a key. Only allow that delay
+        # when an unlinked sibling couldn't have submitted it instead.
+        pending=unlinked_peers(i,others)
+        resolved={o["target"] for o in others if o["native"] or o.get("probe")}
+        pending.update(set(i.get("probe_peers",()))-resolved)
+        if pending:
+            end=int(i.get("probe_end",ts)*1000)
+            if not any(uid in found and start<=t<=end for uid,t in events):
+                found.clear()
+        occupied=any(o["native"] in found or (o.get("probe") and
+                     o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)
+        if len(found)==1 and not occupied:
+            cur["native"]=found.pop()
+            for key in ("probe","probe_end","probe_peers"): cur.pop(key,None)
+        elif cur["native"] and cur["native"] not in found:
+            cur["native"]=""
         else:
-            with database(kind) as c:
-                if kind=="codex":
-                    for ident,msg in c.execute("SELECT id,first_user_message FROM threads WHERE cwd=? AND created_at BETWEEN ? AND ?",(i["cwd"],i["created"]-2,ts+5)):
-                        if msg and ok(msg): found.add(ident)
-                if kind=="opencode":
-                    for ident,msg in c.execute("SELECT s.id,json_extract(m.data,'$.text') FROM session_v2 s JOIN session_message m ON m.session_id=s.id WHERE s.directory=? AND m.type='user' AND m.time_created BETWEEN ? AND ?",(i["cwd"],(ts-4)*1000,(ts+6)*1000)):
-                        if msg and ok(msg): found.add(ident)
-        found.discard(None)
-        if len(found)==1:
-            with locked():
-                cur=load(i["id"])
-                if cur["target"]==i["target"] and not cur["native"] and cur.get("probe")==i["probe"]:
-                    from engine import items
-                    if any(o["target"]!=cur["target"] and o["kind"]==kind and
-                           (o.get("native") in found or (o.get("probe") and o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6))
-                           for o in items()): return i
-                    cur["native"]=found.pop()
-                    save(cur)
-                    return cur
-    except (OSError,ValueError,sqlite3.Error,KeyError,TypeError): pass
-    return i
+            return i
+        save(cur)
+        return cur
 
 def text_parts(blocks):
     if isinstance(blocks,str): return blocks
