@@ -6,10 +6,9 @@ import time
 
 import engine as e
 from preview import SGR, live_lines, reverse_cursor
+from prompt import PROMPT
 
 
-# Prompt padding is part of the UI. Never strip spaces typed by the user.
-PROMPT = re.compile(r' *(?:[›❯>❱] |[┃│] {2})')
 MENU = re.compile(r'esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
                   r'(?:enter|return|tab) (?:to )?(?:select|accept|confirm|choose|complete)|'
                   r'^\s*(?:select|choose) (?:an? )?(?:model|option|permission)\b|'

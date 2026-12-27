@@ -1,6 +1,7 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
+from prompt import has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -201,14 +202,13 @@ def paste(i,data,*,raw=False):
         tm("delete-buffer","-b",buf,check=False)
         raise
 
-def draft(i,p,s):
-    # The cursor can still be near the prompt after one letter or a CJK
-    # character. Check the actual cursor row as well as its column.
-    rows=s.split("\n")
-    row=rows[p["y"]] if p["y"]<len(rows) else ""
-    x=p["x"]
-    if i["kind"]=="opencode" and "Ask anything" in row: return False
-    return x>(5 if i["kind"]=="opencode" else 4) or any(c.isalnum() for c in row[:x])
+def draft(i):
+    # Read cursor and styled grid together, immediately before the paste.
+    target="="+i["target"]+":"
+    meta,_,raw=tm("display-message","-p","-t",target,"#{cursor_x} #{cursor_y} #{cursor_flag}",";",
+                  "capture-pane","-p","-e","-N","-t",target).partition("\n")
+    x,y,visible=map(int,meta.split())
+    return has_draft(i["kind"],raw,x,y,visible)
 
 def send(key,text,timeout=18,queue=False,expected=None):
     text=clean(text)
@@ -223,7 +223,7 @@ def send(key,text,timeout=18,queue=False,expected=None):
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
-                if draft(i,p,s):
+                if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.
                 paste(i,text.encode())

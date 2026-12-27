@@ -262,6 +262,30 @@ class Test(unittest.TestCase):
                 e.send("desk","oops")
             self.assertNotIn("oops",e.capture(self.i))
 
+    def test_send_preserves_the_whole_draft_even_with_queue(self):
+        # vared reads text into a variable. It never executes the draft.
+        for text,home in (("明天",True),("!",False),("hello",True)):
+            with self.subTest(text=text):
+                target="="+self.target+":"
+                e.tm("respawn-pane","-k","-t",target,"/bin/zsh","-dfc",
+                     'bindkey -e; x=""; vared -p "› " x; print -r -- "RECEIVED $x"; exec /bin/sleep 10')
+                self.assertEqual(e.wait(["desk"],timeout=2,until="›")[0]["event"],"match")
+                e.tm("send-keys","-t",target,"-l",text)
+                if home: e.tm("send-keys","-t",target,"C-a")
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline:
+                    if text in e.capture(self.i) and e.getpane(self.i)["x"]==(2 if home else 3):
+                        break
+                    time.sleep(.01)
+                else: self.fail("editor did not display the requested draft")
+                before=e.capture(self.i)
+                with self.assertRaisesRegex(e.Problem,"草稿"):
+                    e.send("desk","BOT",queue=True)
+                self.assertEqual(e.capture(self.i),before)
+                self.assertNotIn("sent",e.load("desk"))
+                e.tm("send-keys","-t",target,"Enter")
+                self.assertEqual(e.wait(["desk"],timeout=2,until="RECEIVED "+text)[0]["event"],"match")
+
     def test_left_crosses_lines_before_leaving_the_editor(self):
         # Use a real line editor with a two-cell prompt and no startup files.
         # The draft is never submitted.

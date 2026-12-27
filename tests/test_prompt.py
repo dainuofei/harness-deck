@@ -1,0 +1,63 @@
+"""Offline input-field checks using the styles returned by tmux capture-pane."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
+from prompt import has_draft
+
+
+class DraftTest(unittest.TestCase):
+    def test_empty_prompt_and_draft_to_either_side(self):
+        for kind, prefix in (("claude", "❯ "), ("codex", "› "), ("agy", "> "),
+                             ("opencode", "  ┃  "), ("opencode", " ┃ ")):
+            x = len(prefix)
+            with self.subTest(kind=kind, prefix=prefix):
+                self.assertFalse(has_draft(kind, prefix.rstrip(), x, 0, True))
+                for text in ("明天", "N", "?", "。", "🙂", "👩‍💻", "Ask anything"):
+                    self.assertTrue(has_draft(kind, prefix + text, x, 0, True), text)
+                    self.assertTrue(has_draft(kind, prefix + text, x + 1, 0, True), text)
+
+    def test_dim_codex_hint_and_same_words_in_a_draft(self):
+        prefix = "\033[1m›\033[0m "
+        text = "Ask Codex to do anything"
+        self.assertFalse(has_draft("codex", prefix + "\033[2m" + text, 2, 0, True))
+        for style in ("", "\033[38;2;238;238;238m"):
+            self.assertTrue(has_draft("codex", prefix + style + text, 2, 0, True))
+        self.assertTrue(has_draft("codex", prefix + "\033[2mhint\033[0m!", 2, 0, True))
+
+    def test_opencode_uses_style_and_position_as_well_as_hint_text(self):
+        hint = "Ask anything… \"Fix broken tests\""
+        for prefix in (" " * 17 + "┃  ", " ┃ "):
+            x = len(prefix)
+            for colour, draft in (("128;128;128", False), ("238;238;238", True)):
+                row = prefix + "\033[38;2;" + colour + "m" + hint
+                self.assertEqual(has_draft("opencode", row, x, 0, True), draft)
+                self.assertTrue(has_draft("opencode", row, x + 1, 0, True))
+        custom = "┃  \033[38;5;65m" + hint + "\033[0m\n┃\n┃  Build \033[38;5;65m·\033[0m Model"
+        self.assertFalse(has_draft("opencode", custom, 3, 0, True))
+
+    def test_empty_first_rows_and_empty_continuation(self):
+        self.assertTrue(has_draft("codex", "›\n\n  continuation\n────────", 2, 0, True))
+        self.assertTrue(has_draft("opencode", "┃\n┃\n┃  continuation", 3, 0, True))
+        self.assertTrue(has_draft("opencode", "┃  draft\n┃\n┃", 3, 2, True))
+        self.assertTrue(has_draft("codex", "› draft\n \n", 0, 1, True))
+        self.assertFalse(has_draft("codex", "›\n────────\n  footer", 2, 0, True))
+        self.assertFalse(has_draft("agy", "> \n? for shortcuts", 2, 0, True))
+        self.assertFalse(has_draft("codex", "READY\n\n", 0, 1, True))
+
+    def test_opencode_resumed_editor_keeps_the_model_footer(self):
+        footer = "\n  ┃\n  ┃  Build · Fixture\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"
+        empty = "  ┃\n  ┃"
+        self.assertFalse(has_draft("opencode", empty + footer, 5, 1, True))
+        for more in ("  ?", "\n  ┃  draft", "\n  ┃\n  ┃  draft", "\n  ┃"):
+            self.assertTrue(has_draft("opencode", empty + more + footer, 5, 1, True))
+
+    def test_inverse_cursor(self):
+        self.assertFalse(has_draft("claude", "❯ \033[7m \033[27m", 0, 0, False))
+        self.assertTrue(has_draft("claude", "❯ \033[7m字\033[27m", 0, 0, False))
+        self.assertTrue(has_draft("claude", "❯ \033[7mselected\033[27m", 0, 0, False))
+
+
+if __name__ == "__main__":
+    unittest.main()
