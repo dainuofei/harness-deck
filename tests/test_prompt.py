@@ -86,6 +86,15 @@ class DraftTest(unittest.TestCase):
         self.assertTrue(has_draft("claude", "❯ \033[7m字\033[27m", 0, 0, False))
         self.assertTrue(has_draft("claude", "❯ \033[7mselected\033[27m", 0, 0, False))
 
+    def test_claude_native_nonbreaking_padding_with_hidden_cursor(self):
+        def editor(body):
+            grid = "────────\n\033[39m❯\xa0" + body + "\n────────\n"
+            return has_draft("claude", grid, 2, 1, False)
+        self.assertFalse(editor("\033[7m \033[0m"))
+        self.assertTrue(editor("\033[7mu\033[0mnsent"))
+        self.assertTrue(editor("unsent\033[7m \033[0m"))
+        self.assertTrue(editor("\033[7m \033[0m\n  第二行"))
+
 
 if __name__ == "__main__":
     unittest.main()

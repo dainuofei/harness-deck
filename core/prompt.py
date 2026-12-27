@@ -5,7 +5,8 @@ from preview import SGR, _grid, _update, reverse_cursor
 
 
 # Prompt padding is part of the UI. Extra spaces may be user input.
-PROMPT = re.compile(r' *(?:[›❯>❱] |[┃│] {2})')
+# Claude Code paints a non-breaking space after the chevron.
+PROMPT = re.compile(r' *(?:[›❯>❱] |❯\u00a0|[┃│] {2})')
 RULE = re.compile(r'[─━═]+ *')
 
 
