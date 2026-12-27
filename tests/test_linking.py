@@ -133,6 +133,35 @@ class Linking(unittest.TestCase):
             engine.save(dict(other, native="different"))
             self.assertEqual(self.identify(), "possible")
 
+    def test_query_after_two_independent_submissions_in_either_order(self):
+        other = dict(self.item, id="other", target="B",
+                     probe=[engine.revision("另一个问题"), self.submitted+3],
+                     probe_end=self.submitted+3.005, probe_peers=["A"])
+        self.item["probe_peers"] = ["B"]
+        def events(row):
+            return [(row["target"]+"-answer", row["probe"][1]*1000+25)]
+        with patch.object(native, "prompt_events", side_effect=events):
+            for first, second in ((self.item, other), (other, self.item)):
+                engine.save(first)
+                engine.save(second)
+                for row in (first, second):
+                    self.assertEqual(native.identify(row.copy())["native"], row["target"]+"-answer")
+
+    def test_each_pending_peer_needs_its_own_distinct_candidate(self):
+        for key in ("B", "C"):
+            engine.save(dict(self.item, id=key, target=key,
+                             probe=[engine.revision(key), self.submitted]))
+        stamp = self.submitted*1000+60
+        for events in ([], [("a", stamp)], [("b", stamp)], [("c", stamp), ("d", stamp)],
+                       [("c", stamp+2000)]):
+            with self.subTest(events=events), patch.object(native, "prompt_events",
+                    side_effect=lambda row: {"A":[("a", stamp)], "B":[("b", stamp)],
+                                             "C":events}[row["target"]]):
+                self.assertEqual(self.identify(), "")
+        with patch.object(native, "prompt_events", side_effect=lambda row: [
+                (row["target"].lower(), stamp)]):
+            self.assertEqual(self.identify(), "a")
+
     def test_an_unused_welcome_screen_does_not_hide_the_other_reply(self):
         for kind,screen in (
             ("codex", ">_ OpenAI Codex\nTo get started, describe a task or try one of these commands:\n"

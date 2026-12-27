@@ -199,6 +199,29 @@ def welcome_screen(i):
     return (len(lines)>4 and lines[0]=="▄" and lines[1].startswith("█▀▀█")
             and any(s.startswith(("┃  Ask anything…","┃  Ask anything...")) for s in lines))
 
+def timely_ids(events, start):
+    return {uid for uid,t in events if uid and isinstance(t,(int,float)) and start<=t<=start+1000}
+
+def distinct_peers(pending, others, found):
+    """Several independent tasks can be submitted before the first result read."""
+    peers={o["target"]:o for o in others}
+    reserved=found | {o["native"] for o in others}
+    for target in pending:
+        peer=peers.get(target)
+        if not peer: return False
+        if not peer.get("probe"):
+            if not welcome_screen(peer): return False
+            continue
+        # Do not recursively bind the peer. Its own timed record must
+        # explain a different conversation, independent of read order.
+        try:
+            ids=timely_ids(prompt_events(peer),int(peer["probe"][1]*1000))
+        except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):
+            return False
+        if len(ids)!=1 or reserved & ids: return False
+        reserved.update(ids)
+    return True
+
 def identify(i):
     """Bind only a unique, timely input from this terminal's project."""
     if not i.get("probe"): return i
@@ -215,7 +238,7 @@ def identify(i):
     if not events or (i["native"] and not any(uid==i["native"] for uid,_ in events)): return i
     # Leave room for local rendering and recording, not for a later turn.
     # Delayed index publication is fine if the event itself was on time.
-    found={uid for uid,t in events if start<=t<=start+1000}
+    found=timely_ids(events,start)
     if not i["native"] and len(found)!=1: return i
     with locked():
         cur=load(i["id"])
@@ -229,12 +252,11 @@ def identify(i):
         # us which conversation that terminal has open.
         resolved={o["target"] for o in others if o["native"]}
         pending.update(set(i.get("probe_peers",()))-resolved)
-        if pending:
+        if pending and len(found)==1:
             end=int(i.get("probe_end",ts)*1000)
-            if not any(uid in found and start<=t<=end for uid,t in events):
-                pending.difference_update(o["target"] for o in others
-                                          if o["target"] in pending and welcome_screen(o))
-                if pending: found.clear()
+            if (not any(uid in found and start<=t<=end for uid,t in events)
+                    and not distinct_peers(pending,others,found)):
+                found.clear()
         occupied=any(o["native"] in found or (o.get("probe") and
                      o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)
         if len(found)==1 and not occupied:
