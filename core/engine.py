@@ -89,7 +89,9 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
                 raise Problem("会话已更换，请重新确认")
             if replace_target in live and not live[replace_target]["dead"]:
                 raise Problem("会话仍在运行 "+key)
-        elif previous:
+        # On a case-insensitive volume, Desk and desk can name the same
+        # registration. Check under the creation lock before starting a pane.
+        elif previous or (ROOT/(key+".json")).exists():
             raise Problem("ID 已使用，请打开原会话或换一个 ID")
         if resume:
             for i in old:

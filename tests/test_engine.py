@@ -175,6 +175,21 @@ class Test(unittest.TestCase):
             e.remove("desk",confirmed_target="hd-previous")
         self.assertIn("READY",e.capture(self.i))
 
+    def test_create_respects_registration_volume_case_sensitivity(self):
+        # Never launch a real client, including on a case-sensitive volume.
+        alias=e.ROOT/"Desk.json"
+        with patch.object(e,"tm") as launch:
+            if alias.exists():
+                with self.assertRaisesRegex(e.Problem,"ID 已使用"):
+                    e.create("codex","Desk")
+                launch.assert_not_called()
+            else:
+                self.addCleanup(alias.unlink,missing_ok=True)
+                new=e.create("codex","Desk")
+                self.assertEqual(e.load("Desk"),new)
+        self.assertEqual(e.load("desk"),self.i)
+        self.assertEqual(set(e.panes()),{self.target})
+
     def test_legacy_manual_session(self):
         (e.ROOT/"desk.json").write_text(json.dumps(dict(self.i,manual=True)))
         self.assertNotIn("manual",e.listing()[0])
