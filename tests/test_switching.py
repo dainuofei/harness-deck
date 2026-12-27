@@ -119,6 +119,7 @@ class Switching(unittest.TestCase):
         view = Pane.__new__(Pane)
         view.item = dict(self.item, kind="opencode")
         view.appkeys = view.opencode_leader = False
+        view.pending_paste = None
         view.position = None
         e.save(view.item)
         welcome = "  Old  + New session\n  ┃  Ask anything…"
@@ -169,6 +170,36 @@ class Switching(unittest.TestCase):
             e.press("desk", ["C-u", "Enter"])
         self.assertTrue(edited)
         self.assertEqual(e.load("desk"), item)
+
+    def test_paste_then_enter_waits_for_the_editor_without_trusting_the_paste(self):
+        view = Pane.__new__(Pane)
+        view.item = dict(self.item, kind="opencode")
+        view.appkeys = view.opencode_leader = False
+        view.pending_paste = view.position = None
+        e.save(view.item)
+        with patch.object(e, "paste") as paste, patch.object(e, "submission_view") as screen:
+            view.write(b"/new", raw=False)
+            self.assertEqual(e.load("desk"), view.item)
+            self.assertEqual(view.pending_paste[0], e.revision("/new"))
+            screen.side_effect = [("", "Ask anything…"), ("", "/new")]
+            view.write(b"\r")
+            self.assertEqual(screen.call_count, 2)
+            self.assertIsNone(view.pending_paste)
+            self.assertFalse(e.load("desk")["native"])
+            self.assertEqual(paste.call_count, 2)
+            e.save(view.item)
+            screen.side_effect = None
+            screen.return_value = ("", "other text")
+            view.write(b"/new", raw=False)
+            view.write(b"\x15")
+            view.write(b"\r")
+            self.assertEqual(e.load("desk"), view.item)
+            with patch("pane.time.monotonic", return_value=100):
+                view.write(b"/new", raw=False)
+            with patch("pane.time.monotonic", return_value=101):
+                view.write(b"\r")
+            self.assertEqual(e.load("desk"), view.item)
+            self.assertEqual(screen.call_count, 4)
 
     def test_opencode_picker_and_close_depend_on_the_active_row(self):
         menu = ("Sessions for project     esc\nSearch\n"

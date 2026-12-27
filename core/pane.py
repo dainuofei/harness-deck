@@ -62,6 +62,7 @@ class Pane:
         self.position = self.before_write = None
         self.redraw_until = 0
         self.opencode_leader = False
+        self.pending_paste = None
         # Control mode supplies sizing and redraw notifications. The browser
         # owns the outer tty and only renders the sanitized pane grid.
         self.client = subprocess.Popen(
@@ -145,9 +146,16 @@ class Pane:
         observe = (raw and data == b'\r') or (opencode and click is not None)
         new_tab = opencode and (data == b'\x18n' or self.opencode_leader and data == b'n')
         self.opencode_leader = opencode and data == b'\x18'
-        with e.locked(), e.manual_submit(self.item, click) if observe else contextlib.nullcontext():
+        pending, self.pending_paste = self.pending_paste, None
+        with e.locked(), e.manual_submit(self.item, click, pending) if observe else contextlib.nullcontext():
             e.paste(self.item, data, raw=raw)
             if new_tab:
                 self.confirm_new_tab()
+            if not raw and self.item['kind'] in ('codex', 'opencode'):
+                # A bracketed paste and Enter can arrive in the same read.
+                # Keep only a short-lived fingerprint, never the draft.
+                line = data.decode('utf-8', 'replace').strip()
+                if line and '\n' not in line and '\r' not in line:
+                    self.pending_paste = (e.revision(line), time.monotonic() + .24)
         self.before_write, self.position = self.position, None
         self.redraw_until = time.monotonic() + .035

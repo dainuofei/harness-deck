@@ -314,7 +314,7 @@ def submission_view(i,click=None):
     return "",submitted_line(i["kind"],raw,*map(int,meta.split()))
 
 @contextlib.contextmanager
-def manual_submit(item,click=None):
+def manual_submit(item,click=None,pending=None):
     """Observe a focused Enter or click, never a draft edit or paste."""
     if item["kind"] not in ("codex","opencode"):
         yield
@@ -322,6 +322,12 @@ def manual_submit(item,click=None):
     i=load(item["id"])
     if i["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
     action,text=submission_view(i,click)
+    # A client can accept pasted input before it redraws the editor. Wait
+    # only for that redraw. Infer the action from the UI, never the paste.
+    while (pending and click is None and not action and revision(text)!=pending[0]
+           and time.monotonic()<pending[1]):
+        time.sleep(.015)
+        action,text=submission_view(i)
     submitted=time.time()
     yield
     if action:
