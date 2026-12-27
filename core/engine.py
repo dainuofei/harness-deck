@@ -1,0 +1,284 @@
+"""Private tmux server. Only native interactive CLIs are launched here."""
+import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
+from pathlib import Path
+
+HOME = Path.home()
+BASE = Path(__file__).resolve().parent
+SUITE = os.environ.get("HDECK_INSTANCE","main")
+if not re.fullmatch(r"[a-z0-9-]{1,32}", SUITE):
+    raise ValueError("Invalid instance")
+ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
+TM = ["/opt/homebrew/bin/tmux", "-u", "-L", "hdeck-v1-"+SUITE, "-f", str(BASE/"tmux.conf")]
+KINDS = ("claude","codex","opencode","agy")
+TOOLS = [str(HOME/".local/bin"),"/opt/homebrew/bin","/usr/local/bin",
+         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+         str(HOME/".local/share/fnm/aliases/default/bin"),"/usr/bin","/bin","/usr/sbin","/sbin"]
+ENV = {k:v for k,v in os.environ.items() if k in ("HOME","USER","LOGNAME","TMPDIR","SSH_AUTH_SOCK","__CF_USER_TEXT_ENCODING")}
+ENV.update(SHELL="/bin/zsh",PATH=":".join(TOOLS),TERM="xterm-256color",LANG="en_US.UTF-8",COLORTERM="truecolor")
+if SUITE != "main": ENV["HDECK_INSTANCE"]=SUITE
+class Problem(Exception): pass
+
+def init():
+    os.umask(0o077)
+    ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
+
+@contextlib.contextmanager
+def locked():
+    with (ROOT/"guard").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+def tm(*args, check=True, data=None):
+    p=subprocess.run(TM+list(args),env=ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                     input=data,timeout=8,cwd=HOME)
+    if check and p.returncode:
+        raise Problem(p.stderr.decode(errors='replace').strip() or "终端服务无响应")
+    return p.stdout.decode(errors="replace")
+
+def validate(key):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}",key or ""):
+        raise Problem("会话 ID 需为 1–56 位英文字母、数字、_ 或 -，首位为字母或数字")
+    return key
+
+def load(key):
+    path=ROOT/(validate(key)+".json")
+    if not path.is_file(): raise Problem("没有此会话 "+key)
+    return json.loads(path.read_text())
+
+def save(item):
+    path=ROOT/(validate(item["id"])+".json")
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(item,ensure_ascii=False))
+    tmp.replace(path)
+
+def items():
+    return sorted([json.loads(f.read_text()) for f in ROOT.glob("*.json")],key=lambda x:-x["created"])
+
+def panes():
+    fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status}"
+    result={}
+    for line in tm("list-panes","-a","-F",fmt,check=False).splitlines():
+        s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code=line.split(" ",11)
+        result[s]=dict(pane=pane,dead=dead=="1",activity=int(activity or 0),cols=int(cols),rows=int(rows),
+                       paste=ready=="1",x=int(x),y=int(y),pid=int(pid),attached=int(attached),code=code)
+    return result
+
+def directory(cwd):
+    p=Path(cwd or os.getcwd()).expanduser().resolve()
+    if not p.is_dir(): raise Problem(f"找不到目录 {p}")
+    return str(p)
+
+def create(kind,key="",cwd="",title="",resume="",model=""):
+    if kind not in KINDS: raise Problem("不支持的 Harness")
+    cwd=directory(cwd)
+    key=validate(key or (kind+"-"+uuid.uuid4().hex[:6]))
+    if resume and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,140}",resume):
+        raise Problem("请使用原生会话 ID")
+    if model and (kind=="opencode" or model.startswith("-")):
+        raise Problem("请在原生界面选择模型")
+    with locked():
+        old=items()
+        if any(i["id"]==key for i in old): raise Problem("ID 已使用，请打开原会话或换一个 ID")
+        if resume:
+            live=panes()
+            for i in old:
+                if i["kind"]==kind and i.get("native")==resume and not live.get(i["target"],{"dead":True})["dead"]:
+                    raise Problem("该会话已打开 "+i["id"])
+        target="hd-"+uuid.uuid4().hex
+        argv=[kind]
+        native=resume
+        if resume:
+            argv += [dict(claude="--resume",codex="resume",opencode="--session",agy="--conversation")[kind],resume]
+        elif kind=="claude":
+            native=str(uuid.uuid4())
+            argv += ["--session-id",native]
+        if model: argv+=["--model",model]
+        i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,created=time.time(),
+               target=target,manual=False,native=native,model=model)
+        # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
+        tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
+           "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv)
+        try:
+            label(i)
+            save(i)
+        except Exception:
+            tm("kill-session","-t","="+target,check=False)
+            raise
+    return i
+
+def label(i):
+    # A title is displayed, never evaluated as a terminal format.
+    name=re.sub(r"[\x00-\x1f\x7f-\x9f#]", " ", i["title"])
+    tm("set-option","-t",i["target"],"@deck-title",i["kind"]+"  /  "+name[:60])
+
+def writers(i):
+    return any(line==i["target"]+" 0" for line in tm("list-clients","-F","#{session_name} #{client_readonly}",check=False).splitlines())
+
+def getpane(i,live=None,allow_dead=False):
+    p=(panes() if live is None else live).get(i["target"])
+    if not p or (p["dead"] and not allow_dead): raise Problem("会话已结束，请通过原生历史恢复")
+    return p
+
+def capture(i,history=0,color=False,join=False):
+    opts=["-e"] if color else []
+    if join: opts+=["-J"]
+    if history: opts+=["-S","-"+str(min(30000,max(int(history),0)))]
+    text=tm("capture-pane","-p",*opts,"-t","="+i["target"]+":")
+    return text if color else text.rstrip("\n")
+
+def revision(s):
+    return hashlib.blake2s(s.encode(),digest_size=6).hexdigest()
+
+GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
+BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
+
+def status(i,p,s):
+    if not p or p["dead"]: return "ended"
+    if i["manual"]: return "manual"
+    tail="\n".join(compact(s).splitlines()[-12:])
+    if GATE.search(tail): return "attention"
+    if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I): return "error"
+    if BUSY.search(tail): return "busy"
+    if not p["paste"]: return "starting" if time.time()-i["created"]<15 else "inspect"
+    return "quiet" if time.time()-p["activity"]>=2 else "active"
+
+def listing(details=False):
+    entries=items()
+    if not entries: return []
+    live=panes()
+    out=[]
+    for i in entries:
+        p=live.get(i["target"])
+        state="ended" if not p or p["dead"] else "manual" if i["manual"] else "active"
+        if details and p and not p["dead"]:
+            try: state=status(i,p,capture(i))
+            except Problem: pass
+        out.append({k:i[k] for k in ("id","kind","title","cwd","created","manual","native","model")}|
+                   dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
+    return out
+
+def assert_control(i):
+    if i["manual"]: raise Problem("人工接管中，自动输入已暂停。请等待用户交还。")
+    p=getpane(i)
+    if p["attached"] and writers(i): raise Problem("有人正在操作终端")
+    return p
+
+def clean(text):
+    text=text.replace("\r\n","\n").replace("\r","\n")
+    if not text.strip() or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]",text):
+        raise Problem("输入为空或含有终端控制字符")
+    if len(text.encode())>100000: raise Problem("输入过长，请改用本地文件")
+    return text
+
+def send(key,text,timeout=18,queue=False,expected=None):
+    text=clean(text)
+    end=time.monotonic()+timeout
+    while True:
+        with locked():
+            i=load(key)
+            p=assert_control(i)
+            s=capture(i)
+            state=status(i,p,s)
+            if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
+            if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
+            if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
+            if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
+                if (p["x"]>4 and i["kind"] in ("codex","claude","agy")) or (i["kind"]=="opencode" and p["x"]>5 and "Ask anything" not in s):
+                    raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
+                buf="hdeck-"+uuid.uuid4().hex
+                # Paste as data, even for multiline prompts. A separate key event submits.
+                tm("load-buffer","-b",buf,"-",data=text.encode())
+                try:
+                    tm("paste-buffer","-d","-p","-b",buf,"-t","="+i["target"]+":")
+                    time.sleep(.24 if len(text)<2000 else .52)
+                    tm("send-keys","-c","","-t","="+i["target"]+":","Enter")
+                finally:
+                    tm("delete-buffer","-b",buf,check=False)
+                i.update(sent=time.time(),before=revision(s))
+                if not i["native"] and not i.get("probe"): i["probe"]=[revision(text.strip()),i["sent"]]
+                save(i)
+                return i["before"]
+        if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
+        time.sleep(.33)
+
+KEYS=("Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
+def press(key,keys,expected=None):
+    if not keys or any(x not in KEYS for x in keys): raise Problem("可用按键 "+" ".join(KEYS))
+    with locked():
+        i=load(key)
+        assert_control(i)
+        s=capture(i)
+        if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
+        if status(i,getpane(i),s)=="attention" and any(x not in ("Escape","C-c") for x in keys):
+            raise Problem("确认界面需由用户接管")
+        tm("send-keys","-c","","-t","="+i["target"]+":",*keys)
+
+def handoff(key,manual):
+    with locked():
+        i=load(key)
+        if manual: getpane(i)
+        if writers(i): raise Problem("其他窗口正在操作该会话，请先在原窗口交还")
+        i["manual"]=manual
+        save(i)
+        return i
+
+def remove(key):
+    with locked():
+        i=load(key)
+        p=panes().get(i["target"])
+        if i["manual"] or (p and p["attached"]): raise Problem("会话正在查看或接管中，请先交还并退出全屏")
+        if p: tm("kill-session","-t","="+i["target"])
+        (ROOT/(key+".json")).unlink()
+        (ROOT/(key+".last")).unlink(missing_ok=True)
+
+def compact(s):
+    return "\n".join(x.rstrip() for x in s.splitlines() if x.strip() and not re.fullmatch(r"[ ─━═╭╮╰╯│┃▔▀╹╌]+",x))
+
+def read(key,history=0,delta=False,raw=False,lines=24):
+    with locked():
+        i=load(key)
+        p=getpane(i,allow_dead=True)
+        screen=capture(i)
+        s=capture(i,history,join=True) if history or raw else screen
+        rev=revision(screen)
+        if not raw: s=compact(s)
+        if delta:
+            path=ROOT/(key+".last")
+            old=path.read_text().splitlines() if path.exists() else []
+            rows=s.splitlines()
+            path.write_text(s)
+            s="\n".join(v for op,_,_,j,k in difflib.SequenceMatcher(None,old,rows,autojunk=False).get_opcodes()
+                        if op in ("insert","replace") for v in rows[j:k])
+        if lines>0: s="\n".join(s.splitlines()[-lines:])
+        return dict(id=key,state=status(i,p,screen),rev=rev,text=s)
+
+def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
+    """Return observed events, never claim task success from silence."""
+    start=time.monotonic()
+    seen={}
+    events={}
+    while True:
+        live=panes()
+        for k in keys:
+            if k in events: continue
+            i=load(k)
+            p=live.get(i["target"])
+            s=capture(i) if p else ""
+            rev=revision(s)
+            state=status(i,p,s)
+            now=time.monotonic()
+            if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
+            reason=None
+            if state in ("ended","manual","attention","error"): reason=state
+            elif (not after or rev!=after) and (not until or until in s):
+                if until: reason="match"
+                elif state not in ("busy","starting","inspect") and now-seen[k][1]>=idle:
+                    reason="quiet"
+            if reason: events[k]=dict(id=k,event=reason,rev=rev)
+        if len(events)==len(keys) or (any_one and events): break
+        if time.monotonic()-start>=timeout:
+            for k in keys:
+                if k not in events: events[k]=dict(id=k,event="timeout",rev=seen[k][0])
+            break
+        time.sleep(.7)
+    return list(events.values())

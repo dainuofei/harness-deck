@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+self="$0"
+if [ -L "$self" ]; then self="$(readlink "$self")"; fi
+root="$(cd -P "$(dirname "$self")" && pwd)"
+for python in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3 /usr/bin/python3; do
+    if [ -x "$python" ]; then exec "$python" -BE "$root/deck.py" "$@"; fi
+done
+exit 127

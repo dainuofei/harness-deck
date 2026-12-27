@@ -1,0 +1,104 @@
+"""Offline integration test against a fresh, isolated tty. No inference or user project."""
+import os, sys, json, time, uuid, unittest, subprocess, threading, shutil, select, base64
+from pathlib import Path
+os.environ["HDECK_INSTANCE"]="test-"+uuid.uuid4().hex[:12]
+ROOTDIR=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOTDIR/"core"))
+import engine as e
+e.init()
+TEST=r"""
+import os,sys,termios,tty
+tty.setraw(0)
+print('\x1b[?2004h\r\nREADY\r\n',end='',flush=True)
+while True:
+ x=os.read(0,4096)
+ if x==b'\x1b': x=b'CANCELLED'
+ x=x.replace(b'\x1b[200~',b'').replace(b'\x1b[201~',b'').replace(b'\r',b'\r\n')
+ os.write(1,x)
+"""
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        self.target="hd-"+uuid.uuid4().hex
+        e.tm("new-session","-d","-s",self.target,"-x","112","-y","36",sys.executable,"-c",TEST)
+        self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,manual=False,title="test",cwd=str(e.ROOT),model="",native="")
+        e.save(self.i)
+        self.assertEqual(e.wait(["desk"],timeout=3,until="READY")[0]["event"],"match")
+    def tearDown(self):
+        e.tm("kill-session","-t","="+self.target,check=False)
+        (e.ROOT/"desk.json").unlink(missing_ok=True)
+    def test_send(self):
+        rev=e.read("desk",delta=True)["rev"]
+        e.send("desk","中文 A\n第二行 $(echo xyz) ; ' ",expected=rev)
+        delta=e.read("desk",delta=True)["text"]
+        self.assertIn("中文 A",delta)
+        self.assertIn("$(echo xyz)",delta)
+        self.assertNotIn("READY",delta)
+        self.assertFalse(e.read("desk",delta=True)["text"])
+        self.assertRaises(e.Problem,e.send,"desk","oops",expected=rev)
+        self.assertRaises(e.Problem,e.send,"desk","X\x1b[201~X")
+        self.assertRaises(e.Problem,e.load,"../x")
+        e.press("desk",["Escape"])
+        self.assertIn("CANCELLED",e.read("desk")["text"])
+        self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
+    def test_takeover(self):
+        # Run the actual TUI as a program in a separate terminal.
+        pid=e.getpane(self.i)["pid"]
+        outer=["/opt/homebrew/bin/tmux","-L",e.SUITE+"-tty","-f","/dev/null"]
+        def run(*args):
+            return subprocess.check_output(outer+list(args),text=True)
+        def key(*keys): run("send-keys","-t","screen",*keys)
+        def until(needle):
+            end=time.monotonic()+5
+            while time.monotonic()<end:
+                s=run("capture-pane","-t","screen","-p")
+                if needle in s: return
+                time.sleep(.1)
+            self.fail(f"{needle} not visible. {s}")
+        try:
+            run("new-session","-d","-s","screen","-x","119","-y","34","env","-u","TMUX","-u","TMUX_PANE","TERM=xterm-256color",str(ROOTDIR/"core/hdeck"))
+            run("set-option","-g","status","off")
+            until("READY")
+            key("Enter")
+            until("F2 接管")
+            key("x","y","z")
+            e.send("desk","BOT")
+            time.sleep(.2)
+            self.assertNotIn("xyz",e.capture(self.i))
+            self.assertIn("BOT\n",e.capture(self.i)+"\n")
+            e.press("desk",["Escape"])
+            until("CANCELLED")
+            key("F2")
+            until("F2 交还")
+            self.assertRaises(e.Problem,e.send,"desk","block")
+            self.assertRaises(e.Problem,e.press,"desk",["Enter"])
+            self.assertRaises(e.Problem,e.remove,"desk")
+            key("人工草稿")
+            until("人工草稿")
+            self.assertIn("人工草稿",e.read("desk")["text"])
+            key("C-]")
+            until("Harness Deck")
+            self.assertEqual(e.wait(["desk"],timeout=0)[0]["event"],"manual")
+            key("t")
+            until("F2 交还")
+            key("F2")
+            until("F2 接管")
+            self.assertFalse(e.load("desk")["manual"])
+            self.assertEqual(e.getpane(self.i)["pid"],pid)
+            key("C-]")
+            until("Harness Deck")
+            key("q")
+        finally:
+            subprocess.run(outer+["kill-server"],capture_output=True)
+    def test_trust(self):
+        e.tm("send-keys","-t","="+self.target+":","-l","Trust this folder?")
+        time.sleep(.1)
+        self.assertEqual(e.read("desk")["state"],"attention")
+        self.assertRaises(e.Problem,e.send,"desk","no")
+        self.assertRaises(e.Problem,e.press,"desk",["Enter"])
+
+if __name__=="__main__":
+    try: unittest.main(verbosity=2)
+    finally:
+        e.tm("kill-server",check=False)
+        shutil.rmtree(e.ROOT)

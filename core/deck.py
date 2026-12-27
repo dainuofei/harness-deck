@@ -1,0 +1,138 @@
+"""Public command line contract for any shell-capable controller."""
+import argparse, sys, sqlite3
+from engine import *
+import native
+
+def parser():
+    r=argparse.ArgumentParser(prog="hdeck",description="Harness Deck · 操作同一批原生 AI 会话")
+    p=r.add_subparsers(dest="op",required=True)
+    def cmd(name,desc,session=True):
+        a=p.add_parser(name,help=desc)
+        if session: a.add_argument("id")
+        a.add_argument("--json",action="store_true")
+        return a
+    cmd("open","在 Ghostty 新窗口打开 TUI",False)
+    cmd("tui","在本终端打开会话列表",False)
+    cmd("view","全屏只读观察")
+    cmd("take","在当前终端接管")
+    cmd("doctor","检查本机可执行文件",False)
+    cmd("list","列出会话和界面状态",False)
+    a=cmd("new","新建或恢复原生会话",False)
+    a.add_argument("kind",choices=KINDS)
+    a.add_argument("id",nargs="?",default="")
+    a.add_argument("--cwd",default="")
+    a.add_argument("--title",default="")
+    a.add_argument("--model",default="")
+    a.add_argument("--resume",default="",metavar="NATIVE_ID")
+    a.add_argument("--task",help="可选首条消息，- 从 stdin 读")
+    a=cmd("history","查找指定目录的原生历史",False)
+    a.add_argument("kind",choices=KINDS)
+    a.add_argument("--cwd",default="")
+    a.add_argument("-n",type=int,default=12)
+    a=cmd("read","读取当前终端")
+    a.add_argument("-n","--lines",type=int,default=24,help="最后 n 行，0 表示全部")
+    a.add_argument("--history",type=int,default=0,help="额外回看行数")
+    a.add_argument("--delta",action="store_true",help="对比上次 --delta，按会话共享基线")
+    a.add_argument("--raw",action="store_true")
+    a=cmd("result","取最近原生答复，缺失时退回屏幕")
+    a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
+    for op,desc in [("send","提交任务或追问"),("key","发送导航键"),("interrupt","发送一次 Esc")]:
+        a=cmd(op,desc)
+        a.add_argument("--if-rev",help="只在画面版本未改变时操作")
+        if op=="send":
+            a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
+            a.add_argument("--queue",action="store_true",help="有意向忙碌中的原生 TUI 输入")
+        if op=="key": a.add_argument("keys",nargs="+",choices=KEYS)
+    a=cmd("wait","本地等待界面稳定、人工接管、弹窗或匹配",False)
+    a.add_argument("ids",nargs="+")
+    a.add_argument("--timeout",type=float,default=90)
+    a.add_argument("--idle",type=float,default=3)
+    a.add_argument("--until",default="",help="屏幕出现指定字面字符串")
+    a.add_argument("--after",default="",help="不同于该画面版本才返回")
+    a.add_argument("--any",action="store_true")
+    a=cmd("close","结束并移除控制台会话，不删除原生历史")
+    a.add_argument("--yes",action="store_true",required=True)
+    return r
+
+def message(text):
+    if text!="-": return text
+    if sys.stdin.isatty(): raise Problem("请提供文本参数或通过管道传入消息")
+    return sys.stdin.read().rstrip("\n")
+
+def execute(a):
+    op=a.op
+    if op=="open":
+        subprocess.run(["/usr/bin/open","-na","Ghostty","--args","--working-directory="+os.getcwd(),"-e",str(BASE/"hdeck")],check=True)
+        return {"opened":True}
+    if op=="doctor":
+        return {x:shutil.which(x,path=ENV["PATH"]) for x in (*KINDS,"tmux","fzf")}
+    if op=="list":
+        for i in items(): native.identify(i)
+        return listing(True)
+    if op=="new":
+        msg=clean(message(a.task)) if a.task else None
+        i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
+        out=dict(id=i["id"],kind=i["kind"],created=True)
+        if msg:
+            try: out["before"]=send(i["id"],msg)
+            except Problem as e: raise Problem("已创建 "+i["id"]+"。"+str(e)) from e
+        return out
+    if op=="history":
+        return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
+    if op=="read": return read(a.id,a.history,a.delta,a.raw,a.lines)
+    if op=="result":
+        i=native.identify(load(a.id))
+        p=panes().get(i["target"])
+        s=capture(i) if p else ""
+        state=status(i,p,s)
+        got=native.result(i)
+        source,text=got or ("screen",native.screen_reply(i["kind"],s))
+        if a.chars>0 and len(text)>a.chars: text="[…]"+text[-a.chars:]
+        return dict(id=a.id,state=state,source=source,rev=revision(s),text=text)
+    if op=="send": return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev))
+    if op=="wait":
+        if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
+            raise Problem("超时和静默秒数必须是非负有限数")
+        keys=list(dict.fromkeys(a.ids))
+        result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any)
+        for k in keys: native.identify(load(k))
+        return result
+    if op=="close":
+        remove(a.id)
+        return dict(closed=a.id)
+    press(a.id,["Escape"] if op=="interrupt" else a.keys,a.if_rev)
+    return dict(id=a.id,sent=True)
+
+def display(op,rows):
+    if isinstance(rows,list):
+        for row in rows: display(op,row)
+    elif op=="list":
+        print(rows["id"],rows["kind"],rows["state"],rows["title"] if rows["title"]!=rows["id"] else "",rows["cwd"],sep="\t")
+    elif op=="history":
+        print(rows["id"],time.strftime("%m-%d %H:%M",time.localtime(rows["updated"])),rows["title"],sep="\t")
+    elif "text" in rows:
+        print(" ".join(str(v) for k,v in rows.items() if k!="text"))
+        if rows["text"]: print(rows["text"])
+    else: print(" ".join(f"{k}={v}" for k,v in rows.items()))
+
+if __name__=="__main__":
+    init()
+    try:
+        if len(sys.argv)==1 or sys.argv[1] in ("tui","_preview","_rows","view","take"):
+            import tui
+            if len(sys.argv)==1 or sys.argv[1:]==["tui"]: tui.menu()
+            elif sys.argv[1]=="_rows": sys.stdout.write("\0".join(tui.rows())+"\0")
+            elif sys.argv[1]=="_preview" and len(sys.argv)>2: tui.render_preview(sys.argv[2])
+            elif sys.argv[1] in ("view","take") and len(sys.argv)==3: tui.attach(sys.argv[2],sys.argv[1]=="take")
+            else: parser().print_help()
+            sys.exit(0)
+        args=parser().parse_args()
+        ret=execute(args)
+        if args.json: print(json.dumps(ret,ensure_ascii=False,separators=(",",":")))
+        else: display(args.op,ret)
+        if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
+    except (Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError) as e:
+        if "args" in locals() and args.json: print(json.dumps(dict(error=str(e)),ensure_ascii=False))
+        else: print("hdeck:",e,file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt: sys.exit(130)
