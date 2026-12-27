@@ -125,18 +125,24 @@ class Input:
             # Recheck after each yield: one tty read can contain Right, text,
             # Left and a list shortcut. Preserve native keys and UTF-8 bytes.
             if self.focused():
+                if b.startswith(b'\x1c'):
+                    self.buf = b[1:]
+                    yield 'list'
+                    continue
                 if raw and len(b) < 48 and (b in (b'\033', b'\033O') or
                                            re.fullmatch(rb'\033\[[0-9:;<]*', b)):
                     return
                 seq = re.match(rb'\033(?:\[[0-9:;<]*[A-Za-z~]|O[A-Z])', b)
-                n = seq.end() if seq else b.find(b'\033', 1)
-                if n < 0:
-                    n = len(b)
+                if seq:
+                    n = seq.end()
+                else:
+                    boundary = re.search(rb'[\033\034]', b[1:])
+                    n = boundary.start() + 1 if boundary else len(b)
                 key, self.buf = b[:n], b[n:]
                 if key in (b'\033[D', b'\033OD'):
                     yield 'left'
-                elif key == b'\033[1;2D':
-                    yield b'\033[D'
+                elif key in (b'\033[92;5u', b'\033[27;5;92~'):
+                    yield 'list'
                 else:
                     yield key
                 continue
@@ -326,15 +332,18 @@ class Browser:
                 caption = paint('  ' + state, color) if len(tag) + len(state) + 4 < self.side else paint(' ●', color)
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption
                 self.targets[y + 1] = j
-        if not footer and self.pane:
-            footer = paint('Shift+← cursor' if self.side >= 17 else 'Shift+←', 245)
-        left[rows - 2] = '  ' + (footer or paint('+ new   /   ?', 245))
+        if not footer and not self.pane:
+            footer = paint('+ new   /   ?', 245)
+        left[rows - 2] = '  ' + footer
         if not self.shown:
             right[1] = paint('No matches', 246)
         else:
             i = self.shown[self.pos]
             k = i['kind']
-            hint_key = '← List' if self.pane else '→ Input' if i['state'] != 'ended' else '→ Resume'
+            if self.pane:
+                hint_key = '← List' if self.pane.at_start else r'Ctrl+\ List'
+            else:
+                hint_key = '→ Input' if i['state'] != 'ended' else '→ Resume'
             head = clip(i['id'], max(5, self.body_width // 2))
             path = clip(shortpath(i['cwd']), self.body_width - len(head) - len(hint_key) - 5)
             right[1] = (paint(hint_key, ACCENT if self.pane else 249, bool(self.pane)) +
@@ -404,8 +413,9 @@ class Browser:
         if self.picker and (key == 'ctrl-c' or self.query is None and key in ('esc', 'left')):
             return 'back'
         if self.pane:
-            if key == 'left':
-                self.blur()
+            if key in ('list', 'left'):
+                if key == 'list' or self.pane.handle_left():
+                    self.blur()
                 return
             if isinstance(key, bytes):
                 self.pane.write(key, raw=not isinstance(key, Paste))

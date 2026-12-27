@@ -130,7 +130,7 @@ class Test(unittest.TestCase):
             self.assertIn("人工草稿",e.read("desk")["text"])
             with self.assertRaisesRegex(e.Problem,"草稿"):
                 e.send("desk","oops",queue=True)
-            key("Left")
+            key("C-\\")
             self.assertIn("人工草稿",until("→ Input"))
             self.assertEqual(e.getpane(self.i)["attached"],0)
             key("Right","续写")
@@ -142,17 +142,61 @@ class Test(unittest.TestCase):
             self.assertEqual(e.getpane(self.i)["pid"],pid)
             key("-l","\x1b[200~粘贴\n第二行\x1b[201~")
             until("第二行")
-            key("Left","C-c","C-c")
+            key("C-\\","C-c","C-c")
 
     def test_one_character_draft(self):
         with self.browser() as (key,until):
             key("Right","字")
             until("字")
-            key("Left")
+            key("C-\\")
             until("→ Input")
             with self.assertRaisesRegex(e.Problem,"草稿"):
                 e.send("desk","oops")
             self.assertNotIn("oops",e.capture(self.i))
+
+    def test_left_crosses_lines_before_leaving_the_editor(self):
+        # Use a real line editor with a two-cell prompt and no startup files.
+        # The draft is never submitted.
+        e.tm("respawn-pane","-k","-t","="+self.target+":","/usr/bin/env",
+             "PS1=READY\n› ","HISTFILE=/dev/null","/bin/zsh","-dfi")
+        with self.browser() as (key,until):
+            key("Right")
+            until("← List")
+            key("Left")
+            until("→ Input")
+            key("-l","\033[C\033[200~中\nA\033[201~\033[D\033[D")
+            until(r"Ctrl+\ List")
+            deadline=time.monotonic()+3
+            while time.monotonic()<deadline:
+                pane=e.getpane(self.i)
+                if pane["x"]==4 and pane["y"]==1:
+                    break
+                time.sleep(.03)
+            else:
+                self.fail(f"Left did not cross the line break: {pane}")
+            key("Left")
+            until("← List")
+            self.assertEqual(e.getpane(self.i)["x"],2)
+            self.assertEqual(e.getpane(self.i)["attached"],1)
+            key("Left")
+            until("→ Input")
+            self.assertIn("› 中\nA",e.capture(self.i))
+            key("Right","X")
+            until("› X中")
+            key("C-\\")
+            until("→ Input")
+
+    def test_menu_keeps_direction_keys(self):
+        with self.browser() as (key,until):
+            key("Right")
+            until("← List")
+            key("-l","Select model\rEnter to select\r› choice\r\033[1A\033[3G")
+            until("Enter to select")
+            key("Left","X")
+            # The echo fixture renders Left as a cursor move within the menu.
+            self.assertIn("›Xchoice",until("›Xchoice"))
+            key("C-\\")
+            until("→ Input")
 
     def test_concurrent_windows_and_cli(self):
         with self.browser("one","take","desk") as (first,seen), self.browser("two","view","desk") as (second,until):
@@ -166,7 +210,7 @@ class Test(unittest.TestCase):
             seen("ONETWO")
             e.press("desk",["Escape"])
             until("CANCELLED")
-            first("Left")
+            first("C-\\")
             seen("→ Input")
             second("SECOND")
             seen("SECOND")

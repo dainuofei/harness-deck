@@ -50,6 +50,25 @@ def _update(attrs, sequence):
     return (';'.join(attrs.values()), attrs.get('48', ''))
 
 
+def reverse_cursor(raw):
+    """Locate a single reverse-video glyph. Larger highlights are ambiguous."""
+    attrs, cursor = {}, None
+    for y, line in enumerate(raw.split('\n')):
+        x = 0
+        for index, part in enumerate(SGR.split(line)):
+            if index % 2:
+                _update(attrs, part)
+                continue
+            if '7' in attrs:
+                for c in part:
+                    if width(c):
+                        if cursor is not None:
+                            return None
+                        cursor = (x, y)
+            x += sum(map(width, part))
+    return cursor
+
+
 def _grid(raw):
     # Each entry is (glyph, cell width, (SGR, background)). Escape codes other
     # than SGR never reach the viewer. Retain painted spaces, including blank rows.

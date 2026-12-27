@@ -15,6 +15,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0, str(ROOT / "core"))
 import engine as e
 import tui
+from pane import input_start
 from screen import Browser, Input, NAMES, PALETTE, Paste, SGR, clip, paint, view_lines, width
 
 class TestScreen(unittest.TestCase):
@@ -35,7 +36,7 @@ class TestScreen(unittest.TestCase):
         focused = True
         self.assertEqual(next(stream), b"ndq\x03\r")
         self.assertEqual(next(stream), b"\033[A")
-        self.assertEqual(next(stream), b"\033[D")
+        self.assertEqual(next(stream), b"\033[1;2D")
         self.assertEqual(next(stream), "left")
         focused = False
         self.assertEqual(list(stream), ["d"])
@@ -47,6 +48,34 @@ class TestScreen(unittest.TestCase):
         data, = events.feed(b"1~")
         self.assertIsInstance(data, Paste)
         self.assertEqual(data, b"\033[D\n\x03")
+
+    def test_focus_shortcut_and_modifiers(self):
+        events = Input(lambda: True)
+        self.assertEqual(list(events.feed(b"draft\034\033[92;5u\033[27;5;92~")),
+                         [b"draft", "list", "list", "list"])
+        self.assertEqual(list(events.feed(b"\033[1;2D\033[1;3D\033[1;5D")),
+                         [b"\033[1;2D", b"\033[1;3D", b"\033[1;5D"])
+        pasted, = events.feed(b"\033[200~\034\033[D\033[201~")
+        self.assertIsInstance(pasted, Paste)
+        self.assertEqual(pasted, b"\034\033[D")
+
+    def test_prompt_boundaries(self):
+        for prefix in ("› ", "❯ ", "> ", "  ┃  ", "           ┃  "):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(input_start(prefix + "\n", len(prefix), 0, True))
+                self.assertTrue(input_start(prefix + "草稿", len(prefix), 0, True))
+                self.assertFalse(input_start(prefix + " a", len(prefix)+1, 0, True))
+                self.assertFalse(input_start(prefix + "草稿", len(prefix)+2, 0, True))
+        self.assertFalse(input_start("› first\n  second", 2, 1, True))
+        self.assertFalse(input_start("› first\nsecond", 0, 1, True))
+        self.assertFalse(input_start("┃  first\n┃  second", 3, 1, True))
+        self.assertFalse(input_start("› choice\nEsc to cancel", 2, 0, True))
+        self.assertFalse(input_start("Trust this folder?\n❯ Yes", 2, 1, True))
+        self.assertFalse(input_start("unrecognized", 3, 0, True))
+        self.assertFalse(input_start("› draft", 2, 0, False))
+        self.assertTrue(input_start("❯ \033[7m中\033[27m文", 0, 0, False))
+        self.assertFalse(input_start("❯ 中\033[7m文\033[27m", 0, 0, False))
+        self.assertFalse(input_start("❯ \033[7mselected\033[27m", 0, 0, False))
 
     def test_ctrl_c_requires_two_consecutive_presses(self):
         browser = Browser()
@@ -214,21 +243,21 @@ class TestScreen(unittest.TestCase):
             wait("任务 B")
             key("Right", "x")
             self.assertIn("Sessions",wait("LIVE_UPDATEx"))
-            self.assertIn("任务 A",wait("← List"))
+            self.assertIn("任务 A",wait(r"Ctrl+\ List"))
             key("n","?","d")
             wait("LIVE_UPDATExn?d")
             check_grid(b, 59, 15, 21)
             self.assertNotIn("xn?d",e.capture(a))
             run("resize-window","-t","ui","-x","118","-y","34")
-            wait("← List")
+            wait(r"Ctrl+\ List")
             check_grid(b, 88, 31, 28)
-            key("Left","Down")
+            key("C-\\","Down")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
             key("Up")
             wait("LIVE_UPDATExn?d","FIRST_PREVIEW")
             wait("→ Input")
-            key("-l", "\033[C-B\033[D\033[B\033[C-A\033[D")
-            wait("-A","← List")
+            key("-l", "\033[C-B\034\033[B\033[C-A\034")
+            wait("-A",r"Ctrl+\ List")
             self.assertTrue(e.capture(a).endswith("-A"))
             self.assertTrue(e.capture(b).endswith("-B"))
             key("Up")
@@ -245,8 +274,8 @@ class TestScreen(unittest.TestCase):
             key("/","任务 A")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
             key("Right")
-            wait("← List","任务 B")
-            key("Left")
+            wait(r"Ctrl+\ List","任务 B")
+            key("C-\\")
             wait("→ Input")
             wait("/ 任务 A","任务 B")
             key("C-c")

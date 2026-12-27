@@ -1,9 +1,54 @@
 """A tmux control client for one focused terminal in the session browser."""
 import os
+import re
 import subprocess
+import time
 
 import engine as e
-from preview import live_lines
+from preview import SGR, live_lines, reverse_cursor
+
+
+# Prompt padding is part of the UI. Never strip spaces typed by the user.
+PROMPT = re.compile(r' *(?:[›❯>❱] |[┃│] {2})')
+MENU = re.compile(r'esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
+                  r'(?:enter|return|tab) (?:to )?(?:select|accept|confirm|choose|complete)|'
+                  r'^\s*(?:select|choose) (?:an? )?(?:model|option|permission)\b|'
+                  r'↑[/\s]*↓\s*(?:to )?(?:navigate|select|move)|选择模型|选择一个选项', re.I | re.M)
+
+
+def input_start(raw, x, y, visible):
+    """Recognize the first editable cell, in native (uncropped) coordinates."""
+    rows = SGR.sub('', raw).removesuffix('\n').split('\n')
+    if not visible:
+        # Some editors hide the hardware cursor and invert the current glyph.
+        cursor = reverse_cursor(raw)
+        if cursor is None:
+            return False
+        x, y = cursor
+    if y >= len(rows):
+        return False
+    tail = '\n'.join(line for line in rows[max(0, y - 4):] if line.strip())
+    if e.GATE.search(tail) or MENU.search(tail):
+        return False
+    # A renderer can position the cursor past a prompt without painting
+    # the trailing padding in the tmux grid.
+    match = PROMPT.match(rows[y].ljust(x))
+    if match:
+        prefix = match.group()
+        if x != len(prefix):
+            return False
+        # A box border can repeat on every line of a multiline draft.
+        if prefix.strip() in ('┃', '│'):
+            border = prefix.rstrip()
+            for prev in reversed(rows[:y]):
+                if not prev.startswith(border):
+                    break
+                if prev[len(border):].strip():
+                    return False
+        return True
+    # Plain terminals have no prompt. A continuation of a marked prompt
+    # still belongs to the editor, including at column zero.
+    return visible and x == 0 and not any(PROMPT.match(line) for line in rows[:y])
 
 
 class Pane:
@@ -13,6 +58,9 @@ class Pane:
         self.cursor = None
         self.left = self.top = 0
         self.mouse = self.appkeys = False
+        self.at_start = False
+        self.position = self.before_write = None
+        self.redraw_until = 0
         # Control mode supplies sizing and redraw notifications. The browser
         # owns the outer tty and only renders the sanitized pane grid.
         self.client = subprocess.Popen(
@@ -39,7 +87,7 @@ class Pane:
         # output directly into the user's terminal.
         return bool(os.read(self.fileno(), 65536))
 
-    def snapshot(self, columns, rows):
+    def _read(self):
         target = self.target + ':'
         meta, _, raw = e.tm(
             'display-message', '-p', '-t', target,
@@ -49,9 +97,29 @@ class Pane:
         if dead:
             raise e.Problem('会话已结束')
         self.appkeys, self.mouse = bool(appkeys), bool(mouse)
+        self.at_start = input_start(raw, x, y, visible)
+        self.position = (x, y, visible, self.at_start)
+        return x, y, visible, raw
+
+    def snapshot(self, columns, rows):
+        x, y, visible, raw = self._read()
         self.left, self.top = max(0, x - columns + 1), max(0, y - rows + 1)
         self.cursor = (x - self.left, y - self.top) if visible else None
         return live_lines(raw, columns, rows, self.left, self.top)
+
+    def handle_left(self):
+        """Return True only when focus should move to the session list."""
+        # A previous edit can be in the same tty read. Allow its redraw before
+        # testing the boundary, independently of the browser's cached frame.
+        self._read()
+        delay = self.redraw_until - time.monotonic()
+        if delay > 0 and self.before_write in (None, self.position):
+            time.sleep(delay)
+            self._read()
+        if self.at_start:
+            return True
+        self.write(b'\033[D')
+        return False
 
     def write(self, data, *, raw=True):
         if self.appkeys and raw and data in (b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D'):
@@ -60,3 +128,5 @@ class Pane:
         # owns the session. Keep targeting the original terminal if an ID is reused.
         with e.locked():
             e.paste(self.item, data, raw=raw)
+        self.before_write, self.position = self.position, None
+        self.redraw_until = time.monotonic() + .035
