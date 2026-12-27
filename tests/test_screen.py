@@ -14,6 +14,7 @@ if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
 sys.path.insert(0, str(ROOT / "core"))
 import engine as e
+import tui
 from screen import Browser, Input, SGR, clip, view_lines
 
 class TestScreen(unittest.TestCase):
@@ -44,6 +45,26 @@ class TestScreen(unittest.TestCase):
             self.assertEqual(press(b"\x1b[27;5;99~"), ["quit"])
         self.assertEqual(press(b"\x1b[200~\x03\x03\x1b[201~"), [])
         self.assertEqual(press(b"\x03\x03"), [None, "quit"])
+
+    def test_escape_only_goes_back(self):
+        browser = Browser()
+        for key in ("q", "esc", *Input().feed(b"\x04")):
+            self.assertIsNone(browser.event("ctrl-c"))
+            self.assertIsNone(browser.event(key))
+            self.assertEqual(browser.quit_until, 0)
+        browser.event("/")
+        browser.event("q")
+        self.assertEqual(browser.query, "q")
+        self.assertIsNone(browser.event("esc"))
+        self.assertIsNone(browser.query)
+        self.assertIsNone(browser.event("esc"))
+
+    def test_cancel_history_returns_to_kind_picker(self):
+        with patch.object(tui, "choose_kind", side_effect=["codex", ""]) as kinds, \
+             patch.object(tui, "recall", return_value="") as records:
+            self.assertIsNone(tui.perform("history", "a"))
+            self.assertEqual(kinds.call_count, 2)
+            records.assert_called_once_with("codex", os.getcwd())
 
     def test_columns(self):
         self.assertEqual(clip("任务Alpha", 6), "任务A…")
@@ -84,6 +105,8 @@ class TestScreen(unittest.TestCase):
             run("set-option","-g","status","off")
             run("set-option","-t","ui","remain-on-exit","on")
             wait("New session")
+            key("Escape")
+            key("q","C-d")
             key("C-c")
             wait("Ctrl+C again to exit")
             wait("h history","Ctrl+C again")
@@ -109,18 +132,42 @@ class TestScreen(unittest.TestCase):
             self.assertNotIn("x", e.capture(b))
             key("Up")
             wait("LIVE_UPDATE","FIRST_PREVIEW")
-            key("Left")
+            key("Escape")
             wait("Sessions")
-            key("?", "Down")
+            key("q","C-d","Escape")
+            key("?")
+            wait("Actions","Quit")
+            key("Enter")
+            wait("New   ")
+            key("Escape")
             wait("Actions")
-            key("Left")
+            key("Escape")
             wait("Sessions")
             key("/","任务 A")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
+            key("Right")
+            wait("Ctrl+]  take")
+            key("Escape")
+            wait("/ 任务 A","任务 B")
             key("C-c")
             wait("Ctrl+C again","SECOND_PREVIEW")
             key("Escape")
             wait("任务 B","Ctrl+C again")
+            key("d")
+            wait("End 任务 A?")
+            key("Escape")
+            wait("Sessions")
+            self.assertIn(a["target"], e.panes())
+            key("e")
+            wait("任务 A  →")
+            key("q","Escape")
+            wait("Sessions")
+            self.assertEqual(e.load("a")["title"], "任务 A")
+            key("e")
+            wait("任务 A  →")
+            key("quick","Enter")
+            wait("quick")
+            self.assertEqual(e.load("a")["title"], "quick")
             key("C-c")
             wait("Ctrl+C again")
             key("C-c")

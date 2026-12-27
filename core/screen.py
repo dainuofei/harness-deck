@@ -26,7 +26,7 @@ KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left
         b'\x1bOQ': 'take', b'\x1b[12~': 'take', b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
         b'\x1b[H': 'home', b'\x1b[F': 'end', b'\r': 'right', b'\n': 'right',
         b'\x03': 'ctrl-c', b'\x1b[99;5u': 'ctrl-c', b'\x1b[27;5;99~': 'ctrl-c',
-        b'\x04': 'quit', b'\x7f': 'erase', b'\x08': 'erase'}
+        b'\x7f': 'erase', b'\x08': 'erase'}
 MOUSE = re.compile(rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])')
 
 
@@ -119,11 +119,11 @@ class Input:
 
 
 class Browser:
-    def __init__(self, last='', note=''):
+    def __init__(self, last='', note='', query=None):
         self.selected = last
         self.notice = note
         self.quit_until = 0
-        self.query = None
+        self.query = query
         self.entries = []
         self.shown = []
         self.first = 0
@@ -306,8 +306,6 @@ class Browser:
                 return
             else:
                 return
-        if key == 'quit':
-            return 'quit'
         if key in ('take-control', 'release-control'):
             if self.selected and not self.selected.startswith('+'):
                 return 'take' if key == 'take-control' else 'release'
@@ -333,7 +331,7 @@ class Browser:
         elif key in ('j', 'k'):
             self.choose(self.pos + (1 if key == 'j' else -1))
         else:
-            return {'q': 'quit', 'esc': 'quit', 'n': 'new', '+': 'new', 'h': 'history',
+            return {'n': 'new', '+': 'new', 'h': 'history',
                     't': 'take', 'take': 'take', 'r': 'release', 'e': 'rename', 'd': 'close',
                     '?': 'actions'}.get(key)
 

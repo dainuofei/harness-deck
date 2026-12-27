@@ -66,7 +66,8 @@ def picker(lines, options):
             "--info=hidden", "--no-scrollbar", "--padding=1,2", "--header-first", "--bind=right:accept,left:abort",
             "--color=fg+:-1,bg+:-1,hl:115,hl+:115,pointer:115,prompt:115,header:248,border:240",
             *options]
-    out = subprocess.run(args, input=("\0".join(lines) + "\0").encode(), env=env, stdout=subprocess.PIPE)
+    data = "".join(line + "\0" for line in lines).encode()
+    out = subprocess.run(args, input=data, env=env, stdout=subprocess.PIPE)
     if out.returncode in (1, 130, -2):
         return ""
     if out.returncode:
@@ -85,7 +86,6 @@ def actions(selected):
         options += [("open", "Full screen", "→"), ("take", "Take over", "t"),
                     ("release", "Release", "r"), ("rename", "Rename", "e"),
                     ("close", "End session", "d")]
-    options.append(("quit", "Quit", "q"))
     return picker([op + "\t" + name.ljust(18) + paint(hint, 245) for op, name, hint in options],
                   ["--no-input", "--header=Actions\n"])
 
@@ -117,60 +117,75 @@ def recall(kind, cwd):
     return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
 
 
+def perform(op, key):
+    """Return the next selection, or None to go back to the invoking menu."""
+    if op == "new":
+        kind = choose_kind("New   " + shortpath(os.getcwd()))
+        return start(kind, os.getcwd()) if kind else None
+    if op == "history":
+        if key.startswith("+"):
+            return recall(key[1:], os.getcwd()) or None
+        while kind := choose_kind("History   " + shortpath(os.getcwd())):
+            chosen = recall(kind, os.getcwd())
+            if chosen:
+                return chosen
+        return None
+    if key.startswith("+"):
+        return start(key[1:], os.getcwd()) if op in ("open", "take") else None
+    i = e.load(key)
+    if op == "release":
+        e.handoff(key, False)
+    elif op == "close":
+        pane = e.panes().get(i["target"])
+        scope = " in all windows" if pane and pane["attached"] else ""
+        if not confirm("End " + i["title"] + scope + "?", "End session"):
+            return None
+        e.remove(key, confirmed_target=i["target"])
+    elif op == "rename":
+        title = picker([], ["--prompt=" + safe(i["title"]) + "  →  ",
+                            "--bind=enter:accept-or-print-query,left:backward-char,right:forward-char"]).strip()
+        if not title:
+            return None
+        with e.locked():
+            i = e.load(key)
+            i["title"] = safe(title)[:90]
+            if i["target"] in e.panes():
+                e.label(i)
+            e.save(i)
+    elif op in ("open", "take"):
+        p = e.panes().get(i["target"])
+        if p and not p["dead"]:
+            return attach(key, op == "take")
+        ident = native.identify(i)["native"]
+        if not ident:
+            return recall(i["kind"], i["cwd"]) or None
+        if not confirm("Resume " + i["title"] + "?", "Resume"):
+            return None
+        return start(i["kind"], i["cwd"], ident, i["title"])
+    return key
+
+
 def menu():
     tty()
     last = note = ""
+    query = None
     while True:
         try:
-            op, key = Browser(last, note).run()
-            last, note = key, ""
-            if op == "actions":
-                op = actions(key)
+            browser = Browser(last, note, query)
+            op, key = browser.run()
             if op == "quit":
                 return
-            if not op:
-                continue
-            if op == "new":
-                k = choose_kind("New   " + shortpath(os.getcwd()))
-                if k:
-                    last = start(k, os.getcwd())
-                continue
-            if op == "history":
-                k = key[1:] if key.startswith("+") else choose_kind("History   " + shortpath(os.getcwd()))
-                if k:
-                    last = recall(k, os.getcwd()) or key
-                continue
-            if key.startswith("+"):
-                if op in ("open", "take"):
-                    last = start(key[1:], os.getcwd())
-                continue
-            i = e.load(key)
-            if op == "release":
-                e.handoff(key, False)
-            elif op == "close":
-                pane = e.panes().get(i["target"])
-                scope = " in all windows" if pane and pane["attached"] else ""
-                if confirm("End " + i["title"] + scope + "?", "End session"):
-                    e.remove(key, confirmed_target=i["target"])
-            elif op == "rename":
-                title = input(safe(i["title"]) + "  →  ").strip()
-                if title:
-                    with e.locked():
-                        i = e.load(key)
-                        i["title"] = safe(title)[:90]
-                        if i["target"] in e.panes():
-                            e.label(i)
-                        e.save(i)
-            elif op in ("open", "take"):
-                p = e.panes().get(i["target"])
-                if p and not p["dead"]:
-                    last = attach(key, op == "take")
-                else:
-                    ident = native.identify(i)["native"]
-                    if ident and confirm("Resume " + i["title"] + "?", "Resume"):
-                        last = start(i["kind"], i["cwd"], ident, i["title"])
-                    elif not ident:
-                        last = recall(i["kind"], i["cwd"]) or key
+            last, note, query = key, "", browser.query
+            if op == "actions":
+                while choice := actions(key):
+                    chosen = perform(choice, key)
+                    if chosen:
+                        last = chosen
+                        break
+            else:
+                last = perform(op, key) or key
+            if last != key:
+                query = None
         except (e.Problem, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as ex:
             note = str(ex)
             time.sleep(.1)

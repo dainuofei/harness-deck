@@ -99,7 +99,7 @@ class Test(unittest.TestCase):
             self.assertNotIn(self.target,e.panes())
             self.assertFalse((e.ROOT/"desk.json").exists())
             self.assertFalse((e.ROOT/"desk.last").exists())
-            key("q")
+            key("C-c","C-c")
 
     def test_confirmed_close_with_viewer(self):
         with self.browser("viewer") as (view,seen), self.browser() as (key,until):
@@ -182,7 +182,7 @@ class Test(unittest.TestCase):
             self.assertEqual(e.getpane(self.i)["pid"],pid)
             key("Left")
             until("Sessions")
-            key("q")
+            key("C-c","C-c")
     def test_trust(self):
         e.tm("send-keys","-t","="+self.target+":","-l","Trust this folder?")
         time.sleep(.1)
