@@ -67,8 +67,11 @@ def matching_session(kind, cwd, ident):
     ended = None
     live = e.panes()
     for i in e.items():
-        if i["kind"] == kind and native.identify(i)["native"] == ident:
-            found = live.get(i["target"])
+        if i["kind"] != kind:
+            continue
+        found = live.get(i["target"])
+        i = native.identify(e.refresh_session(i, found))
+        if i["native"] == ident:
             if found and not found["dead"]:
                 return i, None
             if not ended and i["cwd"] == cwd:
@@ -109,14 +112,14 @@ def perform(op, key, *, displayed_target=None):
     if key.startswith("+"):
         return start(key[1:], os.getcwd()) if op == "open" else None
     i = e.load(key)
-    if displayed_target is not None and i["target"] != displayed_target:
-        raise e.Problem("会话已更换，请重新确认")
+    if displayed_target is not None:
+        e.check_destination(i, displayed_target)
     if op == "close":
         pane = e.panes().get(i["target"])
         scope = " in all windows" if pane and pane["attached"] else ""
         if not confirm("End " + i["title"] + scope + "?", "End session"):
             return None
-        e.remove(key, confirmed_target=i["target"])
+        e.remove(key, confirmed_target=e.destination(i))
     elif op == "rename":
         title = picker([], ["--prompt=" + safe(i["title"]) + "  →  ",
                             "--bind=enter:accept-or-print-query,left:backward-char,right:forward-char"]).strip()
@@ -159,7 +162,7 @@ def menu(last="", focus=False):
         # The registration is still useful after the tmux server has exited.
         initial = e.load(last)
         if focus:
-            focus_target = initial["target"]
+            focus_target = e.destination(e.refresh_session(initial, e.panes().get(initial["target"])))
     note = ""
     query = None
     while True:
@@ -171,14 +174,15 @@ def menu(last="", focus=False):
             last, note, query, focus_target = key, "", browser.query, None
             choices = iter(lambda: actions(key), "") if op == "actions" else [op]
             for choice in choices:
-                # The same public ID and title can refer to another terminal
-                # by the time the user finishes the Actions picker.
-                target = browser.shown[browser.pos].get("target") if choice in ("open", "close") and browser.shown else None
+                # A picker can outlive the conversation it was opened for.
+                selected = browser.shown[browser.pos] if browser.shown else None
+                target = (e.destination(selected) if choice in ("open", "close")
+                          and selected and selected.get("target") else None)
                 chosen = perform(choice, key, displayed_target=target)
                 if chosen:
                     last = chosen["id"]
                     if choice in ("open", "new", "history"):
-                        focus_target = chosen["target"]
+                        focus_target = e.destination(chosen)
                     break
             if last != key:
                 query = None

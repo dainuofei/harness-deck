@@ -163,6 +163,10 @@ def destination(i):
     # /clear and /new can replace a conversation without replacing its tty.
     return i["target"]+("."+i["conversation"] if i.get("conversation") else "")
 
+def check_destination(i, expected):
+    if destination(i)!=expected:
+        raise Problem("会话已更换，请重新确认")
+
 def screen_revision(i, screen):
     # Two distinct terminals can have byte-identical welcome screens.
     # Scope display versions to the terminal, but leave prompt probes portable.
@@ -239,7 +243,9 @@ def listing(details=False,*,targets=False):
             except Problem: pass
         out.append({k:i[k] for k in ("id","kind","title","cwd","created","native","model")}|
                    dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
-        if targets: out[-1]["target"]=i["target"]
+        if targets:
+            out[-1]["target"]=i["target"]
+            if i.get("conversation"): out[-1]["conversation"]=i["conversation"]
     return out
 
 def clean(text):
@@ -408,13 +414,14 @@ def press(key,keys,expected=None):
             tm(*command,*keys)
 
 def remove(key, *, confirmed_target=None):
-    """Only the interactive confirmation identifies a specific terminal to close."""
+    """A pending interactive confirmation belongs to the displayed conversation."""
     with locked():
         i=load(key)
-        # A different session can reuse the same public ID while the menu is open.
-        if confirmed_target is not None and confirmed_target != i["target"]:
-            raise Problem("会话已更换，请重新确认")
         p=panes().get(i["target"])
+        if confirmed_target is not None:
+            check_destination(i,confirmed_target)
+            if p and not p["dead"]:
+                check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
         if p: tm("kill-session","-t","="+i["target"])
         (ROOT/(key+".json")).unlink()
         (ROOT/(key+".last")).unlink(missing_ok=True)

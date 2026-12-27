@@ -222,7 +222,7 @@ class Browser:
         # A public ID can be reused between drawing the sidebar and Right.
         # Never mix the old label with the replacement's preview or input.
         item = e.load(self.selected)
-        if item.get('target') != self.shown[self.pos].get('target'):
+        if e.destination(item) != e.destination(self.shown[self.pos]):
             self.next_index = 0
             raise e.Problem('会话已更换，请重新确认')
         return item
@@ -231,8 +231,9 @@ class Browser:
         if self.size[0] < 46 or self.size[1] < 8:
             return
         item = self.displayed_item()
-        e.getpane(item)
-        self.pane = Pane(item, self.body_width, self.size[1] - 3)
+        current = e.refresh_session(item, e.getpane(item))
+        e.check_destination(current, e.destination(item))
+        self.pane = Pane(current, self.body_width, self.size[1] - 3)
         self.click = (0, -1)
         self.scroll = self.next_frame = self.quit_until = 0
         self.notice = ''
@@ -594,7 +595,7 @@ class Browser:
                 # A picker or take chose a particular terminal before this
                 # refresh. Keep pending input away from any replacement.
                 if (self.selected != selected or not self.shown or
-                        self.shown[self.pos].get('target') != focus_target):
+                        e.destination(self.shown[self.pos]) != focus_target):
                     raise e.Problem('会话已更换，请重新确认')
                 self.draw()
                 if self.shown[self.pos]['state'] != 'ended':

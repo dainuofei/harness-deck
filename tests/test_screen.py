@@ -148,7 +148,7 @@ class TestScreen(unittest.TestCase):
 
     def session_browser(self):
         browser = Browser()
-        item = dict(id="a", title="Sidebar", kind="codex", state="active", cwd="/tmp")
+        item = dict(id="a", title="Sidebar", kind="codex", state="active", cwd="/tmp", target="hd-a")
         with patch.object(e, "listing", return_value=[item]):
             browser.index()
         with patch.object(e, "load", return_value=item), \

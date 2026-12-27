@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
 import engine as e
 import native
 import prompt
+import tui
 from pane import Pane
 
 
@@ -31,7 +32,7 @@ class Switching(unittest.TestCase):
         self.old, self.new = str(uuid.uuid4()), str(uuid.uuid4())
         self.item = dict(id="desk", target="one", title="Shared", created=1,
                          cwd=str(home), kind="claude", native=self.old, model="")
-        self.pane = dict(pid=52, dead=False, activity=0)
+        self.pane = dict(pid=52, dead=False, activity=0, code="")
         e.save(self.item)
 
     def test_claude_requires_the_live_process_project_and_complete_record(self):
@@ -68,6 +69,73 @@ class Switching(unittest.TestCase):
             tm.assert_not_called()
             e.press("desk", ["Enter"], now)
             tm.assert_called_once()
+
+    def test_displayed_conversation_is_private_and_checked_when_focusing(self):
+        browser = tui.Browser("desk")
+        browser.size, browser.body_width = (100, 24), 70
+        with patch.object(e, "panes", return_value={"one": self.pane}), \
+             patch.object(e, "capture", return_value="Welcome"), \
+             patch.object(e, "status", return_value="quiet"), patch("screen.Pane") as attach:
+            e.switch_conversation(e.load("desk"), self.new)
+            browser.index()
+            shown = browser.shown[0]
+            self.assertEqual(e.destination(shown), e.destination(e.load("desk")))
+            self.assertFalse({"target", "conversation"}.intersection(e.listing()[0]))
+            # A switch back to the original native ID is another generation.
+            e.switch_conversation(e.load("desk"), self.old)
+            e.switch_conversation(e.load("desk"), self.new)
+            with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                browser.focus()
+            attach.assert_not_called()
+            browser.index()
+            browser.focus()
+            attach.assert_called_once()
+            browser.blur()
+
+    def test_history_rechecks_the_live_conversation_before_reusing_a_session(self):
+        with patch.object(e, "panes", return_value={"one": self.pane}), \
+             patch.object(e, "claude_session", return_value=self.new):
+            self.assertEqual(tui.matching_session("claude", self.item["cwd"], self.old), (None, None))
+            active, ended = tui.matching_session("claude", self.item["cwd"], self.new)
+            self.assertIsNone(ended)
+            self.assertEqual(active["id"], "desk")
+            self.assertEqual(active["native"], self.new)
+            self.assertEqual(e.destination(active), e.destination(e.load("desk")))
+
+    def test_first_input_cannot_cross_a_switch_after_attach(self):
+        for kind in ("claude", "codex", "opencode"):
+            with self.subTest(kind=kind), patch("pane.subprocess.Popen"), patch.object(e, "paste") as paste:
+                item = dict(self.item, kind=kind)
+                e.save(item)
+                pane = Pane(item, 78, 30)
+                e.switch_conversation(e.load("desk"), self.new)
+                with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                    pane.write(b"old paste", raw=False)
+                paste.assert_not_called()
+                pane.close()
+
+    def test_first_input_checks_claude_even_without_an_intermediate_list(self):
+        with patch("pane.subprocess.Popen"), patch.object(e, "getpane", return_value=self.pane), \
+             patch.object(e, "paste") as paste, patch.object(e, "claude_session", return_value=self.new):
+            pane = Pane(self.item, 78, 30)
+            with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                pane.write(b"\r")
+            paste.assert_not_called()
+            self.assertEqual(e.load("desk")["native"], self.new)
+            pane.close()
+
+    def test_pending_close_never_ends_the_next_conversation(self):
+        def switch(*args):
+            e.switch_conversation(e.load("desk"), self.new)
+            return True
+        with patch.object(e, "panes", return_value={"one": dict(self.pane, attached=0)}), \
+             patch.object(tui, "confirm", side_effect=switch), patch.object(e, "tm") as tm:
+            with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                tui.perform("close", "desk", displayed_target=e.destination(self.item))
+            tm.assert_not_called()
+            self.assertEqual(e.load("desk")["native"], self.new)
+            with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                tui.perform("open", "desk", displayed_target=e.destination(self.item))
 
     def test_new_uses_fresh_registration_and_never_carries_the_old_probe(self):
         original = dict(self.item, kind="codex")
@@ -117,6 +185,7 @@ class Switching(unittest.TestCase):
 
     def test_new_session_shortcut_needs_the_actual_welcome_in_the_same_pane(self):
         view = Pane.__new__(Pane)
+        view.first_input = True
         view.item = dict(self.item, kind="opencode")
         view.appkeys = view.opencode_leader = False
         view.pending_paste = None
@@ -173,6 +242,7 @@ class Switching(unittest.TestCase):
 
     def test_paste_then_enter_waits_for_the_editor_without_trusting_the_paste(self):
         view = Pane.__new__(Pane)
+        view.first_input = True
         view.item = dict(self.item, kind="opencode")
         view.appkeys = view.opencode_leader = False
         view.pending_paste = view.position = None

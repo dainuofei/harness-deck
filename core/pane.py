@@ -54,6 +54,7 @@ def input_start(raw, x, y, visible):
 class Pane:
     def __init__(self, item, columns, rows):
         self.item = item
+        self.first_input = True
         self.target = '=' + item['target']
         self.cursor = None
         self.left = self.top = 0
@@ -147,10 +148,21 @@ class Pane:
         new_tab = opencode and (data == b'\x18n' or self.opencode_leader and data == b'n')
         self.opencode_leader = opencode and data == b'\x18'
         pending, self.pending_paste = self.pending_paste, None
-        with e.locked(), e.manual_submit(self.item, click, pending) if observe else contextlib.nullcontext():
-            e.paste(self.item, data, raw=raw)
-            if new_tab:
-                self.confirm_new_tab()
+        with e.locked():
+            # A second view can switch conversations after attach, before
+            # the input already queued for this selection reaches the tty.
+            if self.first_input:
+                current = e.load(self.item['id'])
+                expected = e.destination(self.item)
+                e.check_destination(current, expected)
+                if current['kind'] == 'claude':
+                    current = e.refresh_session(current, e.getpane(current), under_lock=True)
+                    e.check_destination(current, expected)
+                self.first_input = False
+            with e.manual_submit(self.item, click, pending) if observe else contextlib.nullcontext():
+                e.paste(self.item, data, raw=raw)
+                if new_tab:
+                    self.confirm_new_tab()
             if not raw and self.item['kind'] in ('codex', 'opencode'):
                 # A bracketed paste and Enter can arrive in the same read.
                 # Keep only a short-lived fingerprint, never the draft.
