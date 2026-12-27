@@ -20,6 +20,19 @@ def codex_queue_hint(screen, y):
             and any(RULE.fullmatch(row) for row in below[:-1]))
 
 
+def claude_blank_cursor(raw):
+    """Position in a single, apparently blank native Claude editor."""
+    cursor = reverse_cursor(raw)
+    if cursor is None:
+        return None
+    x, y = cursor
+    rows = SGR.sub('', raw).split('\n')
+    if (0 < y < len(rows)-1 and rows[y].rstrip(' ') == '❯\xa0'
+            and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1])):
+        return x, y
+    return None
+
+
 def _placeholder(kind, raw, x, y, text):
     # A user can type the placeholder verbatim. Require the renderer's
     # secondary text style as well as the expected prompt and position.
@@ -77,16 +90,21 @@ def has_draft(kind, raw, x, y, visible):
         return False
     if x != match.end():
         return True
-    if kind == 'codex' and row.startswith(' '):
-        # Codex indents continuation lines. A Markdown quote or a box
+    if kind in ('codex', 'claude') and row.startswith(' '):
+        # These editors indent continuation lines. A Markdown quote or a box
         # character there is part of the text, not a second input prompt.
         for prev in reversed(rows[:y]):
             if RULE.fullmatch(prev):
                 break
-            if prev.startswith('›'):
+            if prev.startswith(('›', '❯')):
                 return True
     if row[x:]:
         return not _placeholder(kind, raw, x, y, row[x:])
+
+    if (kind == 'claude' and row == '❯\xa0' and y and RULE.fullmatch(rows[y-1])
+            and (y+1 == len(rows) or not RULE.fullmatch(rows[y+1]))):
+        # The bottom border moves down even if the next row is all spaces.
+        return True
 
     if (kind == 'codex' and row == '›' and y and RULE.fullmatch(rows[y-1])
             and '\033[1m' in raw.split('\n')[y]):

@@ -94,6 +94,10 @@ class DraftTest(unittest.TestCase):
         self.assertTrue(editor("\033[7mu\033[0mnsent"))
         self.assertTrue(editor("unsent\033[7m \033[0m"))
         self.assertTrue(editor("\033[7m \033[0m\n  第二行"))
+        self.assertTrue(editor("\033[7m \033[0m\n"))
+        self.assertTrue(editor("\033[7m \033[0m\n     "))
+        for prefix in ("> ", "❯ ", "❯\xa0", "│  "):
+            self.assertTrue(editor("正文\n  "+prefix+"\033[7m \033[0m"), prefix)
 
 
 if __name__ == "__main__":

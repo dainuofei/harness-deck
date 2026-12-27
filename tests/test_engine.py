@@ -147,6 +147,31 @@ class Test(unittest.TestCase):
                 check=["check"] if queue and kind=="codex" else []
                 self.assertEqual(events,[b"next",*check,key])
 
+    def test_claude_spaces_at_home_restore_cursor_and_prevent_submission(self):
+        item = dict(self.i, kind="claude")
+        def field(text):
+            return "────────\n❯\xa0"+text+"\033[7m \033[0m\n────────\n"
+        for spaces in ("", " ", "   "):
+            with self.subTest(spaces=spaces):
+                sent = []
+                def display(cmd, *args):
+                    if cmd=="display-message":
+                        return "2 1 0\n"+field("")
+                    if cmd=="capture-pane":
+                        return field(spaces)
+                    self.assertEqual(cmd, "send-keys")
+                    sent.append(args[-1])
+                    return ""
+                with patch.object(e, "tm", display), patch.object(e.time, "sleep"):
+                    self.assertEqual(e.draft(item), bool(spaces))
+                self.assertEqual(sent, ["End","Home"] if spaces else ["End"])
+
+    def test_claude_visible_draft_never_receives_a_cursor_probe(self):
+        grid = "2 1 0\n────────\n❯\xa0\033[7m字\033[0m\n────────\n"
+        with patch.object(e, "tm", return_value=grid) as send:
+            self.assertTrue(e.draft(dict(self.i, kind="claude")))
+        self.assertEqual(send.call_count, 1)
+
     def test_wrapped_busy_hint_uses_logical_lines_but_keeps_screen_revision(self):
         text="Processing sample 1 of 3 · Esc to interrupt"
         e.tm("resize-window","-t","="+self.target+":","-x","32","-y","12")

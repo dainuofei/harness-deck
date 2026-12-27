@@ -1,7 +1,7 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
-from prompt import codex_queue_hint, has_draft
+from prompt import claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -209,7 +209,21 @@ def draft(i):
     meta,_,raw=tm("display-message","-p","-t",target,"#{cursor_x} #{cursor_y} #{cursor_flag}",";",
                   "capture-pane","-p","-e","-N","-t",target).partition("\n")
     x,y,visible=map(int,meta.split())
-    return has_draft(i["kind"],raw,x,y,visible)
+    if has_draft(i["kind"],raw,x,y,visible): return True
+    if i["kind"]!="claude" or visible: return False
+    before=claude_blank_cursor(raw)
+    if not before or before[0]!=2: return False
+    # At Home a spaces-only draft paints exactly the same grid as an
+    # empty field. End changes only the cursor. Keep the input lock until
+    # we have restored Home on that same row or submitted the message.
+    tm("send-keys","-c","","-t",target,"End")
+    time.sleep(.12)
+    after=claude_blank_cursor(capture(i,color=True))
+    if after==before: return False
+    if after and after[1]==before[1] and after[0]>before[0]:
+        tm("send-keys","-c","","-t",target,"Home")
+        time.sleep(.08)
+    return True
 
 def unlinked_peers(i, entries):
     """Other terminals that could produce the same native history event."""
