@@ -4,7 +4,21 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from prompt import has_draft
+from prompt import codex_queue_hint, has_draft
+
+
+class QueueHintTest(unittest.TestCase):
+    def test_full_and_compact_shortcut_below_editor(self):
+        grid = "• Working\n──────────\n› 继续\n──────────\n  model\n  "
+        for hint in ("tab to queue message", "tab to queue"):
+            self.assertTrue(codex_queue_hint(grid + hint + "\n", 2))
+        self.assertFalse(codex_queue_hint(grid + "? for shortcuts", 2))
+
+    def test_hint_in_transcript_or_pasted_text_is_not_a_shortcut(self):
+        self.assertFalse(codex_queue_hint("tab to queue\n────\n› hello\n────\n", 2))
+        self.assertFalse(codex_queue_hint("› notes\n────\n  tab to queue", 2))
+        self.assertFalse(codex_queue_hint("› notes\n  tab to queue", 0))
+        self.assertFalse(codex_queue_hint("› notes\n────\n  tab to queue later", 0))
 
 
 class DraftTest(unittest.TestCase):

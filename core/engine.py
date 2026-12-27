@@ -1,7 +1,7 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
-from prompt import has_draft
+from prompt import codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -233,7 +233,16 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 # Paste as data, even for multiline prompts. A separate key event submits.
                 paste(i,text.encode())
                 time.sleep(.24 if len(text)<2000 else .52)
-                tm("send-keys","-c","","-t","="+i["target"]+":","Enter")
+                pane="="+i["target"]+":"
+                submit="Enter"
+                if queue and i["kind"]=="codex":
+                    # Enter steers a running turn. Check the live shortcut
+                    # after pasting, as the turn can finish during the paste.
+                    y,_,grid=tm("display-message","-p","-t",pane,"#{cursor_y}",";",
+                                "capture-pane","-p","-t",pane).partition("\n")
+                    if codex_queue_hint(grid,int(y)):
+                        submit="Tab"
+                tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=revision(s))
                 if not i["native"] and not i.get("probe"): i["probe"]=[revision(text.strip()),i["sent"]]
                 save(i)

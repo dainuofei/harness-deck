@@ -9,6 +9,16 @@ PROMPT = re.compile(r' *(?:[›❯>❱] |[┃│] {2})')
 RULE = re.compile(r'[─━═]+ *')
 
 
+def codex_queue_hint(screen, y):
+    """Codex only advertises Tab after the follow-up has been pasted."""
+    # Ignore the transcript and the pasted text itself. The shortcut is in
+    # the footer below the editor's bottom border, even on narrow screens.
+    below = screen.rstrip('\n').split('\n')[y+1:]
+    return (len(below) >= 2
+            and below[-1].strip().lower() in ('tab to queue', 'tab to queue message')
+            and any(RULE.fullmatch(row) for row in below[:-1]))
+
+
 def _placeholder(kind, raw, x, y, text):
     # A user can type the placeholder verbatim. Require the renderer's
     # secondary text style as well as the expected prompt and position.

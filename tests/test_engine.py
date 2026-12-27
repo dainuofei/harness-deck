@@ -122,6 +122,31 @@ class Test(unittest.TestCase):
         self.assertIn("CANCELLED",e.read("desk")["text"])
         self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
 
+    def test_queue_uses_current_codex_shortcut_only_after_paste(self):
+        hint="› next\n─────────\n  tab to queue message\n"
+        for kind,queue,footer,key in (
+            ("codex",True,hint,"Tab"),
+            ("codex",True,"› next\n─────────\n  ? for shortcuts\n","Enter"),
+            ("codex",False,hint,"Enter"),
+            ("opencode",True,hint,"Enter"),
+        ):
+            with self.subTest(kind=kind,queue=queue,key=key):
+                e.save(dict(self.i,kind=kind))
+                events=[]
+                real_tm=e.tm
+                def simulate(*args,**kwargs):
+                    if args[0]=="display-message" and "#{cursor_y}" in args:
+                        events.append("check")
+                        return "0\n"+footer
+                    if args[0]=="send-keys":
+                        events.append(args[-1])
+                        return ""
+                    return real_tm(*args,**kwargs)
+                with patch.object(e,"tm",simulate), patch.object(e,"paste",lambda i,b:events.append(b)):
+                    e.send("desk","next",queue=queue)
+                check=["check"] if queue and kind=="codex" else []
+                self.assertEqual(events,[b"next",*check,key])
+
     def test_wrapped_busy_hint_uses_logical_lines_but_keeps_screen_revision(self):
         text="Processing sample 1 of 3 · Esc to interrupt"
         e.tm("resize-window","-t","="+self.target+":","-x","32","-y","12")

@@ -41,7 +41,7 @@ def parser():
         a.add_argument("--if-rev",help="只在画面版本未改变时操作")
         if op=="send":
             a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
-            a.add_argument("--queue",action="store_true",help="有意向忙碌中的原生 TUI 输入")
+            a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
         if op=="key": a.add_argument("keys",nargs="+",choices=KEYS)
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
     a.add_argument("ids",nargs="+")
