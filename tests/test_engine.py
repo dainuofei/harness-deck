@@ -15,6 +15,7 @@ print('\x1b[?2004h\r\nREADY\r\n',end='',flush=True)
 while True:
  x=os.read(0,4096)
  if x==b'\x1b': x=b'CANCELLED'
+ if x==b'\x03': x=b'INTERRUPTED'
  x=x.replace(b'\x1b[200~',b'').replace(b'\x1b[201~',b'').replace(b'\r',b'\r\n')
  os.write(1,x)
 """
@@ -143,6 +144,8 @@ class Test(unittest.TestCase):
             self.assertIn("人工草稿",e.read("desk")["text"])
             key("Escape")
             until("人工草稿CANCELLED")
+            key("C-c")
+            until("INTERRUPTED")
             self.assertTrue(e.load("desk")["manual"])
             key("-l", "\x1b[91;5u")
             until("Ctrl+]  take")

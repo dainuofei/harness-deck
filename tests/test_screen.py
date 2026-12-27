@@ -7,13 +7,14 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
 sys.path.insert(0, str(ROOT / "core"))
 import engine as e
-from screen import Input, SGR, clip, view_lines
+from screen import Browser, Input, SGR, clip, view_lines
 
 class TestScreen(unittest.TestCase):
     def test_input(self):
@@ -27,6 +28,22 @@ class TestScreen(unittest.TestCase):
         self.assertEqual(list(events.feed(b"\x1b[93;5u\x1b[27;5;91~")), ["take-control", "release-control"])
         self.assertEqual(list(events.feed(b"\x1b")), [])
         self.assertEqual(list(events.feed(b"")), ["esc"])
+
+    def test_ctrl_c_requires_two_consecutive_presses(self):
+        browser = Browser()
+        events = Input()
+        def press(data):
+            return [browser.event(key) for key in events.feed(data)]
+        with patch("screen.time.monotonic") as clock:
+            clock.return_value = 10
+            self.assertEqual(press(b"\x03"), [None])
+            clock.return_value = 12.1
+            self.assertEqual(press(b"\x1b[99;5u"), [None])
+            self.assertEqual(press(b"x\x03"), [None, None])
+            clock.return_value = 13
+            self.assertEqual(press(b"\x1b[27;5;99~"), ["quit"])
+        self.assertEqual(press(b"\x1b[200~\x03\x03\x1b[201~"), [])
+        self.assertEqual(press(b"\x03\x03"), [None, "quit"])
 
     def test_columns(self):
         self.assertEqual(clip("任务Alpha", 6), "任务A…")
@@ -65,7 +82,11 @@ class TestScreen(unittest.TestCase):
             run("new-session","-d","-s","ui","-x","118","-y","34","env","-u","TMUX","-u","TMUX_PANE",
                 "TERM=xterm-256color",str(ROOT/"core/hdeck"))
             run("set-option","-g","status","off")
+            run("set-option","-t","ui","remain-on-exit","on")
             wait("New session")
+            key("C-c")
+            wait("Ctrl+C again to exit")
+            wait("h history","Ctrl+C again")
             a = session("a","任务 A","FIRST_PREVIEW")
             b = session("b","任务 B","SECOND_PREVIEW")
             wait("SECOND_PREVIEW","FIRST_PREVIEW")
@@ -96,9 +117,22 @@ class TestScreen(unittest.TestCase):
             wait("Sessions")
             key("/","任务 A")
             wait("FIRST_PREVIEW","SECOND_PREVIEW")
+            key("C-c")
+            wait("Ctrl+C again","SECOND_PREVIEW")
             key("Escape")
-            wait("任务 B")
-            key("q")
+            wait("任务 B","Ctrl+C again")
+            key("C-c")
+            wait("Ctrl+C again")
+            key("C-c")
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if run("display-message","-p","-t","ui","#{pane_dead}:#{pane_dead_status}").strip() == "1:0":
+                    break
+                time.sleep(.05)
+            else:
+                self.fail("Second Ctrl+C did not exit hd cleanly")
+            for item in (a,b):
+                self.assertFalse(e.getpane(item)["dead"])
         finally:
             subprocess.run(outer + ["kill-server"],capture_output=True)
             e.tm("kill-server",check=False)

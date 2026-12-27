@@ -17,6 +17,7 @@ STATES = {"manual": ("manual", 222), "attention": ("confirm", 215), "error": ("e
           "busy": ("busy", 114), "active": ("live", 115), "quiet": ("idle", 245),
           "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
 ACCENT = 115
+QUIT_WINDOW = 2.0
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
         # Ghostty distinguishes Ctrl+[ from Escape with an extended key.
@@ -24,7 +25,8 @@ KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left
         b'\x1b[91;5u': 'release-control', b'\x1b[27;5;91~': 'release-control',
         b'\x1bOQ': 'take', b'\x1b[12~': 'take', b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
         b'\x1b[H': 'home', b'\x1b[F': 'end', b'\r': 'right', b'\n': 'right',
-        b'\x03': 'quit', b'\x04': 'quit', b'\x7f': 'erase', b'\x08': 'erase'}
+        b'\x03': 'ctrl-c', b'\x1b[99;5u': 'ctrl-c', b'\x1b[27;5;99~': 'ctrl-c',
+        b'\x04': 'quit', b'\x7f': 'erase', b'\x08': 'erase'}
 MOUSE = re.compile(rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])')
 
 
@@ -120,6 +122,7 @@ class Browser:
     def __init__(self, last='', note=''):
         self.selected = last
         self.notice = note
+        self.quit_until = 0
         self.query = None
         self.entries = []
         self.shown = []
@@ -211,10 +214,15 @@ class Browser:
                 caption = paint('  ' + state, color) if len(tag) + len(state) + 4 < self.side else paint(' ●', color)
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption
                 self.targets[y + 1] = j
-        if self.query is not None:
+        self.empty = empty and bool(self.shown)
+        pending = time.monotonic() < self.quit_until
+        hint = 'Ctrl+C again to exit' if self.empty or self.side >= 23 else 'Ctrl+C again'
+        if pending:
+            left[rows - 2] = '  ' + paint(hint, 222)
+        elif self.query is not None:
             left[rows - 2] = '  ' + paint('/ ', ACCENT) + clip(self.query, self.side - 6) + paint('▏', ACCENT)
         else:
-            left[rows - 2] = '  ' + paint('+ new   /   ?', 245)
+            left[rows - 2] = '  ' + paint('h history    ?' if empty else '+ new   /   ?', 245)
         if not self.shown:
             right[1] = paint('No matches', 246)
         elif not empty:
@@ -232,7 +240,6 @@ class Browser:
                 right[3] = paint('Ended  ·  h history', 245)
         if self.notice:
             right[1] = paint(clip(self.notice, self.body_width), 215)
-        self.empty = empty and bool(self.shown)
         if self.empty:
             left_pad = max(0, (cols - 28) // 2)
             offset = max(0, (rows - 4 * stride - 6) // 2)
@@ -240,14 +247,15 @@ class Browser:
         frame = []
         for y in range(rows):
             if cols < 46 or rows < 8:
-                row = paint('  Resize terminal', 245) if y == 1 else ''
+                message = hint if pending else '  Resize terminal'
+                row = paint(clip(message, cols), 245) if y == min(1, rows - 1) else ''
             elif self.empty:
                 # One compact launcher at startup, without an empty preview pane.
                 row = ' ' * left_pad + left.get(y - offset, '') + RESET
                 if y == offset + 2:
                     row = ' ' * (left_pad + 2) + paint(clip(shortpath(os.getcwd()), 26), 244)
                 if y == rows - 2:
-                    row = ' ' * left_pad + (left[y] if self.query is not None else paint('  h history    ?', 245))
+                    row = ' ' * left_pad + left[y]
                 if self.notice and y == rows - 1:
                     row = paint(clip(self.notice, cols - 1), 215)
             else:
@@ -267,6 +275,13 @@ class Browser:
 
     def event(self, key):
         self.notice = ''
+        if key == 'ctrl-c':
+            now = time.monotonic()
+            if now < self.quit_until:
+                return 'quit'
+            self.quit_until = now + QUIT_WINDOW
+            return
+        self.quit_until = 0
         if isinstance(key, tuple):
             button, x, y = key
             if self.empty:
