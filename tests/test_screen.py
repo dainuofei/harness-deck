@@ -203,7 +203,7 @@ class TestScreen(unittest.TestCase):
              patch("screen.os.getcwd", return_value="/very/long/parent/directory/研究项目"):
             welcome.index()
             picker.index()
-            listing.assert_called_once_with(True)
+            listing.assert_called_once_with(True, targets=True)
         for cols, rows in [(118, 34), (34, 8), (79, 19)]:
             lines = self.render(welcome, cols, rows)
             self.render(picker, cols, rows)
