@@ -71,6 +71,7 @@ footer a{white-space:nowrap}
 <div class="headline"><div><div class="meta">2026-12-28 04:52 UTC+8　 /　macOS 27.2 · arm64　 /　<code>0906b39 → b787103</code></div>
 <h1>功能验收与回归矩阵</h1>
 <p><b>12 项 P1 已修复并回归。</b> 另有 21 项可复现问题和 22 项规则等你决定。表内共 145 个场景。</p>
+<p style="margin-top:10px;max-width:70ch"><b>追加复验 · L22</b>　选中 A 到聚焦之间，若另一窗口仍在原终端却已切到 B，旧版会把排队输入交给 B。真实 Claude Code 两轮均复现。<code>b726eae</code> 已拦截，未切换的对照只投递一次。下表和复验包仍对应 <code>b787103</code>，新版全量回归中。</p>
 <nav class="jumps" aria-label="恢复会话"><a href="#recover">Pane is dead 后怎么恢复</a><a href="#F13">F13　Codex 手动首问</a><a href="#E15">E15　切换原生对话</a></nav></div>
 <div class="completion"><div>已决定 <strong id="decided">0 / 43</strong></div><progress value="0" max="43" aria-label="已决定的问题数量"></progress><small id="persist">决定保存在本浏览器，可下载副本留存。</small></div></div>
 <nav class="cards" aria-label="按验收结果筛选"><button data-state="bug" class="bad"><span>待处理问题</span><b>21</b><small>P2 × 15　P3 × 6</small></button><button data-state="fixed" class="good"><span>P1 已修复</span><b>12</b><small>展开看修复前后证据</small></button><button data-state="Q" class="ask"><span>待定规则</span><b>22</b><small>行为已观察，范围待定</small></button><button data-state="OK" class="good"><span>通过</span><b>85</b><small>在所列条件下达到预期</small></button><button data-state="NA" class=""><span>部分验证</span><b>5</b><small>仍需环境或验收标准</small></button></nav>
