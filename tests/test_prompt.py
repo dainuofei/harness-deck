@@ -53,6 +53,20 @@ class DraftTest(unittest.TestCase):
         for more in ("  ?", "\n  ┃  draft", "\n  ┃\n  ┃  draft", "\n  ┃"):
             self.assertTrue(has_draft("opencode", empty + more + footer, 5, 1, True))
 
+    def test_multiline_body_can_look_like_terminal_chrome(self):
+        for text in ("? for shortcuts", "──────", "> ", "┃  "):
+            body = f"──────────\n›\n  {text}\n──────────"
+            self.assertTrue(has_draft("codex", body, 2, 1, True), text)
+            body = f"──────────\n› previous\n  {text}\n──────────"
+            self.assertTrue(has_draft("codex", body, 2+len(text), 2, True), text)
+
+    def test_native_whitespace_drafts_with_cursor_at_start(self):
+        # Codex removes its dim suggestion on the first keypress, including Space.
+        self.assertTrue(has_draft("codex", "──────────\n\033[1m›\033[0m         \n──────────", 2, 1, True))
+        # OpenCode paints typed spaces in the editor's text colour.
+        raw = "  ┃  \033[38;2;238;238;238m   \033[39m    "
+        self.assertTrue(has_draft("opencode", raw, 5, 0, True))
+
     def test_inverse_cursor(self):
         self.assertFalse(has_draft("claude", "❯ \033[7m \033[27m", 0, 0, False))
         self.assertTrue(has_draft("claude", "❯ \033[7m字\033[27m", 0, 0, False))

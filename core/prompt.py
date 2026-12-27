@@ -6,7 +6,7 @@ from preview import SGR, _grid, _update, reverse_cursor
 
 # Prompt padding is part of the UI. Extra spaces may be user input.
 PROMPT = re.compile(r' *(?:[›❯>❱] |[┃│] {2})')
-RULE = re.compile(r' *[─━═]+ *')
+RULE = re.compile(r'[─━═]+ *')
 
 
 def _placeholder(kind, raw, x, y, text):
@@ -66,12 +66,30 @@ def has_draft(kind, raw, x, y, visible):
         return False
     if x != match.end():
         return True
+    if kind == 'codex' and row.startswith(' '):
+        # Codex indents continuation lines. A Markdown quote or a box
+        # character there is part of the text, not a second input prompt.
+        for prev in reversed(rows[:y]):
+            if RULE.fullmatch(prev):
+                break
+            if prev.startswith('›'):
+                return True
     if row[x:]:
         return not _placeholder(kind, raw, x, y, row[x:])
+
+    if (kind == 'codex' and row == '›' and y and RULE.fullmatch(rows[y-1])
+            and '\033[1m' in raw.split('\n')[y]):
+        # The framed native editor replaces its hint with plain spaces
+        # for a whitespace-only draft. Don't submit an ambiguous field.
+        return True
 
     # Ctrl+A / Home can land on an empty first row of a multiline draft.
     prefix = match.group().rstrip()
     if prefix.strip() in ('┃', '│'):
+        if kind == 'opencode':
+            cells = _grid(raw)[y]
+            if x < len(cells) and cells[x][2] != cells[x-1][2]:
+                return True  # typed spaces use a different style from padding
         # OpenCode draws a border on every editor row. More than one
         # adjacent blank row can hide other lines of an unsent draft.
         for step in (-1, 1):
@@ -87,7 +105,7 @@ def has_draft(kind, raw, x, y, visible):
                 n += step
     else:
         for other in rows[y+1:]:
-            if RULE.fullmatch(other) or other.strip().startswith('? for shortcuts'):
+            if RULE.fullmatch(other) or (kind == 'agy' and other.startswith('? for shortcuts')):
                 break
             if other.strip():
                 return True
