@@ -10,6 +10,134 @@ PROMPT = re.compile(r' *(?:[›❯>❱] |❯\u00a0|[┃│] {2})')
 RULE = re.compile(r'[─━═]+ *')
 
 
+def chat_command(kind, text):
+    if kind == 'codex' and text in ('/new', '/clear', '/fork'):
+        return text
+    if kind == 'opencode' and text == '/new':
+        return text
+    return ''
+
+
+def _completion(kind, raw, y, text):
+    """Only a highlighted native suggestion can expand an abbreviation."""
+    if not text.startswith('/'):
+        return text
+    offered = False
+    for line in reversed(raw.split('\n')[max(0, y-15):y]):
+        plain = SGR.sub('', line)
+        match = re.match(r' *(?:›|[┃│]) +(/\w+) +(\S+)', plain)
+        if not match or not chat_command(kind, match[1]) or not match[1].startswith(text):
+            continue
+        offered = True
+        cells = _grid(line)[0]
+        if match.start(2) >= len(cells):
+            return ''
+        style = cells[match.start(1)][2]
+        if kind == 'codex':
+            attrs = {}
+            _update(attrs, style[0])
+            selected = '7' in attrs  # reverse video on the active row
+        else:
+            # OpenCode gives the selected command and its description
+            # the same foreground and background, irrespective of theme.
+            selected = style[1] and style == cells[match.start(2)][2]
+        if selected:
+            return match[1]
+    return '' if offered else text
+
+
+def submitted_line(kind, raw, y, visible):
+    """Read a single editor row on Enter, never a slash command in the transcript."""
+    if not visible:
+        cursor = reverse_cursor(raw)
+        if cursor is None:
+            return ''
+        _, y = cursor
+    rows = SGR.sub('', raw).split('\n')
+    if not 0 < y < len(rows)-1:
+        return ''
+    row = rows[y].rstrip(' ')
+    if kind == 'codex' and row.startswith('› '):
+        if RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
+            return _completion(kind, raw, y, row[2:].strip())
+    if kind == 'opencode':
+        match = re.match(r'( *[┃│]) +', row)
+        if match and rows[y-1].rstrip() == rows[y+1].rstrip() == match[1]:
+            return _completion(kind, raw, y, row[match.end():].strip())
+    return ''
+
+
+def codex_history_picker(raw):
+    """A selection and its preview have different Enter actions."""
+    lines = SGR.sub('', raw).strip().splitlines()
+    return (bool(lines) and lines[0].strip() == 'Resume a previous session'
+            and any('enter resume' in s and 'esc exit' in s for s in lines[-4:]))
+
+
+def _bold(style):
+    attrs = {}
+    _update(attrs, style)
+    return '1' in attrs
+
+
+def opencode_history_picker(raw, click=None):
+    """The dot marks the current session. Selecting that row keeps the link."""
+    if 'Sessions' not in raw:
+        return False
+    lines = raw.splitlines()
+    start = None
+    for y, line in enumerate(lines):
+        plain = SGR.sub('', line)
+        if start is None:
+            title = re.search(r'Sessions for project +esc', plain)
+            if title:
+                start = y
+        elif re.search(r'delete +ctrl\+d +rename +ctrl\+r', plain):
+            if click is not None:
+                col, row = click
+                # Skip the search field, group heading, current row and padding.
+                if not (start+4 < row < y and title.start() <= col < title.end()):
+                    return False
+                body = SGR.sub('', lines[row])
+                return '●' not in body and bool(body[title.start():title.end()].strip())
+            for entry in lines[start+1:y]:
+                if '●' in entry and any(ch.strip() and _bold(style) for ch, _, (style, _) in _grid(entry)[0]):
+                    return False
+            return True
+    return False
+
+
+def opencode_tab(raw, x):
+    """Classify a click on the native tab strip in terminal cell coordinates."""
+    header = raw.partition('\n')[0]
+    if '+' not in header or x < 0:
+        return ''
+    row = _grid(header)[0]
+    plus = max((j for j, (ch, _, _) in enumerate(row) if ch == '+'), default=-1)
+    if plus < 0:
+        return ''
+    active = {bg for ch, _, (style, bg) in row if ch.strip() and _bold(style)}
+    if not active:
+        return ''
+    for index, (ch, width, style) in enumerate(row):
+        x -= width
+        if x >= 0:
+            continue
+        if abs(index-plus) <= 1 and style == row[plus][2] and not any(c.strip() for c, *_ in row[plus+1:]):
+            return 'new'
+        # Padding changes tabs too. The active tab has the same background
+        # across its full width, but only the title itself is bold.
+        # Closing the current tab changes the conversation. Closing a
+        # background tab keeps the current one, even under hover styling.
+        if index < plus:
+            current = style[1] in active
+            if ch == '✕':
+                return 'select' if current else ''
+            return '' if current else 'select'
+        return ''
+    return ''
+
+
 def codex_queue_hint(screen, y):
     """Codex only advertises Tab after the follow-up has been pasted."""
     # Ignore the transcript and the pasted text itself. The shortcut is in

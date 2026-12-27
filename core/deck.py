@@ -90,6 +90,7 @@ def execute(a):
     if op=="result":
         i=native.identify(load(a.id))
         p=panes().get(i["target"])
+        i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
         state=status(i,p,joined)
         got=native.result(i)
@@ -102,7 +103,7 @@ def execute(a):
         return dict(id=a.id,state=state,source=source,rev=screen_revision(i,s),text=text)
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
-        target=load(a.id)["target"]
+        target=destination(load(a.id))
         return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev,target=target))
     if op=="wait":
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):

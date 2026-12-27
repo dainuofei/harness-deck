@@ -193,7 +193,7 @@ class TestScreen(unittest.TestCase):
         pane.write.assert_not_called()
         self.assertEqual(run.call_args.kwargs["input"].decode(), "first 中文\n  second")
         send(b"\033[<0;29;4M\033[<0;29;4m")
-        pane.write.assert_called_once_with(b"\033[<0;3;2M\033[<0;3;2m")
+        pane.write.assert_called_once_with(b"\033[<0;3;2M\033[<0;3;2m", click=(2, 1))
         send(b"\033[<64;30;5M")
         pane.write.assert_called_with(b"\033[<64;4;3M")
         send(b"draft")

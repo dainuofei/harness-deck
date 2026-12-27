@@ -1,9 +1,10 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
 import json, re, sqlite3, contextlib, urllib.parse, os
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
-from engine import (HOME, ROOT, Problem, capture, revision, locked, load, save,
-                    compact, items, unlinked_peers)
+from engine import (HOME, ROOT, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
+                    compact, items, panes, unlinked_peers)
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
     "agy":".gemini/antigravity-cli/conversation_summaries.db"}
@@ -96,23 +97,48 @@ EXIT_HINTS={
     "codex": re.compile(r"(?:^|\n)To reconnect, run:\n +codex resume ([0-9a-f-]{36})\Z"),
     "opencode": re.compile(r"(?:^|\n) *Continue +opencode -s (ses_[a-zA-Z0-9]+)\Z"),
 }
+SWITCH_HINTS={
+    "codex": re.compile(r"(?:^|\n)To continue this session, run:\n +codex resume ([0-9a-f-]{36})"
+                        r"(?:\nOr run codex resume --all and select [^\n]+\.)?\Z"),
+    "claude": re.compile(r"(?:^|\n)Resume this session with:\n *claude --resume ([0-9a-f-]{36})\Z"),
+}
+
+def exit_record(i,screen):
+    """A native hint is useful only at normal exit and with a matching local record."""
+    before,_,banner=compact(screen).rpartition("\n")
+    if not banner.startswith("Pane is dead (status 0,"): return None
+    kind=i["kind"]
+    hint=EXIT_HINTS.get(kind)
+    match=hint.search(before) if hint else None
+    if not match and (i.get("conversation") or i.get("native")) and kind in SWITCH_HINTS:
+        match=SWITCH_HINTS[kind].search(before)
+    if not match: return None
+    ident=match.group(1)
+    if ident==i.get("native"): return ident
+    try:
+        if kind=="claude":
+            for j in jsonlines(project(i["cwd"])/(ident+".jsonl")):
+                if isinstance(j,dict) and j.get("type")=="user" and j.get("cwd")==i["cwd"]:
+                    if j.get("sessionId")==ident: return ident
+                    break
+        elif saved_record(kind,i["cwd"],ident): return ident
+    except (sqlite3.Error,OSError,ValueError): pass
+    return ""
+
+@lru_cache(maxsize=128)
+def ended_session(target,kind,cwd,ident):
+    """A retained dead pane is immutable. Don't recapture it on every list redraw."""
+    item=dict(target=target,kind=kind,cwd=cwd,native=ident)
+    return exit_record(item,capture(item,EXIT_HISTORY,join=True))
 
 def recovery(i,screen=""):
     """Return a candidate for confirmation, never execute or register terminal output."""
+    ident=exit_record(i,screen)
+    if ident is not None and ident!=i.get("native"):
+        return (ident,"") if ident else ("","Saved conversation unavailable")
     if i.get("native"):
         if missing_history(i): return "", "Saved conversation unavailable"
         return i["native"], ""
-    # Manual input has no hd send fingerprint. Only consider a native exit footer
-    # immediately before a normal exit, and verify that ID in this project's store.
-    hint=EXIT_HINTS.get(i["kind"])
-    before,_,banner=compact(screen).rpartition("\n")
-    if hint and banner.startswith("Pane is dead (status 0,"):
-        match=hint.search(before)
-        if match:
-            ident=match.group(1)
-            try:
-                if saved_record(i["kind"],i["cwd"],ident): return ident,""
-            except (sqlite3.Error,OSError,ValueError): pass
     return "", "No linked conversation"
 
 def simple(t):
@@ -222,8 +248,83 @@ def distinct_peers(pending, others, found):
         reserved.update(ids)
     return True
 
+def codex_fork(i):
+    """The ID in the UI's 'forked from' notice is the parent, never the child."""
+    parent,started=i["selecting"],i["forked_at"]
+    if not parent: return ""
+    sql="""SELECT id, rollout_path FROM threads WHERE cwd=? AND archived=0 AND agent_role IS NULL
+           AND created_at BETWEEN ? AND ?"""
+    candidates=[]
+    with database("codex") as db:
+        for uid,path in db.execute(sql,(i["cwd"],int(started),int(started)+1)):
+            if not path or uid==parent: continue
+            row=next(jsonlines(Path(path)),{})
+            if row.get("type")!="session_meta": continue
+            meta=row.get("payload",{})
+            if meta.get("id")!=uid or meta.get("forked_from_id")!=parent: continue
+            stamp=datetime.fromisoformat(meta["timestamp"].replace("Z","+00:00"))
+            candidates.append((uid,int(stamp.timestamp()*1000)))
+    found=timely_ids(candidates,int(started*1000))
+    return found.pop() if len(found)==1 else ""
+
+def selected_history(i,screen):
+    """After a native switch, demand a unique saved turn visible in this pane."""
+    kind=i["kind"]
+    text=compact(screen)
+    if "Pane is dead" in text:
+        p=panes().get(i["target"])
+        if p and p["dead"]:
+            return exit_record(i,capture(i,EXIT_HISTORY,join=True)) or ""
+    if "selecting" not in i: return ""
+    if "forked_at" in i: return codex_fork(i)
+    if kind=="codex":
+        # The index stores the *first* user message. A later follow-up
+        # might itself be the opening question in a different thread.
+        if not text.lstrip().startswith(">_ OpenAI Codex"): return ""
+        if "T R A N S C R I P T" in text or "enter resume" in text or "Thread forked from" in text: return ""
+        pairs=re.findall(r"^› (.+)\n• (.+)$",text,re.M)
+        if not pairs or re.search(r"^› (.+)$",text,re.M)[1]!=pairs[0][0]: return ""
+        question,answer=pairs[0][0],pairs[-1][1]
+        sql="""SELECT id FROM threads WHERE cwd=? AND first_user_message=?
+               AND archived=0 AND agent_role IS NULL LIMIT 2"""
+    elif kind=="opencode":
+        pairs=re.findall(r"^ *[┃│]  (\S.*)\n +(\S.*)\n +\S.* · ",text,re.M)
+        if not pairs: return ""
+        question,answer=pairs[-1]
+        sql="""SELECT DISTINCT s.id FROM session_v2 s JOIN session_message m ON s.id=m.session_id
+               WHERE s.directory=? AND m.type='user' AND json_extract(m.data,'$.text')=?
+               AND s.parent_id IS NULL AND s.time_archived IS NULL LIMIT 2"""
+    else: return ""
+    with database(kind) as db:
+        matches=list(db.execute(sql,(i["cwd"],question)))
+    if len(matches)!=1: return ""
+    ident=matches[0][0]
+    # A tab click can reach tmux before the new body has been drawn.
+    if kind=="opencode" and ident==i["selecting"]: return ""
+    reply=result(dict(i,native=ident))
+    if reply and reply[1].strip()==answer: return ident
+    return ""
+
 def identify(i):
     """Bind only a unique, timely input from this terminal's project."""
+    if i.get("conversation") and not i["native"]:
+        # An ambiguous /new first turn can still acquire definitive
+        # evidence from the normal exit footer of this exact pane.
+        try:
+            ident=selected_history(i,capture(i,join=True))
+        except (OSError,Problem,ValueError,sqlite3.Error,TypeError,KeyError,AttributeError,OverflowError):
+            ident=""
+        if ident:
+            with locked():
+                cur=load(i["id"])
+                if cur["target"]!=i["target"]: return i
+                if cur.get("conversation")==i["conversation"] and not cur["native"]:
+                    cur["native"]=ident
+                    for key in ("selecting","forked_at","probe","probe_end","probe_peers"):
+                        cur.pop(key,None)
+                    save(cur)
+                return cur
+        if "selecting" in i: return i
     if not i.get("probe"): return i
     fingerprint,ts=i["probe"]
     # Use the event timestamp, never the time the index became readable.

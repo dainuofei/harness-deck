@@ -133,7 +133,7 @@ def perform(op, key, *, displayed_target=None):
         if p and not p["dead"]:
             return i
         i = native.identify(i)
-        tail = e.capture(i, e.EXIT_HISTORY, join=True) if p and not i["native"] else ""
+        tail = e.capture(i, e.EXIT_HISTORY, join=True) if p else ""
         ident, reason = native.recovery(i, tail)
         if reason:
             choice = picker(["new\tStart a new conversation here", "history\tChoose from project history"],
@@ -144,7 +144,7 @@ def perform(op, key, *, displayed_target=None):
             if choice == "history":
                 return recall(i["kind"], i["cwd"], replace=i)
             return None
-        label = i["title"] if i["native"] else i["title"] + " · " + ident
+        label = i["title"] if i["native"]==ident else i["title"] + " · " + ident
         if not confirm("Resume " + label + "?", "Resume"):
             return None
         active, _ = matching_session(i["kind"], i["cwd"], ident)

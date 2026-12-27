@@ -1,4 +1,5 @@
 """A tmux control client for one focused terminal in the session browser."""
+import contextlib
 import os
 import re
 import subprocess
@@ -60,6 +61,7 @@ class Pane:
         self.at_start = False
         self.position = self.before_write = None
         self.redraw_until = 0
+        self.opencode_leader = False
         # Control mode supplies sizing and redraw notifications. The browser
         # owns the outer tty and only renders the sanitized pane grid.
         self.client = subprocess.Popen(
@@ -120,12 +122,32 @@ class Pane:
         self.write(b'\033[D')
         return False
 
-    def write(self, data, *, raw=True):
+    def confirm_new_tab(self):
+        # Ctrl+X is configurable in OpenCode. Only a real welcome page
+        # confirms this shortcut. Never infer a switch from the keys alone.
+        deadline = time.monotonic() + .3
+        while time.monotonic() < deadline:
+            screen = e.capture(self.item, join=True)
+            if ('+ New session' in screen.partition('\n')[0]
+                    and re.search(r'(?m)^ *[┃│] +Ask anything(?:…|\.\.\.)', screen)):
+                current = e.load(self.item['id'])
+                if current['target'] == self.item['target']:
+                    e.switch_conversation(current)
+                break
+            time.sleep(.025)
+
+    def write(self, data, *, raw=True, click=None):
         if self.appkeys and raw and data in (b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D'):
             data = b'\x1bO' + data[-1:]
         # Serialize just this write with hd send's paste + Enter. Focus never
         # owns the session. Keep targeting the original terminal if an ID is reused.
-        with e.locked():
+        opencode = raw and self.item['kind'] == 'opencode'
+        observe = (raw and data == b'\r') or (opencode and click is not None)
+        new_tab = opencode and (data == b'\x18n' or self.opencode_leader and data == b'n')
+        self.opencode_leader = opencode and data == b'\x18'
+        with e.locked(), e.manual_submit(self.item, click) if observe else contextlib.nullcontext():
             e.paste(self.item, data, raw=raw)
+            if new_tab:
+                self.confirm_new_tab()
         self.before_write, self.position = self.position, None
         self.redraw_until = time.monotonic() + .035

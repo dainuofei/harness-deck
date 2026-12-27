@@ -468,7 +468,11 @@ class Browser:
         if self.pane.mouse and 0 <= col < self.body_width and 0 <= row < self.size[1] - 3:
             x, y = col + self.pane.left + 1, row + self.pane.top + 1
             seq = f'\033[<{button};{x};{y}'.encode()
-            self.pane.write(b''.join(seq + action for action in actions))
+            data = b''.join(seq + action for action in actions)
+            if button == 0:
+                self.pane.write(data, click=(x - 1, y - 1))
+            else:
+                self.pane.write(data)
 
     def mouse(self, button, x, y, action):
         self.quit_until = 0

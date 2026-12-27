@@ -1,7 +1,8 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
-from prompt import claude_blank_cursor, codex_queue_hint, has_draft
+from prompt import (chat_command, claude_blank_cursor, codex_history_picker, codex_queue_hint,
+                    has_draft, opencode_history_picker, opencode_tab, submitted_line)
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -158,10 +159,59 @@ def screen_pair(i):
 def revision(s):
     return hashlib.blake2s(s.encode(),digest_size=6).hexdigest()
 
+def destination(i):
+    # /clear and /new can replace a conversation without replacing its tty.
+    return i["target"]+("."+i["conversation"] if i.get("conversation") else "")
+
 def screen_revision(i, screen):
     # Two distinct terminals can have byte-identical welcome screens.
     # Scope display versions to the terminal, but leave prompt probes portable.
-    return revision(i["target"]+"\0"+screen)
+    return revision(destination(i)+"\0"+screen)
+
+def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
+    """Start a new input generation under locked(), preserving the pane and label."""
+    for key in ("probe","probe_end","probe_peers","sent","before","selecting","forked_at"):
+        i.pop(key,None)
+    if selecting or forked_at is not None: i["selecting"]=i["native"]
+    if forked_at is not None: i["forked_at"]=forked_at
+    i.update(native=ident,conversation=uuid.uuid4().hex)
+    (ROOT/(i["id"]+".last")).unlink(missing_ok=True)
+    save(i)
+
+def claude_session(i,p):
+    """Only this live process can attest to an in-place Claude session change."""
+    if i.get("kind")!="claude" or not p or p["dead"] or not p.get("pid"): return ""
+    path=HOME/".claude/sessions"/(str(p["pid"])+".json")
+    try:
+        if path.stat().st_mtime<i["created"]: return ""
+        row=json.loads(path.read_bytes())
+        if row["pid"]==p["pid"] and row["cwd"]==i["cwd"]:
+            ident=row["sessionId"]
+            if isinstance(ident,str) and str(uuid.UUID(ident))==ident: return ident
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
+    return ""
+
+def refresh_session(i,p,*,under_lock=False):
+    if p and p["dead"] and str(p.get("code"))=="0" and i.get("native") and i["kind"]!="agy":
+        # A native switch and exit may both happen between two observations.
+        # Use the same verified footer as Resume, even for a linked pane.
+        from native import ended_session
+        try: ident=ended_session(i["target"],i["kind"],i["cwd"],i["native"])
+        except Problem: return i
+        if ident is None: return i
+    else:
+        ident=claude_session(i,p)
+        if not ident: return i
+    if ident==i["native"]: return i
+    if under_lock:
+        switch_conversation(i,ident)
+        return i
+    # Do not overwrite a concurrent rename, another switch or a reused ID.
+    with locked():
+        cur=load(i["id"])
+        if cur["target"]!=i["target"]: return i
+        return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
 
 GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
 BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
@@ -182,6 +232,7 @@ def listing(details=False,*,targets=False):
     out=[]
     for i in entries:
         p=live.get(i["target"])
+        i=refresh_session(i,p)
         state="ended" if not p or p["dead"] else "active"
         if details and p and not p["dead"]:
             try: state=status(i,p,capture(i,join=True))
@@ -236,6 +287,48 @@ def unlinked_peers(i, entries):
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
             and not o["native"]}
 
+def record_submission(i,text,submitted,*,manual=False):
+    """Keep only a fingerprint and timing evidence for the first submitted turn."""
+    command=chat_command(i["kind"],text.strip())
+    if command:
+        switch_conversation(i,forked_at=submitted if command=="/fork" else None)
+        return
+    unlinked=not i["native"] and "selecting" not in i and not i.get("probe")
+    if manual and (not unlinked or not i.get("conversation") or not text or text.startswith("/")):
+        return
+    if unlinked and i["kind"]!="claude":
+        i["probe"]=[revision(text.strip()),submitted]
+        i["probe_end"]=time.time()
+        peers=unlinked_peers(i,items())
+        if peers: i["probe_peers"]=sorted(peers)
+    save(i)
+
+def submission_view(i,click=None):
+    pane="="+i["target"]+":"
+    meta,_,raw=tm("display-message","-p","-t",pane,"#{cursor_y} #{cursor_flag}",";",
+                  "capture-pane","-p","-e","-N","-t",pane).partition("\n")
+    if i["kind"]=="opencode":
+        if opencode_history_picker(raw,click): return "select",""
+        if click is not None: return (opencode_tab(raw,click[0]) if click[1]==0 else ""),""
+    if i["kind"]=="codex" and codex_history_picker(raw): return "select",""
+    return "",submitted_line(i["kind"],raw,*map(int,meta.split()))
+
+@contextlib.contextmanager
+def manual_submit(item,click=None):
+    """Observe a focused Enter or click, never a draft edit or paste."""
+    if item["kind"] not in ("codex","opencode"):
+        yield
+        return
+    i=load(item["id"])
+    if i["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
+    action,text=submission_view(i,click)
+    submitted=time.time()
+    yield
+    if action:
+        switch_conversation(i,selecting=action=="select")
+    elif click is None:
+        record_submission(i,text,submitted,manual=True)
+
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
     text=clean(text)
     end=time.monotonic()+timeout
@@ -244,9 +337,12 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             i=load(key)
             # Public IDs are reusable. A startup wait must stay with the
             # terminal that was selected before the first sleep.
-            if target is None: target=i["target"]
-            if i["target"]!=target: raise Problem("会话已更换，请先检查新会话。未发送")
+            if target is not None and destination(i)!=target:
+                raise Problem("会话已更换，请先检查新会话。未发送")
             p=getpane(i)
+            refresh_session(i,p,under_lock=True)
+            if target is None: target=destination(i)
+            if destination(i)!=target: raise Problem("会话已更换，请先检查新会话。未发送")
             s,joined=screen_pair(i)
             state=status(i,p,joined)
             before=screen_revision(i,s)
@@ -268,17 +364,16 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                                 "capture-pane","-p","-t",pane).partition("\n")
                     if codex_queue_hint(grid,int(y)):
                         submit="Tab"
+                message=text
+                if i["kind"] in ("codex","opencode") and text.startswith("/"):
+                    _,choice=submission_view(i)
+                    if chat_command(i["kind"],choice): message=choice
                 # The client can timestamp the turn before tmux returns.
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=before)
-                if not i["native"] and not i.get("probe"):
-                    i["probe"]=[revision(text.strip()),submitted]
-                    i["probe_end"]=i["sent"]
-                    peers=unlinked_peers(i,items())
-                    if peers: i["probe_peers"]=sorted(peers)
-                save(i)
-                return i["before"]
+                record_submission(i,message,submitted)
+                return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
         time.sleep(.33)
 
@@ -288,11 +383,23 @@ def press(key,keys,expected=None):
     with locked():
         i=load(key)
         p=getpane(i)
+        refresh_session(i,p,under_lock=True)
         s,joined=screen_pair(i)
         if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
         if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
-        tm("send-keys","-c","","-t","="+i["target"]+":",*keys)
+        command=("send-keys","-c","","-t","="+i["target"]+":")
+        if i["kind"] in ("codex","opencode") and "Enter" in keys:
+            # Editing or navigating before Enter can change which command
+            # is selected. Observe the submission, not the original draft.
+            index=keys.index("Enter")
+            if index:
+                tm(*command,*keys[:index])
+                time.sleep(.08)
+            with manual_submit(i):
+                tm(*command,*keys[index:])
+        else:
+            tm(*command,*keys)
 
 def remove(key, *, confirmed_target=None):
     """Only the interactive confirmation identifies a specific terminal to close."""
@@ -313,6 +420,7 @@ def read(key,history=0,delta=False,raw=False,lines=24):
     with locked():
         i=load(key)
         p=getpane(i,allow_dead=True)
+        refresh_session(i,p,under_lock=True)
         screen,joined=screen_pair(i)
         if p["dead"] and not raw and not history: history=EXIT_HISTORY
         s=capture(i,history,join=True) if history else joined if raw else screen
@@ -341,6 +449,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             if k in seen and time.monotonic()>=deadline: break
             i=load(k)
             p=live.get(i["target"])
+            i=refresh_session(i,p)
             s,joined=screen_pair(i) if p else ("","")
             rev=screen_revision(i,s)
             state=status(i,p,joined)
