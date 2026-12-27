@@ -2,7 +2,7 @@
 
 ## 只跟主控说话，怎么让多个 AI 一起干活？
 
-**在目标项目里打开 Codex，当前对话就能当主控。** 它用 Harness Deck（`hd`）给其他 AI 发任务、看进度、追问和收结果。你不用自己开子会话，也不用一直开着 Ghostty。首次使用先看[安装](#安装)。
+**在目标项目里打开 Codex，当前对话就能当主控。** 它用 Harness Deck（`hd`）给其他 AI 发任务、看进度、追问和收结果。你不用自己开子会话，也不用一直开着 Ghostty。首次使用先看[新 Mac 安装与配置指南](INSTALL.md)。
 
 把下面这段发给主控，最后一段换成你的任务。
 
@@ -46,11 +46,13 @@
 
 ## 安装
 
-在 Apple Silicon Mac 上需要 Ghostty、Python 3.9+、Homebrew tmux 和 fzf，以及想使用的原生 CLI。当前版本验证过 tmux 3.8a 和 fzf 0.73.1。把 ~/.local/bin 加入 PATH，在仓库根目录运行下面的命令。
+**[在新 Mac 上安装和配置 hd（hdeck）](INSTALL.md)**。指南包含依赖安装、下载或迁移源码、配置 PATH、登录原生 CLI、验证首个会话和排错。
+
+如果 Apple Silicon Mac 已备好依赖，且 `~/.local/bin` 已在 PATH 中，在仓库根目录运行以下命令即可安装或更新。
 
 ~~~sh
 ./install.sh
-hd doctor
+hd list --json
 ~~~
 
 ## 主控找不到技能时
@@ -87,4 +89,6 @@ hd take review     # 兼容原命令，焦点直接在输入区
 
 ## 维护
 
-程序安装在 ~/.local/share/harness-deck，入口是 ~/.local/bin/hd。旧命令 `hdeck` 仍然可用，两个入口共享同一批会话。会话注册信息及可选的增量屏幕缓存保存在 ~/Library/Application Support/Harness Deck/main。原生记录由各个 CLI 自己管理。此目录的 install.sh 可以重新安装程序和技能。运行 hd doctor 检查路径。离线集成测试可运行 python3 -B -m unittest discover -s tests -v，只使用临时终端，不调用模型。
+`hd` 和旧命令 `hdeck` 共享同一批会话。安装路径和换机步骤见[安装与配置指南](INSTALL.md#更新与换机)。改动依赖、安装脚本或子会话启动环境时，请同步更新该指南。
+
+在仓库根目录运行 `python3 -B -m unittest discover -s tests -v` 可执行离线测试，只使用临时终端，不调用模型。
