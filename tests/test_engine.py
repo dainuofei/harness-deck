@@ -1,5 +1,5 @@
 """Offline integration test against a fresh, isolated tty. No inference or user project."""
-import os, sys, time, uuid, unittest, subprocess, shutil
+import contextlib, os, sys, time, uuid, unittest, subprocess, shutil
 from pathlib import Path
 if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
@@ -52,10 +52,9 @@ class Test(unittest.TestCase):
         e.press("desk",["Escape"])
         self.assertIn("CANCELLED",e.read("desk")["text"])
         self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
-    def test_takeover(self):
-        # Run the actual TUI as a program in a separate terminal.
-        pid=e.getpane(self.i)["pid"]
-        outer=["/opt/homebrew/bin/tmux","-L",e.SUITE+"-tty","-f","/dev/null"]
+    @contextlib.contextmanager
+    def browser(self, name="tty"):
+        outer=["/opt/homebrew/bin/tmux","-L",e.SUITE+"-"+name,"-f","/dev/null"]
         def run(*args):
             return subprocess.check_output(outer+list(args),text=True)
         def key(*keys): run("send-keys","-t","screen",*keys)
@@ -70,6 +69,60 @@ class Test(unittest.TestCase):
             run("new-session","-d","-s","screen","-x","119","-y","34","env","-u","TMUX","-u","TMUX_PANE","TERM=xterm-256color",str(ROOTDIR/"core/hdeck"))
             run("set-option","-g","status","off")
             until("READY")
+            yield key,until
+        finally:
+            subprocess.run(outer+["kill-server"],capture_output=True)
+
+    def assert_close_blocked(self):
+        result=subprocess.run([str(ROOTDIR/"core/hdeck"),"close","desk","--yes","--json"],
+                              text=True,capture_output=True,timeout=5)
+        self.assertEqual(result.returncode,2)
+        self.assertIn("查看或接管中",result.stdout)
+        self.assertIn(self.target,e.panes())
+
+    def test_manual_delete_from_list(self):
+        e.handoff("desk",True)
+        e.read("desk",delta=True)
+        with self.browser() as (key,until):
+            key("d")
+            until("End test?")
+            self.assert_close_blocked()
+            key("Enter")  # Cancel is the default.
+            until("Sessions")
+            self.assertTrue(e.load("desk")["manual"])
+            self.assertIn("READY",e.capture(self.i))
+            key("d")
+            until("End test?")
+            key("Down","Enter")
+            until("New session")
+            self.assertNotIn(self.target,e.panes())
+            self.assertFalse((e.ROOT/"desk.json").exists())
+            self.assertFalse((e.ROOT/"desk.last").exists())
+            key("q")
+
+    def test_confirmed_close_with_viewer(self):
+        with self.browser("viewer") as (view,seen), self.browser() as (key,until):
+            view("Right")
+            seen("Ctrl+]  take")
+            self.assertFalse(e.load("desk")["manual"])
+            self.assert_close_blocked()
+            key("d")
+            until("End test in all windows?")
+            key("Down","Right")
+            until("New session")
+            seen("New session")
+            self.assertNotIn(self.target,e.panes())
+
+    def test_close_confirmation_is_bound_to_original_session(self):
+        e.handoff("desk",True)
+        with self.assertRaisesRegex(e.Problem,"会话已更换"):
+            e.remove("desk",confirmed_target="hd-previous")
+        self.assertTrue(e.load("desk")["manual"])
+        self.assertIn("READY",e.capture(self.i))
+
+    def test_takeover(self):
+        pid=e.getpane(self.i)["pid"]
+        with self.browser() as (key,until):
             key("Right")
             until("Ctrl+]  take")
             key("x","y","z")
@@ -127,8 +180,6 @@ class Test(unittest.TestCase):
             key("Left")
             until("Sessions")
             key("q")
-        finally:
-            subprocess.run(outer+["kill-server"],capture_output=True)
     def test_trust(self):
         e.tm("send-keys","-t","="+self.target+":","-l","Trust this folder?")
         time.sleep(.1)

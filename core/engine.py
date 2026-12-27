@@ -223,11 +223,16 @@ def handoff(key,manual):
         save(i)
         return i
 
-def remove(key):
+def remove(key, *, confirmed_target=None):
+    """Only the interactive confirmation identifies a specific terminal to close."""
     with locked():
         i=load(key)
+        # A different session can reuse the same public ID while the menu is open.
+        if confirmed_target is not None and confirmed_target != i["target"]:
+            raise Problem("会话已更换，请重新确认")
         p=panes().get(i["target"])
-        if i["manual"] or (p and p["attached"]): raise Problem("会话正在查看或接管中，请先交还并退出全屏")
+        if confirmed_target is None and (i["manual"] or (p and p["attached"])):
+            raise Problem("会话正在查看或接管中，请先交还并退出全屏")
         if p: tm("kill-session","-t","="+i["target"])
         (ROOT/(key+".json")).unlink()
         (ROOT/(key+".last")).unlink(missing_ok=True)

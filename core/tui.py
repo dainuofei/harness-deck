@@ -148,8 +148,10 @@ def menu():
             if op == "release":
                 e.handoff(key, False)
             elif op == "close":
-                if confirm("End " + i["title"] + "?", "End session"):
-                    e.remove(key)
+                pane = e.panes().get(i["target"])
+                scope = " in all windows" if pane and pane["attached"] else ""
+                if confirm("End " + i["title"] + scope + "?", "End session"):
+                    e.remove(key, confirmed_target=i["target"])
             elif op == "rename":
                 title = input(safe(i["title"]) + "  →  ").strip()
                 if title:
