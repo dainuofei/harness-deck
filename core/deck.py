@@ -38,7 +38,7 @@ def parser():
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
     for op,desc in [("send","提交任务或追问"),("key","发送导航键"),("interrupt","发送一次 Esc")]:
         a=cmd(op,desc)
-        a.add_argument("--if-rev",help="只在画面版本未改变时操作")
+        a.add_argument("--if-rev",help="只在原终端且画面版本未改变时操作")
         if op=="send":
             a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
@@ -99,7 +99,7 @@ def execute(a):
             tail=capture(i,EXIT_HISTORY,join=True) if p and p["dead"] else s
             source,text="screen",native.screen_reply(i["kind"],tail)
         if a.chars>0 and len(text)>a.chars: text="[…]"+text[-a.chars:]
-        return dict(id=a.id,state=state,source=source,rev=revision(s),text=text)
+        return dict(id=a.id,state=state,source=source,rev=screen_revision(i,s),text=text)
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
         target=load(a.id)["target"]

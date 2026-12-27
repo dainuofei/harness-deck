@@ -158,6 +158,11 @@ def screen_pair(i):
 def revision(s):
     return hashlib.blake2s(s.encode(),digest_size=6).hexdigest()
 
+def screen_revision(i, screen):
+    # Two distinct terminals can have byte-identical welcome screens.
+    # Scope display versions to the terminal, but leave prompt probes portable.
+    return revision(i["target"]+"\0"+screen)
+
 GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
 BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
 
@@ -244,7 +249,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             p=getpane(i)
             s,joined=screen_pair(i)
             state=status(i,p,joined)
-            if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
+            before=screen_revision(i,s)
+            if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
@@ -265,7 +271,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 # The client can timestamp the turn before tmux returns.
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
-                i.update(sent=time.time(),before=revision(s))
+                i.update(sent=time.time(),before=before)
                 if not i["native"] and not i.get("probe"):
                     i["probe"]=[revision(text.strip()),submitted]
                     i["probe_end"]=i["sent"]
@@ -283,7 +289,7 @@ def press(key,keys,expected=None):
         i=load(key)
         p=getpane(i)
         s,joined=screen_pair(i)
-        if expected and revision(s)!=expected: raise Problem("画面已变，请先重新读取")
+        if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
         if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
         tm("send-keys","-c","","-t","="+i["target"]+":",*keys)
@@ -310,7 +316,7 @@ def read(key,history=0,delta=False,raw=False,lines=24):
         screen,joined=screen_pair(i)
         if p["dead"] and not raw and not history: history=EXIT_HISTORY
         s=capture(i,history,join=True) if history else joined if raw else screen
-        rev=revision(screen)
+        rev=screen_revision(i,screen)
         if not raw: s=compact(s)
         if delta:
             path=ROOT/(key+".last")
@@ -336,7 +342,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             i=load(k)
             p=live.get(i["target"])
             s,joined=screen_pair(i) if p else ("","")
-            rev=revision(s)
+            rev=screen_revision(i,s)
             state=status(i,p,joined)
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
@@ -344,7 +350,8 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             if timeout and now>deadline: continue
             reason=None
             if state in ("ended","attention","error"): reason=state
-            elif (not after or rev!=after) and (not until or until in s):
+            # Only this read-only filter accepts pre-upgrade screen versions.
+            elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in s):
                 if until: reason="match"
                 elif state not in ("busy","starting","inspect") and now-seen[k][1]>=idle:
                     reason="quiet"

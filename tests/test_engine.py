@@ -122,6 +122,36 @@ class Test(unittest.TestCase):
         self.assertIn("CANCELLED",e.read("desk")["text"])
         self.assertEqual(e.wait(["desk"],timeout=.2,until="NEVER")[0]["event"],"timeout")
 
+    def test_a_screen_version_cannot_be_used_on_an_identical_replacement(self):
+        old=e.read("desk")
+        e.remove("desk")
+        self.target="hd-"+uuid.uuid4().hex
+        e.tm("new-session","-d","-s",self.target,"-x","112","-y","36",sys.executable,"-c",TEST)
+        self.i=dict(self.i,target=self.target)
+        e.save(self.i)
+        event,=e.wait(["desk"],timeout=3,until="READY")
+        current=e.read("desk")
+        self.assertEqual(event["event"],"match")
+        self.assertEqual(old["text"],current["text"])
+        self.assertNotEqual(old["rev"],current["rev"])
+        self.assertEqual(event["rev"],current["rev"])
+        self.assertEqual(deck.execute(deck.parser().parse_args(["result","desk"]))["rev"],current["rev"])
+        for op in (["send","desk","old"],["key","desk","Up"],["interrupt","desk"]):
+            with self.subTest(op=op), self.assertRaisesRegex(e.Problem,"画面已变"):
+                deck.execute(deck.parser().parse_args([*op,"--if-rev",old["rev"]]))
+        self.assertEqual(e.read("desk")["rev"],current["rev"])
+        self.assertEqual(e.send("desk","new",expected=current["rev"]),current["rev"])
+
+    def test_an_explicit_empty_or_legacy_screen_guard_never_sends(self):
+        legacy=e.revision(e.capture(self.i))
+        for value in ("",legacy):
+            with self.subTest(value=value), self.assertRaisesRegex(e.Problem,"画面已变"):
+                e.send("desk","old",expected=value)
+            with self.subTest(value=value), self.assertRaisesRegex(e.Problem,"画面已变"):
+                e.press("desk",["Enter"],expected=value)
+        # A read-only wait can still recognize a pre-upgrade before value.
+        self.assertEqual(e.wait(["desk"],timeout=0,until="READY",after=legacy)[0]["event"],"timeout")
+
     def test_queue_uses_current_codex_shortcut_only_after_paste(self):
         hint="› next\n─────────\n  tab to queue message\n"
         for kind,queue,footer,key in (
@@ -181,7 +211,7 @@ class Test(unittest.TestCase):
         raw=e.read("desk",raw=True)
         self.assertIn("Esc t\no interrupt",plain["text"])
         self.assertIn(text,raw["text"])
-        self.assertEqual(raw["rev"],e.revision(e.capture(self.i)))
+        self.assertEqual(raw["rev"],e.screen_revision(self.i,e.capture(self.i)))
         self.assertEqual(plain["rev"],raw["rev"])
         result=deck.execute(deck.parser().parse_args(["result","desk"]))
         for row in (plain,raw,result,e.listing(True)[0]):
