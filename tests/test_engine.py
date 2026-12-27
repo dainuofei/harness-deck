@@ -1,11 +1,13 @@
 """Offline integration test against a fresh, isolated tty. No inference or user project."""
 import contextlib, json, os, sys, time, uuid, unittest, subprocess, shutil
 from pathlib import Path
+from unittest.mock import patch
 if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
 ROOTDIR=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOTDIR/"core"))
 import engine as e
+import deck, native, tui
 if not e.SUITE.startswith("test-"):
     raise RuntimeError("Expected a disposable tmux server")
 TEST=r"""
@@ -29,16 +31,82 @@ class Test(unittest.TestCase):
         e.save(self.i)
         self.assertEqual(e.wait(["desk"],timeout=3,until="READY")[0]["event"],"match")
     def tearDown(self):
-        e.tm("kill-session","-t","="+self.target,check=False)
-        (e.ROOT/"desk.json").unlink(missing_ok=True)
-    def test_ended_pane_stays_listed(self):
-        # remain-on-exit can leave pane_pid empty after the process exits.
-        e.tm("respawn-pane","-k","-t","="+self.target+":","/bin/sh","-c","exit 0")
+        if (e.ROOT/"desk.json").exists():
+            e.remove("desk")
+    def end_pane(self,command="exit 0"):
+        e.tm("respawn-pane","-k","-t","="+self.target+":","/bin/sh","-c",command)
         deadline=time.monotonic()+3
         while not e.panes()[self.target]["dead"] and time.monotonic()<deadline:
             time.sleep(.05)
+        self.assertTrue(e.panes()[self.target]["dead"])
+    def test_ended_pane_stays_listed(self):
+        # remain-on-exit can leave pane_pid empty after the process exits.
+        self.end_pane()
         row=next(i for i in e.listing(True) if i["id"]=="desk")
         self.assertEqual((row["state"],row["exit"]),("ended","0"))
+
+    def test_ended_claude_shows_scrolled_error_and_offers_recovery(self):
+        self.i.update(kind="claude",native=str(uuid.uuid4()))
+        e.save(self.i)
+        self.end_pane("echo 'READY No conversation found with session ID'; exit 1")
+        self.assertIn("No conversation found",e.read("desk")["text"])
+        result=deck.execute(deck.parser().parse_args(["result","desk"]))
+        self.assertIn("No conversation found",result["text"])
+        with self.browser("ended","take","desk") as (key,until):
+            self.assertIn("No conversation found",until("→ Reopen"))
+            key("Right")
+            self.assertIn("Choose from project history",until("Start a new conversation here"))
+            key("Escape")
+            until("→ Reopen")
+            self.assertEqual(e.items(),[self.i])
+        args=deck.parser().parse_args(["new","claude","--cwd",self.i["cwd"],"--resume",self.i["native"]])
+        with patch.object(deck,"create") as create, self.assertRaisesRegex(e.Problem,"未保存"):
+            deck.execute(args)
+        create.assert_not_called()
+
+    def test_reopen_claude_with_and_without_saved_conversation(self):
+        self.i.update(kind="claude",native=str(uuid.uuid4()),model="example")
+        e.save(self.i)
+        self.end_pane()
+        real_tm=e.tm
+        launches=[]
+        def offline_tm(*args,**kwargs):
+            if args[0]=="new-session":
+                # Exercise registration and cleanup with a real terminal, never run a provider.
+                launches.append(args[args.index("hdeck")+1:])
+                args=(*args[:args.index("/bin/zsh")],sys.executable,"-c",TEST)
+            return real_tm(*args,**kwargs)
+        transcript=e.ROOT/(self.i["native"]+".jsonl")
+        self.addCleanup(transcript.unlink,missing_ok=True)
+        transcript.write_text('{"type":"mode"}\n')
+        with patch.object(native,"project",return_value=e.ROOT), patch.object(e,"tm",offline_tm):
+            with patch.object(tui,"picker",return_value="history"), patch.object(tui,"recall",return_value="other") as recall:
+                self.assertEqual(tui.perform("open","desk"),"other")
+                recall.assert_called_once_with("claude",self.i["cwd"])
+            self.assertFalse(launches)
+            transcript.write_text('{"type":"custom-title","customTitle":"Saved chat"}\n' +
+                                  json.dumps(dict(type="user",cwd=self.i["cwd"],isMeta=True,
+                                                  message=dict(content="metadata")))+"\n")
+            self.assertEqual(native.history("claude",self.i["cwd"])[0]["title"],"Saved chat")
+            e.read("desk",delta=True)
+            with patch.object(tui,"confirm",return_value=True):
+                self.assertEqual(tui.perform("open","desk"),"desk")
+            self.assertEqual(launches,[("claude","--resume",self.i["native"],"--model","example")])
+            self.assertNotIn(self.target,e.panes())
+            self.assertFalse((e.ROOT/"desk.last").exists())
+            self.assertRaisesRegex(e.Problem,"已更换",tui.reopen,self.i,"")
+            current=e.load("desk")
+            self.assertRaisesRegex(e.Problem,"仍在运行",tui.reopen,current,"")
+            self.target=current["target"]
+            self.end_pane()
+            transcript.unlink()
+            with patch.object(tui,"picker",return_value="new"):
+                self.assertEqual(tui.perform("open","desk"),"desk")
+            item,=e.items()
+            self.assertNotEqual(item["native"],self.i["native"])
+            self.assertEqual(launches[1],("claude","--session-id",item["native"],"--model","example"))
+            self.assertEqual((item["id"],item["title"],item["cwd"]),("desk","test",self.i["cwd"]))
+            self.assertEqual(set(e.panes()),{item["target"]})
     def test_send(self):
         rev=e.read("desk",delta=True)["rev"]
         e.send("desk","中文 A\n第二行 $(echo xyz) ; ' ",expected=rev)

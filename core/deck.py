@@ -71,6 +71,13 @@ def execute(a):
         return listing(True)
     if op=="new":
         msg=clean(message(a.task)) if a.task else None
+        if a.kind=="claude" and a.resume:
+            # Only preflight IDs managed here. External resumes belong to Claude.
+            cwd=directory(a.cwd)
+            for entry in listing():
+                if (entry["state"]=="ended" and entry["kind"]==a.kind and entry["native"]==a.resume
+                        and entry["cwd"]==cwd and native.missing_claude_history(entry)):
+                    raise Problem("Claude 未保存这条对话。请在原目录新建会话或用 hd history claude 选择历史")
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         out=dict(id=i["id"],kind=i["kind"],created=True)
         if msg:
@@ -86,7 +93,11 @@ def execute(a):
         s=capture(i) if p else ""
         state=status(i,p,s)
         got=native.result(i)
-        source,text=got or ("screen",native.screen_reply(i["kind"],s))
+        if got:
+            source,text=got
+        else:
+            tail=capture(i,EXIT_HISTORY,join=True) if p and p["dead"] else s
+            source,text="screen",native.screen_reply(i["kind"],tail)
         if a.chars>0 and len(text)>a.chars: text="[…]"+text[-a.chars:]
         return dict(id=a.id,state=state,source=source,rev=revision(s),text=text)
     if op=="send": return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev))

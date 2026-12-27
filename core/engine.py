@@ -10,6 +10,8 @@ if not re.fullmatch(r"[a-z0-9-]{1,32}", SUITE):
 ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
 TM = ["/opt/homebrew/bin/tmux", "-u", "-L", "hdeck-v1-"+SUITE, "-f", str(BASE/"tmux.conf")]
 KINDS = ("claude","codex","opencode","agy")
+# tmux can scroll the last diagnostic off the grid when adding its exit banner.
+EXIT_HISTORY = 64
 TOOLS = [str(HOME/".local/bin"),"/opt/homebrew/bin","/usr/local/bin",
          "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
          str(HOME/".local/share/fnm/aliases/default/bin"),"/usr/bin","/bin","/usr/sbin","/sbin"]
@@ -70,7 +72,7 @@ def directory(cwd):
     if not p.is_dir(): raise Problem(f"找不到目录 {p}")
     return str(p)
 
-def create(kind,key="",cwd="",title="",resume="",model=""):
+def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None):
     if kind not in KINDS: raise Problem("不支持的 Harness")
     cwd=directory(cwd)
     key=validate(key or (kind+"-"+uuid.uuid4().hex[:6]))
@@ -80,11 +82,19 @@ def create(kind,key="",cwd="",title="",resume="",model=""):
         raise Problem("请在原生界面选择模型")
     with locked():
         old=items()
-        if any(i["id"]==key for i in old): raise Problem("ID 已使用，请打开原会话或换一个 ID")
+        previous=next((i for i in old if i["id"]==key),None)
+        live=panes() if resume or replace_target else {}
+        if replace_target is not None:
+            if not previous or previous["target"]!=replace_target:
+                raise Problem("会话已更换，请重新确认")
+            if replace_target in live and not live[replace_target]["dead"]:
+                raise Problem("会话仍在运行 "+key)
+        elif previous:
+            raise Problem("ID 已使用，请打开原会话或换一个 ID")
         if resume:
-            live=panes()
             for i in old:
-                if i["kind"]==kind and i.get("native")==resume and not live.get(i["target"],{"dead":True})["dead"]:
+                if i["kind"]!=kind or i.get("native")!=resume: continue
+                if not live.get(i["target"],{"dead":True})["dead"]:
                     raise Problem("该会话已打开 "+i["id"])
         target="hd-"+uuid.uuid4().hex
         argv=[kind]
@@ -106,6 +116,12 @@ def create(kind,key="",cwd="",title="",resume="",model=""):
         except Exception:
             tm("kill-session","-t","="+target,check=False)
             raise
+        if replace_target is not None:
+            # A fresh target keeps old views and pending close confirmations
+            # from acting on the replacement. Retire the dead pane only now.
+            (ROOT/(key+".last")).unlink(missing_ok=True)
+            if replace_target in live:
+                tm("kill-session","-t","="+replace_target,check=False)
     return i
 
 def label(i):
@@ -239,6 +255,7 @@ def read(key,history=0,delta=False,raw=False,lines=24):
         i=load(key)
         p=getpane(i,allow_dead=True)
         screen=capture(i)
+        if p["dead"] and not raw and not history: history=EXIT_HISTORY
         s=capture(i,history,join=True) if history or raw else screen
         rev=revision(screen)
         if not raw: s=compact(s)

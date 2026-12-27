@@ -24,6 +24,21 @@ def jsonlines(path,limit=0):
 def project(cwd):
     return HOME/".claude/projects"/re.sub(r"[^a-zA-Z0-9]","-",cwd)
 
+def missing_claude_history(i):
+    """--session-id reserves an ID before Claude saves any conversation."""
+    if i["kind"]!="claude": return False
+    if not i.get("native"): return True
+    path=project(i["cwd"])/(i["native"]+".jsonl")
+    try:
+        # A file with only startup metadata isn't resumable either.
+        return not any(isinstance(row,dict) and row.get("type") in ("user","assistant")
+                       for row in jsonlines(path))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        # If the transcript cannot be inspected, let the native CLI decide.
+        return False
+
 def simple(t):
     if not isinstance(t,str): return ""
     return " ".join(t.split())[:88]
@@ -33,11 +48,15 @@ def history(kind,cwd,n=15):
     if kind=="claude":
         files=sorted(project(cwd).glob("*.jsonl"),key=lambda f:-f.stat().st_mtime)
         for f in files[:n*2]:
-            title=""
+            title=custom=""
             for ix,j in enumerate(jsonlines(f)):
                 if ix>100: break
+                if not isinstance(j,dict): continue
+                if j.get("type")=="custom-title":
+                    custom=simple(j.get("customTitle"))
                 if j.get("type")=="user" and j.get("cwd")==cwd:
-                    title=simple(j["message"].get("content","")) or "Claude Code"
+                    prompt="" if j.get("isMeta") else simple(j["message"].get("content",""))
+                    title=custom or prompt or "Claude Code"
                     break
             if title: rows.append((f.stem,title,int(f.stat().st_mtime)))
             if len(rows)>=n: break

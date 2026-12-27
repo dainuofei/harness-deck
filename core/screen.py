@@ -10,6 +10,7 @@ import time
 import tty
 
 import engine as e
+import native
 from pane import Pane
 from preview import CONTROL, RESET, SGR, select_lines, view_lines, width
 
@@ -179,6 +180,7 @@ class Browser:
         self.scroll = 0
         self.frame = []
         self.cache = None
+        self.unsaved = False
         self.lines = []
         self.visible = []
         self.drag = None
@@ -246,15 +248,26 @@ class Browser:
         if not self.selected or self.selected.startswith('+'):
             self.lines = []
             return
+        selected = self.shown[self.pos]
+        ended = selected['state'] == 'ended'
         try:
             i = e.load(self.selected)
-            raw = e.capture(i, color=True)
+            raw = e.capture(i, history=e.EXIT_HISTORY if ended else 0, color=True)
         except (e.Problem, OSError):
             raw = ''
         height = max(1, self.size[1] - 3)
-        mark = (self.selected, self.body_width, height, raw)
+        mark = (self.selected, selected.get('native'), ended, self.body_width, height, raw)
         if self.cache != mark:
-            self.lines = view_lines(raw, self.body_width, height)
+            self.unsaved = ended and native.missing_claude_history(selected)
+            if ended:
+                # The exit banner sits at the bottom of a mostly empty grid.
+                # Keep the actual error next to it, even in a short terminal.
+                lines = view_lines(raw, self.body_width)
+                self.lines = [line for line in lines if SGR.sub('', line).strip()]
+                if self.unsaved:
+                    self.lines.append(paint(clip('No saved conversation · → New or history', self.body_width), 215))
+            else:
+                self.lines = view_lines(raw, self.body_width, height)
             self.cache = mark
         else:
             self.next_frame += .14
@@ -349,6 +362,8 @@ class Browser:
                 hint_key = 'Copied'
             elif self.pane:
                 hint_key = '← List' if self.pane.at_start else r'Ctrl+\ List'
+            elif self.unsaved:
+                hint_key = '→ Reopen'
             else:
                 hint_key = '→ Input' if i['state'] != 'ended' else '→ Resume'
             head = clip(i['id'], max(5, self.body_width // 2))
@@ -559,7 +574,7 @@ class Browser:
                 selected = self.selected
                 self.index()
                 self.draw()
-                if self.selected == selected:
+                if self.selected == selected and self.shown[self.pos]['state'] != 'ended':
                     self.focus()
             while True:
                 if time.monotonic() >= self.next_index:

@@ -59,6 +59,11 @@ def start(kind, cwd, ident="", title=""):
     return i["id"]
 
 
+def reopen(item, ident):
+    return e.create(item["kind"], key=item["id"], cwd=item["cwd"], title=item["title"],
+                    resume=ident, model=item["model"], replace_target=item["target"])["id"]
+
+
 def recall(kind, cwd):
     records = native.history(kind, cwd, 80)
     if not records:
@@ -68,11 +73,17 @@ def recall(kind, cwd):
     choice = picker(options, ["--prompt=/ ", "--header=" + NAMES[kind] + "   " + shortpath(cwd) + "\n"])
     if not choice:
         return ""
+    ended = None
+    live = e.panes()
     for i in e.items():
         if i["kind"] == kind and native.identify(i)["native"] == choice:
-            found = e.panes().get(i["target"])
+            found = live.get(i["target"])
             if found and not found["dead"]:
                 return i["id"]
+            if not ended and i["cwd"] == cwd:
+                ended = i
+    if ended:
+        return reopen(ended, choice)
     return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
 
 
@@ -113,19 +124,30 @@ def perform(op, key):
         p = e.panes().get(i["target"])
         if p and not p["dead"]:
             return key
-        ident = native.identify(i)["native"]
+        i = native.identify(i)
+        if native.missing_claude_history(i):
+            choice = picker(["new\tStart a new conversation here", "history\tChoose from project history"],
+                            ["--no-input", "--header=No saved Claude conversation for " +
+                             safe(key) + "\n" + shortpath(i["cwd"]) + "\n"])
+            if choice == "new":
+                return reopen(i, "")
+            if choice == "history":
+                return recall(i["kind"], i["cwd"]) or None
+            return None
+        ident = i["native"]
         if not ident:
             return recall(i["kind"], i["cwd"]) or None
         if not confirm("Resume " + i["title"] + "?", "Resume"):
             return None
-        return start(i["kind"], i["cwd"], ident, i["title"])
+        return reopen(i, ident)
     return key
 
 
 def menu(last="", focus=False):
     tty()
     if last:
-        e.getpane(e.load(last), allow_dead=not focus)
+        # The registration is still useful after the tmux server has exited.
+        e.load(last)
     note = ""
     query = None
     while True:
