@@ -273,13 +273,15 @@ def read(key,history=0,delta=False,raw=False,lines=24):
 
 def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
     """Return observed events, never claim task success from silence."""
-    start=time.monotonic()
+    deadline=time.monotonic()+timeout
     seen={}
     events={}
-    while True:
+    # A zero timeout is a single, non-waiting observation of every target.
+    while not seen or time.monotonic()<deadline:
         live=panes()
         for k in keys:
             if k in events: continue
+            if k in seen and time.monotonic()>=deadline: break
             i=load(k)
             p=live.get(i["target"])
             s=capture(i) if p else ""
@@ -287,6 +289,8 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             state=status(i,p,s)
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
+            # tmux IO can itself take us past the deadline, even mid-poll.
+            if timeout and now>deadline: continue
             reason=None
             if state in ("ended","attention","error"): reason=state
             elif (not after or rev!=after) and (not until or until in s):
@@ -295,9 +299,11 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
                     reason="quiet"
             if reason: events[k]=dict(id=k,event=reason,rev=rev)
         if len(events)==len(keys) or (any_one and events): break
-        if time.monotonic()-start>=timeout:
-            for k in keys:
-                if k not in events: events[k]=dict(id=k,event="timeout",rev=seen[k][0])
-            break
-        time.sleep(.7)
+        remaining=deadline-time.monotonic()
+        if remaining<=0: break
+        # Sample short waits before expiry too, without spinning at the end.
+        time.sleep(min(.7,remaining,max(.05,remaining/2)))
+    if not (any_one and events):
+        for k in keys:
+            if k not in events: events[k]=dict(id=k,event="timeout",rev=seen[k][0])
     return list(events.values())
