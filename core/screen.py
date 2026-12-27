@@ -180,7 +180,7 @@ class Browser:
         self.scroll = 0
         self.frame = []
         self.cache = None
-        self.unsaved = False
+        self.recovery_reason = ''
         self.lines = []
         self.visible = []
         self.drag = None
@@ -250,22 +250,27 @@ class Browser:
             return
         selected = self.shown[self.pos]
         ended = selected['state'] == 'ended'
+        item = selected
         try:
-            i = e.load(self.selected)
-            raw = e.capture(i, history=e.EXIT_HISTORY if ended else 0, color=True)
+            item = e.load(self.selected)
+            raw = e.capture(item, history=e.EXIT_HISTORY if ended else 0, color=True)
         except (e.Problem, OSError):
             raw = ''
         height = max(1, self.size[1] - 3)
-        mark = (self.selected, selected.get('native'), ended, self.body_width, height, raw)
+        mark = (self.selected, item.get('native'), ended, self.body_width, height, raw)
         if self.cache != mark:
-            self.unsaved = ended and native.missing_claude_history(selected)
+            self.recovery_reason = ''
             if ended:
+                if item.get('probe'):
+                    item = native.identify(item)
+                _, self.recovery_reason = native.recovery(item, SGR.sub('', raw))
                 # The exit banner sits at the bottom of a mostly empty grid.
                 # Keep the actual error next to it, even in a short terminal.
                 lines = view_lines(raw, self.body_width)
                 self.lines = [line for line in lines if SGR.sub('', line).strip()]
-                if self.unsaved:
-                    self.lines.append(paint(clip('No saved conversation · → New or history', self.body_width), 215))
+                if self.recovery_reason:
+                    note = self.recovery_reason + ' · → New or history'
+                    self.lines.append(paint(clip(note, self.body_width), 215))
             else:
                 self.lines = view_lines(raw, self.body_width, height)
             self.cache = mark
@@ -362,7 +367,7 @@ class Browser:
                 hint_key = 'Copied'
             elif self.pane:
                 hint_key = '← List' if self.pane.at_start else r'Ctrl+\ List'
-            elif self.unsaved:
+            elif self.recovery_reason:
                 hint_key = '→ Reopen'
             else:
                 hint_key = '→ Input' if i['state'] != 'ended' else '→ Resume'

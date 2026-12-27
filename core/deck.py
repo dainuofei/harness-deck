@@ -71,13 +71,13 @@ def execute(a):
         return listing(True)
     if op=="new":
         msg=clean(message(a.task)) if a.task else None
-        if a.kind=="claude" and a.resume:
-            # Only preflight IDs managed here. External resumes belong to Claude.
+        if a.resume:
+            # Only preflight IDs managed here. External resumes belong to the CLI.
             cwd=directory(a.cwd)
             for entry in listing():
                 if (entry["state"]=="ended" and entry["kind"]==a.kind and entry["native"]==a.resume
-                        and entry["cwd"]==cwd and native.missing_claude_history(entry)):
-                    raise Problem("Claude 未保存这条对话。请在原目录新建会话或用 hd history claude 选择历史")
+                        and entry["cwd"]==cwd and native.missing_history(entry)):
+                    raise Problem(f"{a.kind} 未保存这条对话或记录已不可用。请在原目录新建会话或用 hd history {a.kind} 选择历史")
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         out=dict(id=i["id"],kind=i["kind"],created=True)
         if msg:

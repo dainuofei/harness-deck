@@ -64,7 +64,20 @@ def reopen(item, ident):
                     resume=ident, model=item["model"], replace_target=item["target"])["id"]
 
 
-def recall(kind, cwd):
+def matching_session(kind, cwd, ident):
+    ended = None
+    live = e.panes()
+    for i in e.items():
+        if i["kind"] == kind and native.identify(i)["native"] == ident:
+            found = live.get(i["target"])
+            if found and not found["dead"]:
+                return i["id"], None
+            if not ended and i["cwd"] == cwd:
+                ended = i
+    return None, ended
+
+
+def recall(kind, cwd, *, replace=None):
     records = native.history(kind, cwd, 80)
     if not records:
         raise e.Problem("No history here · " + NAMES[kind])
@@ -73,17 +86,11 @@ def recall(kind, cwd):
     choice = picker(options, ["--prompt=/ ", "--header=" + NAMES[kind] + "   " + shortpath(cwd) + "\n"])
     if not choice:
         return ""
-    ended = None
-    live = e.panes()
-    for i in e.items():
-        if i["kind"] == kind and native.identify(i)["native"] == choice:
-            found = live.get(i["target"])
-            if found and not found["dead"]:
-                return i["id"]
-            if not ended and i["cwd"] == cwd:
-                ended = i
-    if ended:
-        return reopen(ended, choice)
+    active, ended = matching_session(kind, cwd, choice)
+    if active:
+        return active
+    if ended or replace:
+        return reopen(ended or replace, choice)
     return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
 
 
@@ -125,21 +132,22 @@ def perform(op, key):
         if p and not p["dead"]:
             return key
         i = native.identify(i)
-        if native.missing_claude_history(i):
+        tail = e.capture(i, e.EXIT_HISTORY, join=True) if p and not i["native"] else ""
+        ident, reason = native.recovery(i, tail)
+        if reason:
             choice = picker(["new\tStart a new conversation here", "history\tChoose from project history"],
-                            ["--no-input", "--header=No saved Claude conversation for " +
-                             safe(key) + "\n" + shortpath(i["cwd"]) + "\n"])
+                            ["--no-input", "--header=" + reason + " · " + NAMES[i["kind"]] +
+                             " · " + safe(key) + "\n" + shortpath(i["cwd"]) + "\n"])
             if choice == "new":
                 return reopen(i, "")
             if choice == "history":
-                return recall(i["kind"], i["cwd"]) or None
+                return recall(i["kind"], i["cwd"], replace=i) or None
             return None
-        ident = i["native"]
-        if not ident:
-            return recall(i["kind"], i["cwd"]) or None
-        if not confirm("Resume " + i["title"] + "?", "Resume"):
+        label = i["title"] if i["native"] else i["title"] + " · " + ident
+        if not confirm("Resume " + label + "?", "Resume"):
             return None
-        return reopen(i, ident)
+        active, _ = matching_session(i["kind"], i["cwd"], ident)
+        return active or reopen(i, ident)
     return key
 
 

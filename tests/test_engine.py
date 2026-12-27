@@ -82,7 +82,7 @@ class Test(unittest.TestCase):
         with patch.object(native,"project",return_value=e.ROOT), patch.object(e,"tm",offline_tm):
             with patch.object(tui,"picker",return_value="history"), patch.object(tui,"recall",return_value="other") as recall:
                 self.assertEqual(tui.perform("open","desk"),"other")
-                recall.assert_called_once_with("claude",self.i["cwd"])
+                recall.assert_called_once_with("claude",self.i["cwd"],replace=self.i)
             self.assertFalse(launches)
             transcript.write_text('{"type":"custom-title","customTitle":"Saved chat"}\n' +
                                   json.dumps(dict(type="user",cwd=self.i["cwd"],isMeta=True,

@@ -1,5 +1,5 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
-import json, re, sqlite3, contextlib, urllib.parse, datetime, os
+import json, re, sqlite3, contextlib, urllib.parse, os
 from pathlib import Path
 from engine import HOME, ROOT, revision, locked, load, save, compact
 
@@ -24,20 +24,94 @@ def jsonlines(path,limit=0):
 def project(cwd):
     return HOME/".claude/projects"/re.sub(r"[^a-zA-Z0-9]","-",cwd)
 
-def missing_claude_history(i):
-    """--session-id reserves an ID before Claude saves any conversation."""
-    if i["kind"]!="claude": return False
-    if not i.get("native"): return True
-    path=project(i["cwd"])/(i["native"]+".jsonl")
+def has_data(path):
     try:
-        # A file with only startup metadata isn't resumable either.
+        return path.is_file() and path.stat().st_size>0
+    except FileNotFoundError:
+        return False
+
+def workspace_matches(uris,cwd):
+    try:
+        places=json.loads(uris or '[]')
+        return isinstance(places,list) and any(
+            isinstance(x,str) and urllib.parse.unquote(urllib.parse.urlparse(x).path).rstrip('/')==cwd.rstrip('/')
+            for x in places)
+    except (TypeError,ValueError):
+        return False
+
+def saved_rows(db,kind,cwd,ident):
+    """Use the same eligibility checks for exact resume and the project picker."""
+    if kind=="codex":
+        sql="""SELECT id,coalesce(nullif(name,''),title),updated_at,rollout_path FROM threads
+               WHERE cwd=? AND archived=0 AND agent_role IS NULL
+               AND (has_user_event=1 OR first_user_message!='' OR name!='')"""
+        if ident: sql+=" AND id=?"
+        for uid,title,ts,path in db.execute(sql+" ORDER BY updated_at DESC",(cwd,ident) if ident else (cwd,)):
+            # Older rollouts may be compressed without changing the indexed path.
+            if path and (has_data(Path(path)) or has_data(Path(path+".zst"))):
+                yield uid,title,ts
+    elif kind=="opencode":
+        # --session also accepts nonexistent IDs and may silently start fresh.
+        sql="""SELECT id,title,time_updated/1000 FROM session_v2 s
+               WHERE directory=? AND parent_id IS NULL AND time_archived IS NULL
+               AND EXISTS (SELECT 1 FROM session_message m WHERE m.session_id=s.id AND m.type IN ('user','assistant','shell'))"""
+        if ident: sql+=" AND id=?"
+        yield from db.execute(sql+" ORDER BY time_updated DESC",(cwd,ident) if ident else (cwd,))
+    elif kind=="agy":
+        sql="""SELECT conversation_id,title,workspace_uris,strftime('%s',last_modified_time),app_data_dir
+               FROM conversation_summaries WHERE non_top_level=0 AND step_count>0"""
+        if ident: sql+=" AND conversation_id=?"
+        for uid,title,uris,ts,folder in db.execute(sql+" ORDER BY last_modified_time DESC",(ident,) if ident else ()):
+            if not workspace_matches(uris,cwd): continue
+            if folder in ("antigravity-cli","antigravity"):
+                store=HOME/".gemini"/folder/"conversations"
+                if not any(has_data(store/(uid+ext)) for ext in (".db",".pb")): continue
+            yield uid,title,int(ts or 0)
+
+def saved_record(kind,cwd,ident):
+    if not (HOME/DB[kind]).is_file(): return None
+    with database(kind) as db:
+        return next(saved_rows(db,kind,cwd,ident),None)
+
+def missing_history(i):
+    """An ID may be reserved before the native client has saved a conversation."""
+    ident=i.get("native")
+    if not ident: return True
+    kind=i["kind"]
+    try:
+        if kind!="claude":
+            return saved_record(kind,i["cwd"],ident) is None
+        path=project(i["cwd"])/(ident+".jsonl")
         return not any(isinstance(row,dict) and row.get("type") in ("user","assistant")
                        for row in jsonlines(path))
     except FileNotFoundError:
         return True
-    except OSError:
-        # If the transcript cannot be inspected, let the native CLI decide.
+    except (OSError,sqlite3.Error,ValueError):
+        # A locked or unfamiliar index is not proof that the session is gone.
         return False
+
+EXIT_HINTS={
+    "codex": re.compile(r"(?:^|\n)To reconnect, run:\n +codex resume ([0-9a-f-]{36})\Z"),
+    "opencode": re.compile(r"(?:^|\n) *Continue +opencode -s (ses_[a-zA-Z0-9]+)\Z"),
+}
+
+def recovery(i,screen=""):
+    """Return a candidate for confirmation, never execute or register terminal output."""
+    if i.get("native"):
+        if missing_history(i): return "", "Saved conversation unavailable"
+        return i["native"], ""
+    # Manual input has no hd send fingerprint. Only consider a native exit footer
+    # immediately before a normal exit, and verify that ID in this project's store.
+    hint=EXIT_HINTS.get(i["kind"])
+    before,_,banner=compact(screen).rpartition("\n")
+    if hint and banner.startswith("Pane is dead (status 0,"):
+        match=hint.search(before)
+        if match:
+            ident=match.group(1)
+            try:
+                if saved_record(i["kind"],i["cwd"],ident): return ident,""
+            except (sqlite3.Error,OSError,ValueError): pass
+    return "", "No linked conversation"
 
 def simple(t):
     if not isinstance(t,str): return ""
@@ -60,18 +134,11 @@ def history(kind,cwd,n=15):
                     break
             if title: rows.append((f.stem,title,int(f.stat().st_mtime)))
             if len(rows)>=n: break
-    else:
+    elif (HOME/DB[kind]).is_file():
         with database(kind) as c:
-            if kind=="codex":
-                rows=c.execute("SELECT id,coalesce(nullif(name,''),title),updated_at FROM threads WHERE cwd=? AND archived=0 AND (has_user_event=1 OR first_user_message!='') AND agent_role IS NULL ORDER BY updated_at DESC LIMIT ?",(cwd,n)).fetchall()
-            elif kind=="opencode":
-                rows=c.execute("SELECT id,title,time_updated/1000 FROM session_v2 WHERE directory=? AND parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?",(cwd,n)).fetchall()
-            elif kind=="agy":
-                for ident,title,uris,ts in c.execute("SELECT conversation_id,title,workspace_uris,last_modified_time FROM conversation_summaries WHERE non_top_level=0 ORDER BY last_modified_time DESC"):
-                    places=json.loads(uris or '[]')
-                    if any(urllib.parse.unquote(urllib.parse.urlparse(x).path).rstrip('/')==cwd.rstrip('/') for x in places):
-                        rows.append((ident,title,datetime.datetime.fromisoformat(ts).timestamp()))
-                        if len(rows)>=n: break
+            for row in saved_rows(c,kind,cwd,None):
+                rows.append(row)
+                if len(rows)>=n: break
     return [dict(id=i,title=simple(t) or i,updated=int(ts)) for i,t,ts in rows]
 
 def identify(i):
