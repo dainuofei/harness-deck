@@ -110,6 +110,8 @@ def perform(op, key, *, displayed_target=None):
     if key.startswith("+"):
         return start(key[1:], os.getcwd()) if op == "open" else None
     i = e.load(key)
+    if displayed_target is not None and i["target"] != displayed_target:
+        raise e.Problem("会话已更换，请重新确认")
     if op == "close":
         pane = e.panes().get(i["target"])
         scope = " in all windows" if pane and pane["attached"] else ""
@@ -128,8 +130,6 @@ def perform(op, key, *, displayed_target=None):
                 e.label(i)
             e.save(i)
     elif op == "open":
-        if displayed_target is not None and i["target"] != displayed_target:
-            raise e.Problem("会话已更换，请重新确认")
         p = e.panes().get(i["target"])
         if p and not p["dead"]:
             return key
@@ -169,7 +169,9 @@ def menu(last="", focus=False):
             last, note, query, focus = key, "", browser.query, False
             choices = iter(lambda: actions(key), "") if op == "actions" else [op]
             for choice in choices:
-                target = browser.shown[browser.pos].get("target") if choice == "open" and browser.shown else None
+                # The same public ID and title can refer to another terminal
+                # by the time the user finishes the Actions picker.
+                target = browser.shown[browser.pos].get("target") if choice in ("open", "close") and browser.shown else None
                 chosen = perform(choice, key, displayed_target=target)
                 if chosen:
                     last = chosen

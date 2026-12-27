@@ -250,6 +250,21 @@ class Test(unittest.TestCase):
             e.remove("desk",confirmed_target="hd-previous")
         self.assertIn("READY",e.capture(self.i))
 
+    def test_close_from_stale_list_or_actions_never_offers_the_replacement(self):
+        for action in ("close","actions"):
+            with self.subTest(action=action), patch.object(tui,"tty"), \
+                 patch.object(tui,"Browser") as browser, \
+                 patch.object(tui,"actions",side_effect=["close",""]), \
+                 patch.object(tui,"confirm",return_value=False) as confirm:
+                view=browser.return_value
+                view.query,view.pos=None,0
+                view.shown=[dict(self.i,target="hd-previous")]
+                view.run.side_effect=[(action,"desk"),("quit","desk")]
+                tui.menu("desk")
+                confirm.assert_not_called()
+                self.assertIn("会话已更换",browser.call_args.args[1])
+                self.assertIn("READY",e.capture(self.i))
+
     def test_focus_checks_the_displayed_terminal_not_just_the_id(self):
         self.assertNotIn("target",e.listing(True)[0])
         browser=tui.Browser("desk")
