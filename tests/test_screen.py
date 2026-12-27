@@ -1,0 +1,104 @@
+"""Arrow navigation and live redrawing, verified in disposable terminal sessions."""
+import os
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if "engine" not in sys.modules:
+    os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
+sys.path.insert(0, str(ROOT / "core"))
+import engine as e
+from screen import Input, SGR, clip, view_lines
+
+class TestScreen(unittest.TestCase):
+    def test_input(self):
+        events = Input()
+        self.assertEqual(list(events.feed(b"\033[")), [])
+        self.assertEqual(list(events.feed(b"B\033[A\033[C\033[D")), ["down","up","right","left"])
+        self.assertEqual(list(events.feed(b"\033[200~tdq\r\033[201~")), [])
+        self.assertEqual(list(events.feed("中文".encode())), ["中", "文"])
+
+    def test_columns(self):
+        self.assertEqual(clip("任务Alpha", 6), "任务A…")
+        lines = view_lines("  a\n\n\033[31m一二三\033[0m\n──────────\n  b", 5)
+        self.assertEqual([SGR.sub("", row) for row in lines], ["  a", "", "一二", "三", "─────", "  b"])
+        for line in view_lines("\x1b]52;c;nope\x07\n\x1b[2J", 30):
+            self.assertNotIn("\x1b", SGR.sub("", line))
+
+    def test_live_selection(self):
+        self.assertTrue(e.SUITE.startswith("test-"))
+        e.init()
+        outer = [e.TM[0], "-L", e.SUITE + "-view", "-f", "/dev/null"]
+        def run(*args):
+            return subprocess.check_output(outer + list(args), text=True)
+        def key(*keys):
+            run("send-keys", "-t", "ui", *keys)
+        def wait(want, absent="not-present"):
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                screen = run("capture-pane", "-t", "ui", "-p")
+                if want in screen and absent not in screen:
+                    return screen
+                time.sleep(.04)
+            self.fail(f"{want!r} missing or {absent!r} still visible:\n{screen}")
+        def session(k,title,text):
+            target = "hd-" + uuid.uuid4().hex
+            e.tm("new-session","-d","-s",target,"-x","142","-y","37",
+                 sys.executable,"-u","-c",
+                 "import sys,tty;tty.setraw(0);print('\\033[?2004h'+sys.argv[1]);exec('while True: print(sys.stdin.read(1),end=\"\")')", text)
+            i = dict(kind="codex",cwd=str(e.ROOT),title=title,target=target,manual=False,id=k,
+                     model="",native="",created=time.time())
+            e.save(i)
+            e.label(i)
+            return i
+        try:
+            run("new-session","-d","-s","ui","-x","118","-y","34","env","-u","TMUX","-u","TMUX_PANE",
+                "TERM=xterm-256color",str(ROOT/"core/hdeck"))
+            run("set-option","-g","status","off")
+            wait("New session")
+            a = session("a","任务 A","FIRST_PREVIEW")
+            b = session("b","任务 B","SECOND_PREVIEW")
+            wait("SECOND_PREVIEW","FIRST_PREVIEW")
+            key("Down")
+            wait("FIRST_PREVIEW","SECOND_PREVIEW")
+            key("Up","Down","Up")
+            wait("SECOND_PREVIEW","FIRST_PREVIEW")
+            e.tm("send-keys","-t",b["target"],"-l","LIVE_UPDATE")
+            wait("LIVE_UPDATE")
+            for item in (a,b):
+                p = e.getpane(item)
+                self.assertEqual((p["cols"],p["rows"],p["attached"]), (142,37,0))
+                self.assertFalse(e.load(item["id"])["manual"])
+            run("resize-window","-t","ui","-x","82","-y","18")
+            wait("任务 B")
+            key("Right")
+            wait("F2  take")
+            key("x", "Down")
+            wait("FIRST_PREVIEW","SECOND_PREVIEW")
+            self.assertNotIn("x", e.capture(b))
+            key("Up")
+            wait("LIVE_UPDATE","FIRST_PREVIEW")
+            key("Left")
+            wait("Sessions")
+            key("?", "Down")
+            wait("Actions")
+            key("Left")
+            wait("Sessions")
+            key("/","任务 A")
+            wait("FIRST_PREVIEW","SECOND_PREVIEW")
+            key("Escape")
+            wait("任务 B")
+            key("q")
+        finally:
+            subprocess.run(outer + ["kill-server"],capture_output=True)
+            e.tm("kill-server",check=False)
+            shutil.rmtree(e.ROOT,ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

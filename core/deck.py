@@ -118,11 +118,18 @@ def display(op,rows):
 if __name__=="__main__":
     init()
     try:
-        if len(sys.argv)==1 or sys.argv[1] in ("tui","_preview","_rows","view","take"):
+        if len(sys.argv)==1 or sys.argv[1] in ("tui","view","take","_preview","_rows"):
             import tui
             if len(sys.argv)==1 or sys.argv[1:]==["tui"]: tui.menu()
-            elif sys.argv[1]=="_rows": sys.stdout.write("\0".join(tui.rows())+"\0")
-            elif sys.argv[1]=="_preview" and len(sys.argv)>2: tui.render_preview(sys.argv[2])
+            # Older open fzf menus keep calling these until the user restarts.
+            elif sys.argv[1]=="_rows":
+                from screen import safe
+                entries=[i["id"]+"\\t"+safe(i["title"]) for i in listing()]
+                sys.stdout.write("\\0".join(entries+["+"+k+"\\t+ "+k for k in KINDS])+"\\0")
+            elif sys.argv[1]=="_preview" and len(sys.argv)>2:
+                key=sys.argv[2]
+                if key.startswith("+"): print(key[1:])
+                else: print(capture(load(key)))
             elif sys.argv[1] in ("view","take") and len(sys.argv)==3: tui.attach(sys.argv[2],sys.argv[1]=="take")
             else: parser().print_help()
             sys.exit(0)

@@ -4,18 +4,30 @@
 
 ## 日常使用
 
-| 目标 | 操作 |
-|---|---|
-| 查看 | 上下键或鼠标选中会话，右侧显示实时预览。Enter 或双击全屏只读查看 |
-| 接管 | 在列表按 t，或在全屏按 F2。部分 Mac 键盘需按 fn + F2 |
-| 返回列表 | 按 Ctrl+]。直接用 hdeck view 或 take 打开时会回到 shell |
-| 交还 | 清空未提交的草稿后，在全屏按 F2，或回列表按 r |
-| 新建 | 选择下方任一 Harness 的「＋」条目后按 Enter，或按 n。新会话直接由你接管 |
-| 恢复 | 按 h，选择启动目录里的原生历史。也可在对应「＋」条目上按 h |
-| 搜索或改名 | 按 / 搜索，按 e 修改显示名称。会话 ID 保持不变 |
-| 离开 | q 或 Esc 退出列表，仍保留进程。d 经过确认后终止并移除会话 |
+**↑ ↓ 选中即显示，→ 全屏，← 返回。** 列表和只读全屏都可以用上下键连续切换会话。列表里的预览实时更新，保留颜色和换行，不向会话发送输入，也不改变它的终端尺寸。窗口很窄时长行会折行。用鼠标滚轮或 Page Up / Page Down 回看预览。
 
-按 Ctrl+]、切换标签或关闭窗口都会保留人工锁。再次接管时仍可编辑草稿。人工锁阻止 hdeck 自动发送、按键、打断和结束，不会暂停已经开始的生成或工具操作。主控只需能在本机执行 hdeck，不必从列表里启动。
+| 操作 | 按键 |
+|---|---|
+| 接管当前会话 | t 或 F2，部分 Mac 键盘需要 fn + F2 |
+| 交还主控 | 接管中按 F2，或回到列表按 r |
+| 接管时返回列表，保留草稿和人工锁 | Ctrl+] |
+| 搜索、更多操作 | / 和 ? |
+| 新建、恢复历史 | n 和 h |
+| 离开列表，保留会话 | q 或 Esc |
+
+没有会话时，用 ↑ ↓ 选择 Harness，按 → 创建并接管。接管后方向键由原生编辑器处理。新建会话跟随所选 Harness 的权限、认证和模型配置。
+
+人工锁会阻止 hdeck 自动输入、打断和结束会话。已经开始的工作会继续运行。切换标签或关闭窗口不会自动交还，交还前先处理未提交的草稿。主控只需能在本机执行 hdeck，不必从列表里启动。
+
+## 安装
+
+在 Apple Silicon Mac 上需要 Ghostty、Python 3.9+、Homebrew tmux 和 fzf，以及想使用的原生 CLI。当前版本验证过 tmux 3.8a 和 fzf 0.73.1。把 ~/.local/bin 加入 PATH，在仓库根目录运行下面的命令。
+
+~~~sh
+./install.sh
+hdeck doctor
+hdeck
+~~~
 
 ## 发给主控的话
 
@@ -49,4 +61,4 @@ hdeck take review
 
 ## 维护
 
-程序安装在 ~/.local/share/harness-deck，入口是 ~/.local/bin/hdeck。会话注册信息及可选的增量屏幕缓存保存在 ~/Library/Application Support/Harness Deck/main。原生记录由各个 CLI 自己管理。此目录的 install.sh 可以重新安装程序和技能。运行 hdeck doctor 检查路径。离线集成测试可运行 /opt/homebrew/bin/python3.12 -B tests/test_engine.py，只使用临时终端，不调用模型。
+程序安装在 ~/.local/share/harness-deck，入口是 ~/.local/bin/hdeck。会话注册信息及可选的增量屏幕缓存保存在 ~/Library/Application Support/Harness Deck/main。原生记录由各个 CLI 自己管理。此目录的 install.sh 可以重新安装程序和技能。运行 hdeck doctor 检查路径。离线集成测试可运行 python3 -B -m unittest discover -s tests -v，只使用临时终端，不调用模型。

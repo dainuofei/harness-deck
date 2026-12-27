@@ -11,7 +11,7 @@ if test -e "$dest" && ! test -f "$dest/.hdeck"; then
 fi
 mkdir -p "$dest/core" "$dest/harness-deck/agents" "$HOME/.local/bin"
 touch "$dest/.hdeck"
-cp core/*.py core/hdeck core/tmux.conf "$dest/core/"
+cp core/*.py core/hdeck core/*.conf "$dest/core/"
 cp harness-deck/SKILL.md "$dest/harness-deck/"
 cp harness-deck/agents/openai.yaml "$dest/harness-deck/agents/"
 link() {

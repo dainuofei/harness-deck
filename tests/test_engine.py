@@ -1,11 +1,13 @@
 """Offline integration test against a fresh, isolated tty. No inference or user project."""
-import os, sys, json, time, uuid, unittest, subprocess, threading, shutil, select, base64
+import os, sys, time, uuid, unittest, subprocess, shutil
 from pathlib import Path
-os.environ["HDECK_INSTANCE"]="test-"+uuid.uuid4().hex[:12]
+if "engine" not in sys.modules:
+    os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
 ROOTDIR=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOTDIR/"core"))
 import engine as e
-e.init()
+if not e.SUITE.startswith("test-"):
+    raise RuntimeError("Expected a disposable tmux server")
 TEST=r"""
 import os,sys,termios,tty
 tty.setraw(0)
@@ -19,6 +21,7 @@ while True:
 
 class Test(unittest.TestCase):
     def setUp(self):
+        e.init()
         self.target="hd-"+uuid.uuid4().hex
         e.tm("new-session","-d","-s",self.target,"-x","112","-y","36",sys.executable,"-c",TEST)
         self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,manual=False,title="test",cwd=str(e.ROOT),model="",native="")
@@ -59,8 +62,8 @@ class Test(unittest.TestCase):
             run("new-session","-d","-s","screen","-x","119","-y","34","env","-u","TMUX","-u","TMUX_PANE","TERM=xterm-256color",str(ROOTDIR/"core/hdeck"))
             run("set-option","-g","status","off")
             until("READY")
-            key("Enter")
-            until("F2 接管")
+            key("Right")
+            until("F2  take")
             key("x","y","z")
             e.send("desk","BOT")
             time.sleep(.2)
@@ -69,7 +72,7 @@ class Test(unittest.TestCase):
             e.press("desk",["Escape"])
             until("CANCELLED")
             key("F2")
-            until("F2 交还")
+            until("F2  release")
             self.assertRaises(e.Problem,e.send,"desk","block")
             self.assertRaises(e.Problem,e.press,"desk",["Enter"])
             self.assertRaises(e.Problem,e.remove,"desk")
@@ -77,16 +80,16 @@ class Test(unittest.TestCase):
             until("人工草稿")
             self.assertIn("人工草稿",e.read("desk")["text"])
             key("C-]")
-            until("Harness Deck")
+            until("Sessions")
             self.assertEqual(e.wait(["desk"],timeout=0)[0]["event"],"manual")
             key("t")
-            until("F2 交还")
+            until("F2  release")
             key("F2")
-            until("F2 接管")
+            until("F2  take")
             self.assertFalse(e.load("desk")["manual"])
             self.assertEqual(e.getpane(self.i)["pid"],pid)
             key("C-]")
-            until("Harness Deck")
+            until("Sessions")
             key("q")
         finally:
             subprocess.run(outer+["kill-server"],capture_output=True)
