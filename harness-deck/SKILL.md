@@ -27,12 +27,12 @@ description: 用 hd（hdeck）操作 Claude Code、Codex、OpenCode 和 Antigrav
 hd list --json
 hd new claude review --task '切换会话后偶尔能看到上个会话的消息。另一个会话正在改界面，你先只读排查一下原因。' --json
 hd read fix review -n 16 --json
-hd wait fix review --any --timeout 10 --json
+hd wait fix review --any --until-idle --timeout 10 --json
 hd result review --json  # 假设 review 先回话
 ```
 
 - **新建**　`created` 表示已创建，`submitted` 表示已提交首条任务。启动中先读屏确认，避免重复发送。
-- **轮看**　对仍在进行的会话短暂等待，收到事件或超时（退出码 3）后再读屏。批量读取退出码 2 时仍可处理成功项。遇到 `cause=removed` 或 `replaced`，停下对旧会话的操作，重新核对列表。
+- **轮看**　对仍在进行的会话短暂等待，`idle` 也可能是中断，`attention` 需要检查界面。`unknown` 时不要推断已完成。收到事件或超时（退出码 3）后再读屏。批量读取退出码 2 时仍可处理成功项。遇到 `cause=removed` 或 `replaced`，停下对旧会话的操作，重新核对列表。
 - **读屏**　`ready` 只描述输入框。`generation=unknown` 且 `busy_seen=true` 时，生成提示可能被遮住。`hd read fix --delta --reader lead` 可看增量，有删除或截断时去掉增量参数补读。
 - **核对回复**　画面安静或输入回显都不能证明任务完成。看 `result` 的 `phase` 区分 `pending`、`progress` 和 `final`。`source=screen` 可能混入旧答，必要时用 `hd read review --history 200 -n 80` 补看。`--previous` 只用于回看上轮。
 

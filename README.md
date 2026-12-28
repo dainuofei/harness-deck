@@ -111,6 +111,26 @@ hd list --json
 
 支持 Claude Code、Codex、OpenCode 和 Antigravity（Agy）。子会话默认沿用各自的模型和权限配置，包括可能已启用的免确认模式。`hd` 不会自动注入角色提示。不同会话可能改到同一工作目录，需要并行改代码时分配不同文件或 worktree。
 
+## 看懂会话状态
+
+列表和分屏显示 Agent 正在做什么。模型等待工具时，终端可能很久没有输出。已经空闲的客户端也会定期刷新界面。hd 单独记录这些画面活动。
+
+| 界面 | JSON 的 `state` | 含义 |
+|---|---|---|
+| working | `busy` | 刚提交、正在生成或使用工具 |
+| waiting | `attention` | 需要检查授权、登录或其他交互提示 |
+| idle | `idle` | 已确认空闲，包括中断后回到输入框和新会话欢迎页 |
+| starting | `starting` | 客户端还在启动 |
+| error | `error` | 检测到错误，查看原生界面了解原因 |
+| unknown | `unknown` | 暂时缺少可靠证据，例如还无法关联原生会话 |
+| ended | `ended` | 终端已退出或移除 |
+
+`hd list --json` 和 `hd read ID --json` 中，`alive` 表示终端仍在运行。`state_source` 标明判断依据，包括原生记录 `native`、界面 `screen`、新会话欢迎页 `welcome`、刚提交 `submission`、进程 `process` 和证据不足 `none`。升级旧脚本时，原先的 `active`、`quiet` 和 `inspect` 状态改用上表。要判断画面近期是否有活动，读取 `hd read` 的 `active` 布尔值。
+
+**等任一 Agent 停下来**可以用 `hd wait ideas review --any --until-idle --timeout 90 --json`。检查返回的 `event`。除了 `idle`，需要交互、报错或退出时也会返回 `attention`、`error` 或 `ended`。中断也会进入空闲，请用 `hd result ID --json` 和实际产物核对任务完成情况。省略 `--until-idle` 仍按画面稳定时间等待，`--idle` 只控制这种等待的秒数。
+
+hd 只读查询本机原生记录。刚提交时会短暂显示 working，上一轮的空闲记录不能结束新一轮。缺少本轮信号时会转为 unknown，`--until-idle` 继续等到确认或超时。已观察到任务且无法确认是否停止时，普通 `hd send` 会暂停发送。详见[四种客户端实测](docs/会话状态验收.md)。
+
 ## 自动化命令
 
 ~~~sh
@@ -119,7 +139,7 @@ hd new agy ideas --cwd "$PWD" --title '方案' --task '只读查看 README，列
 hd new codex review --cwd "$PWD" --title '独立审阅'
 hd send review '核对 README 与实现，给出文件位置。只读。'
 hd read ideas review -n 16 --json
-hd wait ideas review --any --timeout 10 --json
+hd wait ideas review --any --until-idle --timeout 10 --json
 hd read ideas review -n 16 --json
 hd result ideas    # 假设 ideas 先回话，核对它刚才的答复
 hd history codex --cwd "$PWD"
@@ -134,7 +154,7 @@ hd take review     # 兼容原命令，焦点直接在输入区
 - Claude Code 的单行空框与光标在行首的纯空格草稿可能完全相同。仅在发送前识别到这种界面时，hd 会按一次 End 检查。若光标移到了空格末尾，hd 会按 Home 还原位置并停止发送。
 - `hd send ID '下一项任务' --queue` 允许在生成中追加任务。Codex 粘贴后若在输入框下方提示 `tab to queue`，hd 会用 Tab 排到下一轮。其他界面仍用 Enter 提交，处理方式取决于原生客户端。需要确保上一轮先完成时，请核对答复后再发。
 - `hd read ideas review -n 16 --json` 按顺序读取每个窗口最近 16 行，各自带画面版本。一次读多个时返回数组，相同 ID 只读一次。有窗口读不到时，该项带 `error`，仍返回其余内容，退出码为 2。只传一个 ID 时仍返回一个对象。
-- `hd read` 分别报告近期画面活动（`active`）、生成观察（`generation`）和草稿判断（`draft`）。`busy_seen` 表示这一轮曾看到生成提示，提示消失后生成状态可能是 `unknown`。输入前核对画面和版本，草稿存在或无法判断时避免发送。
+- `hd read` 分别报告近期画面活动（`active`）、生成观察（`generation`）和草稿判断（`draft`）。`busy_seen` 表示读屏时曾观察到本轮正在运行。输入前核对画面和版本，草稿存在或无法判断时避免发送。
 - `hd read ID --delta --reader lead` 让 lead 独立对比自己的上次完整快照。不传 `--reader` 沿用共享基线。`changed` 表示是否变化，`deleted` 统计删除和被替换的旧行，`truncated` 标明显示行数受限。正文只有新增和替换，删除时可能为空。需要时用 `hd read ID -n 0` 重新看全屏。
 - wait 在本机等待，不调用模型。quiet 只说明画面暂时稳定。--after 接收 send 返回的 before 值。--any 返回首次观察到匹配的那一轮中所有命中的会话，同轮按参数顺序排列，无法从先后位置推断实际完成时间。--until 按字面匹配，自动折行会接起来，明确换行会保留，回显的提示也可能命中。正数超时只接纳期限内观察到的事件，`--timeout 0` 对每个目标立即检查一次。超时退出码为 3。
 - wait 从首次观测起跟着原终端和已识别的对话。原会话被移除或换成另一条对话时，返回 `event=ended`，附 `cause=removed` 或 `cause=replaced`。其他会话照常等待，已经记录的事件保留。开始时就找不到指定会话会报错。
