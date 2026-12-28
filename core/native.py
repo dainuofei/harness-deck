@@ -1,5 +1,5 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
-import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess
+import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess, uuid
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -268,6 +268,37 @@ def history(kind,cwd,n=15):
                 if len(rows)>=n: break
     return [dict(id=i,title=simple(t) or i,updated=int(ts)) for i,t,ts in rows]
 
+# Codex publishes these fields over OSC 0 even before the first turn is
+# persisted. The thread-id field can abbreviate the UUID after 29 characters.
+CODEX_TITLE=re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5}(?:[0-9a-f]{7}|\.\.\.)) \| (.+)")
+CODEX_ATTENTION=re.compile(r"\[ [.!] \] Action Required(?: \||$)")
+
+def codex_title(i,p):
+    if i.get("kind")!="codex": return "",None
+    title=p.get("title","")
+    match=CODEX_TITLE.fullmatch(title)
+    if not match:
+        # Windows opened before the override use Codex's default activity field.
+        return "",("attention" if CODEX_ATTENTION.match(title) else None)
+    prefix=match[1].rstrip(".")
+    if prefix==i.get("codex_previous"): return "",None
+    label=match[2]
+    if "Action Required" in label: return prefix,"attention"
+    status=label.split()[0] if label.strip() else ""
+    return prefix,{"Ready":"idle","Working":"busy","Thinking":"busy","Starting":"starting"}.get(status)
+
+def codex_identity(i,prefix):
+    """Resolve the native title only in the pane's project. Never choose the newest row."""
+    try:
+        with database("codex") as db:
+            rows=list(db.execute("""SELECT id,cwd FROM threads WHERE id GLOB ?
+                                    AND archived=0 AND agent_role IS NULL LIMIT 2""",(prefix+"*",)))
+        if len(rows)==1 and rows[0][1]==i["cwd"] and str(uuid.UUID(rows[0][0]))==rows[0][0]:
+            return rows[0][0]
+    except READ_ERRORS:
+        pass
+    return ""
+
 def codex_first_turn(path):
     """Thread creation may precede the first prompt by hours."""
     if not path: return None
@@ -325,6 +356,12 @@ def welcome(kind,screen,*,peer=False):
                 and [s for s in lines if s.startswith(">")] in
                     ([">"],["> Plan mode: research & plan only (shift+tab to cycle)"]))
     if kind=="codex":
+        # Older panes do not publish a run-state. Typing removes both
+        # the placeholder and shortcuts, but the unused start page remains.
+        if (not peer and lines[0].startswith(">_ OpenAI Codex")
+                and any(s.startswith("To get started, describe a task") for s in lines)):
+            return (sum(s.startswith(("›","»")) for s in lines)==1
+                    and not any(s.startswith("• ") for s in lines))
         if "» Ask Codex to do anything" in lines and any("for agents" in row and "shortcuts" in row for row in lines):
             return not any(row.startswith(("• ", "› ")) for row in lines)
         if not peer and any("for agents" in row and "shortcuts" in row for row in lines):
@@ -421,6 +458,7 @@ def selected_history(i,screen):
 
 def identify(i):
     """Bind only a unique, timely input from this terminal's project."""
+    if i.get("codex_thread") or i.get("codex_previous"): return i
     if i.get("conversation") and not i["native"]:
         # An ambiguous /new first turn can still acquire definitive
         # evidence from the normal exit footer of this exact pane.
@@ -528,11 +566,45 @@ class Replies:
         if self.started is None or self.started<stamp: return False
         return not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
 
+def codex_events(path):
+    """Read complete records back to the current turn, even across large tool outputs."""
+    plain=Path(path)
+    if plain.suffix==".zst" or not has_data(plain):
+        yield from rollout(path)
+        return
+    blocks=[]
+    with plain.open("rb") as f:
+        end=f.seek(0,os.SEEK_END)
+        while end:
+            start=max(0,end-4*1024*1024)
+            f.seek(max(0,start-1))
+            if start: f.readline()  # The previous block owns a line spanning the boundary.
+            events=[]
+            found=False
+            while f.tell()<end:
+                line=f.readline()
+                if not line: break
+                if b'"event_msg"' not in line: continue
+                try: row=json.loads(line)
+                except (ValueError,UnicodeError): continue
+                if not isinstance(row,dict) or row.get("type")!="event_msg": continue
+                payload=row.get("payload")
+                if not isinstance(payload,dict): continue
+                kind=payload.get("type")
+                if kind in ("task_started","user_message"): found=True
+                elif kind not in ("task_complete","turn_aborted","error"): continue
+                events.append(row)
+            blocks.append(events)
+            if found: break
+            end=start
+    for events in reversed(blocks):
+        yield from events
+
 def codex_replies(path,r):
     # A completed turn can be empty. Its lifecycle and its public answer
     # are independent, particularly after an interrupt.
     state=None
-    for j in rollout(path,4*1024*1024):
+    for j in codex_events(path):
         if not isinstance(j,dict) or j.get("type")!="event_msg": continue
         p=j.get("payload")
         if not isinstance(p,dict): continue

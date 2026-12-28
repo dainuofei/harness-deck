@@ -46,6 +46,19 @@ class Test(unittest.TestCase):
         row=next(i for i in e.listing(True) if i["id"]=="desk")
         self.assertEqual((row["state"],row["exit"]),("ended","0"))
 
+    def test_codex_state_uses_private_pane_title_without_welcome_text(self):
+        self.i["kind"]="codex"
+        e.save(self.i)
+        prefix=str(uuid.uuid4())[:29]+"... | "
+        with patch.object(native,"HOME",e.ROOT):
+            for label,state,event in (("Ready","idle","idle"),("Working ⠼","busy","timeout"),
+                                      ("Working [ ! ] Action Required","attention","attention")):
+                e.tm("select-pane","-t","="+self.target+":","-T",prefix+label)
+                self.assertEqual(e.listing(True)[0]["state"],state)
+                read=e.read("desk")
+                self.assertEqual((read["state"],read["state_source"]),(state,"native"))
+                self.assertEqual(e.wait(["desk"],timeout=0,until_idle=True)[0]["event"],event)
+
     def test_invalid_instance_is_a_cli_error(self):
         for bad in ("Dev", "work_2", "", "x"*33):
             p=subprocess.run([ROOTDIR/"core/hdeck","list","--json"],text=True,capture_output=True,

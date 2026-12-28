@@ -78,6 +78,50 @@ class Linking(unittest.TestCase):
                 ("first",self.submitted*1000), ("second",self.submitted*1000+30)]):
             self.assertEqual(self.identify(), "")
 
+    def test_codex_title_tracks_the_pane_before_and_after_publication(self):
+        db=self.index("codex","CREATE TABLE threads(id,cwd,archived,agent_role)")
+        del self.item["probe"],self.item["probe_end"]
+        engine.save(self.item)
+        first,other=str(uuid.uuid4()),str(uuid.uuid4())
+        pane=dict(dead=False,paste=True,title=first[:29]+"... | Ready")
+        def refresh():
+            with patch.object(engine,"panes",return_value={"A":pane}):
+                return engine.refresh_session(engine.load("desk"),pane)
+        initial=refresh()
+        self.assertFalse(initial["native"])
+        self.assertEqual(engine.classify(initial,pane,"草稿"),("idle","native"))
+        for uid in (other,first):
+            db.execute("INSERT INTO threads VALUES(?,?,0,NULL)",(uid,self.item["cwd"]))
+        db.commit()
+        # No Enter or prompt fingerprint was observed. Thread publication must
+        # preserve a waiter's rev, even if two windows share the same project.
+        linked=refresh()
+        self.assertEqual(linked["native"],first)
+        self.assertEqual(engine.destination(linked),engine.destination(initial))
+        engine.record_submission(linked,"same question",self.submitted)
+        pane["title"]=other+" | Working ⠸"
+        switched=refresh()
+        self.assertEqual(switched["native"],other)
+        self.assertNotIn("turn",switched)
+        self.assertNotEqual(engine.destination(switched),engine.destination(linked))
+        engine.switch_conversation(switched)
+        self.assertFalse(refresh()["native"])  # old title still visible after /new
+        pane["title"]=first[:29]+"... | Ready"
+        self.assertEqual(refresh()["native"],first)
+
+    def test_codex_title_rejects_a_collision_and_a_different_project(self):
+        db=self.index("codex","CREATE TABLE threads(id,cwd,archived,agent_role)")
+        uid=str(uuid.uuid4())
+        prefix=uid[:29]
+        db.execute("INSERT INTO threads VALUES(?,?,0,NULL)",(uid,"/another"))
+        db.commit()
+        self.assertFalse(native.codex_identity(self.item,prefix))
+        other=prefix+("0"*7 if not uid.endswith("0"*7) else "1"*7)
+        db.execute("INSERT INTO threads VALUES(?,?,0,NULL)",(other,self.item["cwd"]))
+        db.commit()
+        self.assertFalse(native.codex_identity(self.item,prefix))
+        self.assertEqual(native.codex_identity(self.item,other),other)
+
     def test_opencode_ignores_older_followup_when_own_index_is_late(self):
         db = self.index("opencode", """CREATE TABLE session_v2(id,directory);
             CREATE TABLE session_message(session_id,type,data,time_created);""")

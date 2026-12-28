@@ -60,6 +60,78 @@ class Activity(unittest.TestCase):
         self.i["cwd"]="/other"
         self.assertEqual(self.state(),("unknown","none"))
 
+    def test_codex_native_title_is_independent_of_draft_and_screen_copy(self):
+        del self.i["turn"]
+        self.i["native"]=""
+        self.p["title"]=self.uid[:29]+"... | Ready"
+        with patch.object(native,"welcome",side_effect=AssertionError), \
+             patch.object(e,"observe_draft",return_value=True):
+            out=e.observe(self.i,self.p,"输入的草稿里提到了 esc to interrupt")
+            self.assertEqual((out["state"],out["state_source"],out["draft"],out["ready"]),
+                             ("idle","native",True,False))
+        for label,want in (("Starting ⠋","starting"),("Working ⠸","busy"),("Thinking","busy"),
+                           ("Working [ ! ] Action Required","attention")):
+            self.p["title"]=self.uid+" | "+label
+            self.assertEqual(self.state("unrelated content"),(want,"native"))
+        self.p["title"]="[ . ] Action Required | project"
+        self.assertEqual(self.state("Working (2s • esc to interrupt)"),("attention","native"))
+        for title in ("Ready","project | Ready","bad-id | Ready",self.uid+" | unfamiliar"):
+            self.p["title"]=title
+            self.assertEqual(self.state("draft"),("unknown","none"))
+        self.p["title"]=self.uid+" | Ready"
+        self.assertEqual(self.state("Trust this folder?"),("attention","screen"))
+        self.i["kind"]="claude"
+        self.assertEqual(self.state("draft"),("unknown","none"))
+
+    def test_codex_title_does_not_complete_an_unpublished_turn(self):
+        self.p["title"]=self.uid[:29]+"... | Ready"
+        self.append(4100,"task_started")
+        self.append(4200,"task_complete")
+        self.assertEqual(self.state(),("unknown","none"))
+        self.i["turn"][1]=int(time.time()*1000)
+        self.assertEqual(self.state(),("busy","submission"))
+        self.append(self.i["turn"][1]+1,"task_started","B")
+        self.assertEqual(self.state(),("busy","native"))
+        self.append(self.i["turn"][1]+2,"task_complete","B")
+        self.assertEqual(self.state(),("idle","native"))
+        self.p["title"]=self.uid+" | Working ⠋"
+        self.assertEqual(self.state(),("busy","native"))
+
+    def test_codex_wait_checks_for_a_change_during_capture(self):
+        del self.i["turn"]
+        self.i["codex_thread"]=self.uid[:29]
+        self.p["title"]=self.uid[:29]+"... | Ready"
+        e.save(self.i)
+        for uid,event in ((self.uid,"timeout"),(str(uuid.uuid4()),"ended")):
+            after=dict(self.p,title=uid[:29]+"... | Working ⠼")
+            panes=[{"one":self.p},{"one":after},{"one":after}]
+            with patch.object(e,"panes",side_effect=panes), \
+                 patch.object(e,"screen_pair",return_value=("same","same")):
+                got,=e.wait(["desk"],until_idle=True,timeout=0)
+            self.assertEqual(got["event"],event)
+            if event=="ended": self.assertEqual(got["cause"],"replaced")
+
+    def test_codex_large_turn_keeps_start_id_across_blocks(self):
+        self.append(5100,"task_started","B")
+        with self.log.open("a") as f:
+            f.write(json.dumps(dict(type="response_item",payload="x"*(4*1024*1024)))+"\n")
+        self.append(5300,"task_complete","A")
+        self.assertEqual(self.state(),("busy","native"))
+        self.append(5400,"task_complete","B")
+        self.assertEqual(self.state(),("idle","native"))
+        self.assertTrue(native.replies(self.i).fresh(self.i))
+
+    def test_codex_legacy_welcome_with_draft_is_not_peer_identity_evidence(self):
+        del self.i["turn"]
+        self.i["native"]=""
+        screen="  >_ OpenAI Codex (v0.180)\n  To get started, describe a task\n  Local\n» 还没提交\n  model · project"
+        self.assertEqual(self.state(screen),("idle","welcome"))
+        self.assertFalse(native.welcome("codex",screen,peer=True))
+        for more in ("\n• answer","\n› previous"):
+            self.assertEqual(self.state(screen+more),("unknown","none"))
+        self.i["busy_seen"]=True
+        self.assertEqual(self.state(screen),("unknown","none"))
+
     def test_claude_pid_session_and_both_clocks(self):
         self.i["kind"]="claude"
         path=e.HOME/".claude/sessions/52.json"

@@ -195,7 +195,7 @@ class Pane:
                 current = e.load(self.item['id'])
                 expected = e.destination(self.item)
                 e.check_destination(current, expected)
-                if self.first_input and current['kind'] == 'claude':
+                if self.first_input and (current['kind'] == 'claude' or current.get('codex_thread')):
                     current = e.refresh_session(current, e.getpane(current), under_lock=True)
                     e.check_destination(current, expected)
                 self.first_input = False

@@ -105,6 +105,8 @@ hd read review --delta --reader lead --json
 
 `state_source` 记录依据，取值为原生记录 `native`、界面文字 `screen`、欢迎页 `welcome`、刚提交的消息 `submission`、进程 `process` 或证据不足 `none`。新一轮提交后，上一轮的空闲记录不能结束这次等待。缺少新的信号时，状态可能从 `busy` 变成 `unknown`。详见[四种客户端的实测](会话状态验收.md)。
 
+新开的 Codex 窗口通过私有 tmux 窗格标题上报对话 ID、运行状态和等待提示，来源记为 `native`。hd 只为本次启动指定 `tui.terminal_title`，保留全局配置和外层终端标题。首问还在输入框里时，`idle`、`draft=true` 和 `ready=false` 可以同时出现。首问提交后，hd 用对话 ID 查找当前项目的原生事件。旧窗口或缺少这些字段的版本仍会用界面和提交记录辅助判断。
+
 `list` 和 `read` 都报告终端是否存活（`alive`）。`read` 还会返回以下观察值。
 
 | 字段 | 用法 |

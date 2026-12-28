@@ -96,13 +96,15 @@ def native_sessions():
     yield from _records((ROOT/"workspaces").glob("*/*.json"))
 
 def panes():
-    fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status}"
+    fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status} #{pane_title}"
     result={}
-    for line in tm("list-panes","-a","-F",fmt,check=False).splitlines():
-        s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code=line.split(" ",11)
+    # A pane title may contain spaces or Unicode line separators.
+    for line in tm("list-panes","-a","-F",fmt,check=False).split("\n"):
+        if not line: continue
+        s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code,title=line.split(" ",12)
         result[s]=dict(pane=pane,dead=dead=="1",activity=int(activity or 0),cols=int(cols),rows=int(rows),
                        paste=ready=="1",x=int(x),y=int(y),pid=int(pid) if pid else None,
-                       attached=int(attached),code=code)
+                       attached=int(attached),code=code,title=title)
     return result
 
 def directory(cwd):
@@ -162,6 +164,10 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         target="hd-"+uuid.uuid4().hex
         argv=[kind]
         native=resume
+        if kind=="codex":
+            # Private tmux title only. Leave the user's config, status line
+            # and the outer terminal's hd title alone.
+            argv+=["-c",'tui.terminal_title=["thread-id","run-state","activity"]']
         if resume:
             argv += [dict(claude="--resume",codex="resume",opencode="--session",agy="--conversation")[kind],resume]
         elif kind=="claude":
@@ -235,8 +241,13 @@ def screen_revision(i, screen):
     # Scope display versions to the terminal, but leave prompt probes portable.
     return revision(destination(i)+"\0"+screen)
 
-def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
+def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
     """Start a new input generation under locked(), preserving the pane and label."""
+    # The old Codex title can survive Enter until the next redraw.
+    previous=i.pop("codex_thread",None)
+    i.pop("codex_previous",None)
+    if codex_thread: i["codex_thread"]=codex_thread
+    elif previous and not ident: i["codex_previous"]=previous
     for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","selecting","forked_at"):
         i.pop(key,None)
     if selecting or forked_at is not None: i["selecting"]=i["native"]
@@ -263,25 +274,45 @@ def claude_session(i,p):
     return claude_record(i,p).get("sessionId","")
 
 def refresh_session(i,p,*,under_lock=False):
-    if p and p["dead"] and str(p.get("code"))=="0" and i.get("native") and i["kind"]!="agy":
+    prefix=""
+    if (p and p["dead"] and str(p.get("code"))=="0" and i["kind"]!="agy"
+            and (i.get("native") or i.get("codex_thread") or i.get("codex_previous"))):
         # A native switch and exit may both happen between two observations.
         # Use the same verified footer as Resume, even for a linked pane.
         from native import ended_session
         try: ident=ended_session(i["target"],i["kind"],i["cwd"],i["native"])
         except Problem: return i
-        if ident is None: return i
+        if ident is None or ident==i["native"]: return i
+    elif i.get("kind")=="codex" and p and not p["dead"]:
+        from native import codex_title, codex_identity
+        prefix,_=codex_title(i,p)
+        if not prefix: return i
+        prior=i.get("native") or i.get("codex_thread")
+        changed=bool(prior and not prior.startswith(prefix) and not prefix.startswith(prior))
+        if not changed and i.get("codex_thread") and i["native"]: return i
+        ident=i["native"] if i["native"] and not changed else codex_identity(i,prefix)
+        if i.get("codex_thread")==prefix and not ident: return i
     else:
         ident=claude_session(i,p)
-        if not ident: return i
-    if ident==i["native"]: return i
-    if under_lock:
+        if not ident or ident==i["native"]: return i
+    if not under_lock:
+        # Do not overwrite a concurrent rename, another switch or a reused ID.
+        with locked():
+            cur=load(i["id"])
+            if cur["target"]!=i["target"]: return i
+            return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
+    if not prefix:
         switch_conversation(i,ident)
-        return i
-    # Do not overwrite a concurrent rename, another switch or a reused ID.
-    with locked():
-        cur=load(i["id"])
-        if cur["target"]!=i["target"]: return i
-        return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
+    elif changed:
+        switch_conversation(i,ident,codex_thread=prefix)
+    else:
+        # Publishing the first saved ID for this title must preserve rev,
+        # the latest submission and the current waiter's destination.
+        i.update(codex_thread=prefix,native=ident)
+        for key in ("codex_previous","probe","probe_end","probe_peers","selecting","forked_at"):
+            i.pop(key,None)
+        save(i)
+    return i
 
 GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
 BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
@@ -291,8 +322,11 @@ def classify(i,p,s):
     """Return agent state and evidence, independently of terminal activity."""
     import native
     if not p or p["dead"]: return "ended","process"
+    _,signal=native.codex_title(i,p)
+    if signal=="attention": return "attention","native"
     tail="\n".join(compact(s).splitlines()[-12:])
     if GATE.search(tail): return "attention","screen"
+    if signal in ("busy","starting"): return signal,"native"
     state=native.activity(i,p)
     if state=="attention": return state,"native"
     if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I):
@@ -300,16 +334,18 @@ def classify(i,p,s):
     if state in ("busy","error"): return state,"native"
     # A live cancel shortcut can precede native publication. Don't mistake
     # an old question or answer quoting the shortcut for a running turn.
-    if state=="idle":
+    if not signal and state=="idle":
         tail="\n".join(row for row in tail.splitlines()
                        if not row.lstrip().startswith(("› ","» ","❯ ","> ","⏺ ","┃  "))
                        and (not row.startswith("• ") or row.startswith("• Working (")))
-    if BUSY.search(tail): return "busy","screen"
+    if not signal and BUSY.search(tail): return "busy","screen"
     if not p.get("paste"):
         return ("starting","process") if time.time()-i["created"]<15 else ("unknown","none")
     if state=="idle": return state,"native"
     if i.get("turn"):
         if time.time()*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
+    elif signal=="idle":
+        return "idle","native"
     elif not i.get("native") and not i.get("busy_seen") and native.welcome(i.get("kind"),s):
         return "idle","welcome"
     return "unknown","none"
@@ -410,7 +446,7 @@ def record_submission(i,text,submitted,*,manual=False):
     if command:
         switch_conversation(i,forked_at=submitted if command=="/fork" else None)
         return
-    unlinked=not i["native"] and "selecting" not in i and not i.get("probe")
+    unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
     if manual and (not text or text.startswith("/")): return
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
     i["busy_seen"]=False
@@ -633,11 +669,19 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                 s,joined=screen_pair(i) if p else ("","")
                 state,source=classify(i,p,joined)
                 # tmux reads can straddle /new or /clear. Recheck the saved
-                # generation and the live Claude PID before trusting this frame.
+                # generation and the live conversation before trusting this frame.
                 if p:
                     current=load(k)
-                    if destination(current)==expected and current.get("kind")=="claude" and not p["dead"]:
-                        current=refresh_session(current,p)
+                    if destination(current)==expected and not p["dead"]:
+                        if current.get("kind")=="claude":
+                            current=refresh_session(current,p)
+                        elif current.get("codex_thread") and (until or state not in ("busy","starting")):
+                            latest=panes().get(i["target"])
+                            if not latest or latest["dead"]:
+                                state,source="ended","process"
+                            elif latest.get("title")!=p.get("title"):
+                                current=refresh_session(current,latest)
+                                state,source=classify(current,latest,joined)
                     if destination(current)!=expected:
                         detached(k,"replaced")
                         continue
