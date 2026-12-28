@@ -576,6 +576,24 @@ class Test(unittest.TestCase):
             key("C-\\")
             until("→ Input")
 
+    def test_agy_notice_above_empty_editor_allows_left(self):
+        e.save(dict(self.i, kind="agy"))
+        with self.browser() as (key,until):
+            key("Right")
+            until("← List")
+            key("-l"," ┃ esc to dismiss   \r────────\r>   \r────────\r? for shortcuts\033[2A\033[3G")
+            until("? for shortcuts")
+            key("Left")
+            until("→ Input")
+            key("Right")
+            until("← List")
+            key("X")
+            until("> X")
+            key("Left")
+            until("← List")
+            key("Left")
+            self.assertIn("> X",until("→ Input"))
+
     def test_menu_keeps_direction_keys(self):
         with self.browser() as (key,until):
             key("Right")

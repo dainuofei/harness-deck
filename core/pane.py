@@ -16,7 +16,7 @@ MENU = re.compile(r'esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
                   r'↑[/\s]*↓\s*(?:to )?(?:navigate|select|move)|选择模型|选择一个选项', re.I | re.M)
 
 
-def input_start(raw, x, y, visible):
+def input_start(raw, x, y, visible, kind=None):
     """Recognize the first editable cell, in native (uncropped) coordinates."""
     rows = SGR.sub('', raw).removesuffix('\n').split('\n')
     if not visible:
@@ -27,6 +27,11 @@ def input_start(raw, x, y, visible):
         x, y = cursor
     if y >= len(rows):
         return False
+    # Antigravity leaves a dismissible notice above the active editor.
+    # Ignore just its footer so a nearby menu or approval still owns Left.
+    if (kind == 'agy' and y >= 2 and rows[y].startswith('>') and RULE.fullmatch(rows[y-1])
+            and rows[y-2].strip() == '┃ esc to dismiss'):
+        rows[y-2] = ''
     tail = '\n'.join(line for line in rows[max(0, y - 4):] if line.strip())
     if e.GATE.search(tail) or MENU.search(tail):
         return False
@@ -135,7 +140,7 @@ class Pane:
         x, y, visible, appkeys, mouse, raw = frame
         self.appkeys, self.mouse = bool(appkeys), bool(mouse)
         # Left is always native in a grid. Only the single view needs a probe.
-        self.at_start = single and input_start(raw, x, y, visible)
+        self.at_start = single and input_start(raw, x, y, visible, self.item['kind'])
         self.position = (x, y, visible, self.at_start)
         return x, y, visible, raw
 

@@ -105,6 +105,14 @@ class TestScreen(unittest.TestCase):
         self.assertFalse(input_start("❯ 中\033[7m文\033[27m", 0, 0, False))
         self.assertFalse(input_start("❯ \033[7mselected\033[27m", 0, 0, False))
 
+    def test_only_agy_notice_footer_is_ignored(self):
+        frame = " ┃ \033[90mesc to dismiss\033[39m   \n─────\n> \n─────\n? for shortcuts"
+        self.assertTrue(input_start(frame, 2, 2, True, "agy"))
+        self.assertFalse(input_start(frame, 2, 2, True, "codex"))
+        for menu in ("Enter to select", "Trust this folder?"):
+            self.assertFalse(input_start(menu + "\n" + frame, 2, 3, True, "agy"))
+        self.assertFalse(input_start("> \n ┃ esc to dismiss", 2, 0, True, "agy"))
+
     def test_blank_border_rows_and_quoted_text_are_continuations(self):
         for border in ("┃", "│"):
             for blank in ("", "  ", "    "):
