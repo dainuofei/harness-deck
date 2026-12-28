@@ -1014,7 +1014,15 @@ def agy_observed(i,screen,window):
     useful evidence for attribution, never a native completion record.
     """
     if not i.get("native"): return None
-    fingerprint,start,end=window
+    if window and window[0]:
+        fingerprint,start,end=window
+    else:
+        # Resuming a saved conversation creates a new pane with no local
+        # submission. Anchor only to the native last input of this workspace.
+        with database("agy") as db:
+            status,stamp=_agy_state(db,i["native"],i["cwd"])
+        if status!="idle" or not stamp: return None
+        fingerprint,start,end=None,stamp-1000,stamp+1000
     path=HOME/".gemini/antigravity-cli/history.jsonl"
     entries=[]
     for j in jsonlines(path,1024*1024):
@@ -1024,7 +1032,7 @@ def agy_observed(i,screen,window):
         stamp=milliseconds(j.get("timestamp"))
         if not isinstance(display,str) or not stamp: continue
         body=re.sub(r"^/(?:plan|auto|accept-edits|fast) +","",display)
-        if revision(body.strip())==fingerprint: entries.append((stamp,display.strip()))
+        if fingerprint is None or revision(body.strip())==fingerprint: entries.append((stamp,display.strip()))
     matched=[entry for entry in entries if start<=entry[0]<end]
     if len(matched)!=1: return None
     _,prompt=matched[0]
@@ -1074,14 +1082,19 @@ def report(i,p,screen,state,limit,previous=False,*,window=None):
     phase=r.phase
     uncertain=False
     observed=None
-    if i["kind"]=="agy" and i.get("turn") and not (p and p.get("unresolved")):
-        if previous and i.get("recent_turns"):
+    if i["kind"]=="agy" and i.get("native") and not (p and p.get("unresolved")):
+        if previous and i.get("turn") and i.get("recent_turns"):
             window=(*i["recent_turns"][-1],i["turn"][1])
         if window or (not previous and not pending and state=="idle"):
-            bounds=window or (*i["turn"],float("inf"))
-            with contextlib.suppress(*READ_ERRORS):
-                history=capture(i,30000,join=True) if p and (window or not limit) else screen
-                observed=agy_observed(i,history,bounds)
+            bounds=window or ((*i["turn"],float("inf")) if i.get("turn") else None)
+            with contextlib.suppress(*READ_ERRORS,Problem,subprocess.SubprocessError):
+                if not window: observed=agy_observed(i,screen,bounds)
+                if not observed:
+                    # A long answer pushes its own prompt off the visible
+                    # grid. Recover the boundary before clipping the result.
+                    observed=agy_observed(i,capture(i,30000,join=True),bounds)
+    if observed and observed.endswith("⎿  Interrupted · What should Antigravity CLI do instead?") and window:
+        raise Problem("该轮只有中断提示，未返回为答复")
     if (not window and not previous and not pending and
             (i.get("retracted") or (fresh and phase=="aborted")
              or (i.get("interrupted_at") and observed and

@@ -213,6 +213,9 @@ def panel(info):
             (kind=="agy" and re.match(r"Question \d+/\d+",s)) or
             (kind=="opencode" and s=="Questions" and info["request"]=="form")):
             boundary,menu=j,"question"
+        elif (kind=="codex" and attention and not info["cursor"]["visible"]
+              and s=="Where should the new conversation run?" and "enter select · esc back" in foot):
+            boundary,menu=j,"menu"
         elif re.fullmatch(r"(?i)(?:select|switch|choose) (?:a )?(?:model(?: and effort)?|reasoning level for .+|(?:reasoning )?effort|model variant|agent|session)(?:\s+esc)?",s):
             boundary,menu=j,"menu"
     action = bool(re.search(r"enter (?:to )?(?:select|submit|save|confirm|toggle)|[←↑]/[→↓] (?:to )?navigate|space (?:to )?(?:toggle|select)",foot))

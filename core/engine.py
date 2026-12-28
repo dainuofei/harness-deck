@@ -800,7 +800,13 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
-            if state!="starting" and p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
+            ready=state!="starting" and p["paste"] and s.strip() and time.time()-i["created"]>2
+            if ready and i["kind"]=="agy" and p["x"]!=2 and not queue:
+                # Agy also moves its cursor away from column 2 during
+                # startup. An actual composer draft should fail immediately.
+                field=focused_lines(*s.field()) if isinstance(s,Screen) else None
+                if field and field[0]==">": raise Problem("输入框已有草稿或光标已移动，未发送")
+            elif ready:
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.
@@ -851,7 +857,12 @@ def remove(key, *, confirmed_target=None, exited_target=None, expected=None):
             if p and not p["dead"]:
                 check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
         if expected is not None:
-            if not p or screen_revision(i,screen_pair(i)[0])!=expected:
+            if expected.startswith("screen-") and p and not p["dead"]:
+                import controls
+                current=controls._snapshot(key,i)[1]["rev"]
+            else:
+                current=screen_revision(i,screen_pair(i)[0]) if p else None
+            if current!=expected:
                 raise Problem("画面已变，请先重新读取。未关闭")
         if p: tm("kill-session","-t","="+i["target"])
         path.unlink()

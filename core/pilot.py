@@ -137,6 +137,8 @@ def digest(r, detail=True):
                 note=reply["text"]
                 if reply["truncated"] and out.get("task"):
                     out["next"]=f"result {r['id']} --task {out['task']} -n 0"
+                elif reply["truncated"]:
+                    out["next"]=f"result {r['id']} -n 0"
                 if detail and r["draft"]:
                     out["editor"]="\n".join(lines[-5:])[-400:]
     if r.get("options"):
@@ -194,7 +196,17 @@ def settle(old, timeout=1.0):
     while True:
         time.sleep(.055)
         r=capture(old["id"])
-        if not same_owner(old,r): return r,"interrupted"
+        if r["state"]=="ended" and e.destination(r["_item"])==e.destination(old["_item"]):
+            return r,"ended"
+        if r["state"]=="starting" and r["view"]=="starting" and time.monotonic()<end:
+            continue
+        if not same_owner(old,r):
+            a,b=old["_item"],r["_item"]
+            if (old.get("pane")==r.get("pane") and a["target"]==b["target"]
+                    and e.destination(a)!=e.destination(b) and a.get("human_input")==b.get("human_input")
+                    and b.get("screen_input",0)==a.get("screen_input",0)+1):
+                return r,"switched"
+            return r,"interrupted"
         if (old["view"]=="question" and r["view"]=="attention" and time.monotonic()<end):
             # The form can disappear before its native waiting flag clears.
             continue
@@ -483,7 +495,8 @@ def event(r, stall, name, *, immediate=False):
         elif cause:
             rec["delivered"]=token
             if cause=="idle": rec["idle"]=turn
-            if cause in ("final","aborted") or (cause=="error" and state=="idle"):
+            if (cause in ("final","aborted") or (cause=="error" and state=="idle")
+                    or (cause=="idle" and report.get("phase")=="observed")):
                 rec["finished"]=turn
         if cause or rec!=past:
             save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
