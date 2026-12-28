@@ -11,6 +11,9 @@ import preview
 class SnapshotChanged(e.Problem):
     """The identity changed between preparation and the locked capture."""
 
+class EmptyFrame(e.Problem):
+    """The same live pane has yet to paint a usable frame."""
+
 # tmux silently types unrecognized key names. Parse a single, explicit key
 # instead of passing unchecked strings (including tmux command separators).
 NAMED = frozenset(e.KEYS + ("Delete", "DC", "Insert", "IC", "NPage", "PPage",
@@ -100,8 +103,10 @@ def _frame(item, pane):
                         "#{mouse_any_flag} #{mouse_sgr_flag} #{keypad_cursor_flag}",
                         ";", "capture-pane", "-p", "-e", "-N", "-t", target).partition("\n")
     pid, dead, width, height, x, y, visible, paste, alt, *modes = meta.split()
-    if pid != pane["pane"] or dead != "0" or not raw.strip():
-        raise e.Problem("原终端已更换、退出或尚无画面")
+    if pid != pane["pane"] or dead != "0":
+        raise e.Problem("原终端已更换或退出")
+    if not raw.strip():
+        raise EmptyFrame("终端尚无画面")
     cursor = dict(x=int(x), y=int(y), visible=visible == "1")
     mouse, sgr, appkeys = modes or ["0", "0", "0"]
     return preview.LINK.sub("", raw), dict(

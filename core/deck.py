@@ -134,7 +134,7 @@ def startup(i,submitted):
     try:
         p=panes().get(i["target"])
         i=refresh_session(i,p)
-        state,source=classify(i,p)
+        state,source=observed_state(i,p)
         ready=bool(input_candidate(i,p,state) and p["paste"]
                    and time.time()-i["created"]>2 and not submitted)
         if ready:
@@ -221,7 +221,7 @@ def execute(a):
         p=panes().get(i["target"])
         i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
-        state,source=classify(i,p)
+        state,source=observed_state(i,p,s)
         task=task_id(i)
         window=task_window(i,a.task) if a.task is not None and a.task!=task else None
         out=native.report(i,p,joined,state,0 if a.via_file else a.chars,a.previous,window=window)

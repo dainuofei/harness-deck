@@ -60,10 +60,12 @@ def frame(key):
 def capture(key):
     try:
         return frame(key)
-    except Problem:
+    except Problem as exc:
         item=e.load(key)
         p=e.panes().get(item["target"])
-        if p and not p["dead"] and e.capture(item).strip():
+        # A first paint between two samples must not turn an empty startup
+        # frame into an unavailable event. Preserve genuine identity errors.
+        if p and not p["dead"] and not isinstance(exc,controls.EmptyFrame):
             raise
         state="ended" if not p or p["dead"] else "starting"
         text=e.capture(item,8,join=True) if p and p["dead"] else ""

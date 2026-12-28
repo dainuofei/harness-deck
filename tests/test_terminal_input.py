@@ -94,6 +94,10 @@ class Signals(unittest.TestCase):
         self.assertEqual(surface.panel(form)["selected"],2)
         form["cursor"]["x"]+=1
         self.assertIsNone(surface.panel(form)["selected"])
+        with patch.object(e,"classify",return_value=("busy","native")), \
+             patch.object(native,"opencode_pending",side_effect=[("form",["x"]),None]):
+            self.assertEqual(e.observed_state(i,p,form["text"]),("attention","native"))
+            self.assertEqual(e.observed_state(i,p,form["text"]),("busy","native"))
 
     def test_scope_and_permission_guards(self):
         i = dict(id="a", target="t", kind="opencode", native="ses_one", turn=["a",1])

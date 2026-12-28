@@ -490,6 +490,29 @@ def interface(i,p,text):
     if not p or p["dead"] or p.get("visible") is not False: return None
     return surface.startup_panel(i["kind"],text,p["visible"])
 
+def observed_state(i,p,text=None,*,next_probe=None):
+    """Use the same launch and form evidence for public status readouts."""
+    if p and not p["dead"] and p.get("visible") is False and i.get("kind") in ("claude","agy"):
+        with contextlib.suppress(Problem):
+            panel=interface(i,p,capture(i) if text is None else text)
+            if panel: return ("attention" if panel=="approval" else panel),"interface"
+    state,source=classify(i,p)
+    if (i.get("kind")=="opencode" and i.get("native") and state in ("busy","unknown")
+            and p.get("visible") and not p.get("unresolved")):
+        # The write-in field restores the cursor. Polling checks native
+        # requests at most once per second, one-off reads use a cheap hint.
+        import native
+        if next_probe is None:
+            probe=False
+            with contextlib.suppress(Problem):
+                rows=(capture(i) if text is None else text).splitlines()
+                probe=any(surface.content(row)=="Questions" for row in rows)
+        else:
+            probe=time.monotonic()>=next_probe.get(i["id"],0)
+            if probe: next_probe[i["id"]]=time.monotonic()+1
+        if probe and native.opencode_pending(i): return "attention","native"
+    return state,source
+
 def uncertain_turn(i,p):
     return bool(i.get("turn") or i.get("awaiting_input") or i.get("busy_seen") or p.get("publishing")
                 or (p.get("unresolved") and i.get("native")))
@@ -519,11 +542,7 @@ def listing(details=False,*,targets=False,detail_targets=None):
             i=link_pending(i)
         state,source=("ended","process") if not p or p["dead"] else ("unknown","none")
         if inspect:
-            state,source=classify(i,p)
-            if p.get("visible") is False and i["kind"] in ("claude","agy"):
-                with contextlib.suppress(Problem):
-                    panel=interface(i,p,capture(i))
-                    if panel: state,source=("attention" if panel=="approval" else panel),"interface"
+            state,source=observed_state(i,p)
         out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|
                    dict(title=native.display_title(i),state=state,state_source=source,alive=state!="ended",
                         activity=p["activity"] if p else 0,
@@ -880,10 +899,8 @@ def clear_reads(file):
         path.unlink(missing_ok=True)
 
 def observe(i,p,joined):
-    state,source=classify(i,p)
-    panel=interface(i,p,joined)
-    if panel: state,source=("attention" if panel=="approval" else panel),"interface"
-    draft_present=observe_draft(i) if not panel and p and not p["dead"] and p.get("paste") else None
+    state,source=observed_state(i,p,joined)
+    draft_present=observe_draft(i) if source!="interface" and p and not p["dead"] and p.get("paste") else None
     busy=state=="busy"
     if busy and source!="submission" and not i.get("busy_seen"):
         i["busy_seen"]=True
@@ -960,16 +977,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     detached(k,"replaced")
                     continue
                 s,joined=screen_pair(i) if p else ("","")
-                state,source=classify(i,p)
-                panel=interface(i,p,s)
-                if panel: state,source=("attention" if panel=="approval" else panel),"interface"
-                # An OpenCode form can focus a text field and keep the cursor
-                # visible. Probe the native session at most once per second.
-                if (i.get("kind")=="opencode" and i.get("native") and state in ("busy","unknown") and not p.get("unresolved")
-                        and time.monotonic()>=next_probe.get(k,0)):
-                    import native
-                    if native.opencode_pending(i): state,source="attention","native"
-                    next_probe[k]=time.monotonic()+1
+                state,source=observed_state(i,p,s,next_probe=next_probe)
                 # tmux reads can straddle /new or /clear. Recheck the saved
                 # generation and the live conversation before trusting this frame.
                 if p:
@@ -984,7 +992,8 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                             elif (current.get("kind")=="agy" or p.get("unpublished")
                                   or latest.get("title")!=p.get("title") or latest.get("visible")!=p.get("visible")):
                                 current=refresh_session(current,latest)
-                                state,source=classify(current,latest)
+                                if source!="native" or state!="attention":
+                                    state,source=observed_state(current,latest,s,next_probe=next_probe)
                     if destination(current)!=expected:
                         detached(k,"replaced")
                         continue
