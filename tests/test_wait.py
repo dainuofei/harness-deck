@@ -63,6 +63,14 @@ class WaitDeadline(unittest.TestCase):
         self.assertEqual(self.events("late", "early", until="done", timeout=1, any_one=True),
                          {"late": "timeout", "early": "timeout"})
 
+    def test_any_returns_the_first_matching_poll_and_keeps_ties(self):
+        self.frames.update(early=(.2, "done"), late=(.55, "done"))
+        self.assertEqual(self.events("late", "early", until="done", timeout=2, any_one=True),
+                         {"early": "match"})
+        self.now = 1
+        matches = e.wait(["late", "early"], until="done", timeout=2, any_one=True)
+        self.assertEqual([v["id"] for v in matches], ["late", "early"])
+
     def test_short_positive_timeout_includes_another_sample(self):
         self.frames["late"] = (.1, "done")
         self.assertEqual(self.events("late", until="done", timeout=.4), {"late": "match"})

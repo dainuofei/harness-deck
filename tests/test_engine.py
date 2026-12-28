@@ -45,6 +45,32 @@ class Test(unittest.TestCase):
         row=next(i for i in e.listing(True) if i["id"]=="desk")
         self.assertEqual((row["state"],row["exit"]),("ended","0"))
 
+    def test_invalid_instance_is_a_cli_error(self):
+        for bad in ("Dev", "work_2", "", "x"*33):
+            p=subprocess.run([ROOTDIR/"core/hdeck","list","--json"],text=True,capture_output=True,
+                             env=dict(os.environ,HDECK_INSTANCE=bad))
+            self.assertEqual((p.returncode,p.stderr),(2,""))
+            self.assertIn("HDECK_INSTANCE",json.loads(p.stdout)["error"])
+
+    def test_legacy_fzf_records_use_tab_and_nul(self):
+        data=subprocess.check_output([ROOTDIR/"core/hdeck","_rows"])
+        self.assertEqual(data.split(b"\0"),[b"desk\ttest",*(f"+{k}\t+ {k}".encode() for k in e.KINDS),b""])
+
+    def test_rename_rechecks_selection_before_and_after_picker(self):
+        with patch.object(tui,"picker") as picker:
+            with self.assertRaisesRegex(e.Problem,"已更换"):
+                tui.perform("rename","desk",displayed_target="hd-old")
+            picker.assert_not_called()
+        def replace(*args):
+            e.save(dict(self.i,target="hd-new",title="New"))
+            return "Late"
+        try:
+            with patch.object(tui,"picker",replace), self.assertRaisesRegex(e.Problem,"已更换"):
+                tui.perform("rename","desk")
+            self.assertEqual(e.load("desk")["title"],"New")
+        finally:
+            e.save(self.i)
+
     def test_manual_clean_exit_removes_pane_and_registration(self):
         script="import os,tty; tty.setraw(0); print('READY EXIT',flush=True); assert os.read(0,1)==b'\\x04'"
         e.tm("respawn-pane","-k","-t","="+self.target+":",sys.executable,"-c",script)
@@ -157,12 +183,17 @@ class Test(unittest.TestCase):
             self.target=current["target"]
             self.end_pane()
             transcript.unlink()
-            with patch.object(tui,"picker",return_value="new"):
+            def rename_then_reopen(*args):
+                with patch.object(tui,"picker",return_value="Latest"):
+                    tui.perform("rename","desk")
+                return "new"
+            with patch.object(tui,"picker",rename_then_reopen):
                 self.assertEqual(tui.perform("open","desk"), e.load("desk"))
             item,=e.items()
             self.assertNotEqual(item["native"],self.i["native"])
             self.assertEqual(launches[1],("claude","--session-id",item["native"],"--model","example"))
-            self.assertEqual((item["id"],item["title"],item["cwd"]),("desk","test",self.i["cwd"]))
+            self.assertEqual((item["id"],item["title"],item["cwd"]),("desk","Latest",self.i["cwd"]))
+            self.assertIn("Latest",e.tm("show-options","-v","-t",item["target"],"@deck-title"))
             self.assertEqual(set(e.panes()),{item["target"]})
     def test_send(self):
         rev=e.read("desk",delta=True)["rev"]

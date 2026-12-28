@@ -42,7 +42,7 @@ def choose_kind(mode):
 
 def actions(selected):
     options = [("new", "New", "n"), ("history", "History", "h")]
-    if not selected.startswith("+"):
+    if selected and not selected.startswith("+"):
         options += [("open", "Focus input", "→"), ("rename", "Rename", "e"),
                     ("close", "End session", "d")]
     return picker([op + "\t" + name.ljust(18) + paint(hint, 245) for op, name, hint in options],
@@ -121,14 +121,20 @@ def perform(op, key, *, displayed_target=None):
             return None
         e.remove(key, confirmed_target=e.destination(i))
     elif op == "rename":
+        expected = e.destination(i)
         title = picker([], ["--prompt=" + safe(i["title"]) + "  →  ",
                             "--bind=enter:accept-or-print-query,left:backward-char,right:forward-char"]).strip()
         if not title:
             return None
         with e.locked():
             i = e.load(key)
+            e.check_destination(i, expected)
+            pane = e.panes().get(i["target"])
+            if pane and not pane["dead"]:
+                i = e.refresh_session(i, pane, under_lock=True)
+                e.check_destination(i, expected)
             i["title"] = safe(title)[:90]
-            if i["target"] in e.panes():
+            if pane:
                 e.label(i)
             e.save(i)
     elif op == "open":
@@ -176,7 +182,7 @@ def menu(last="", focus=False):
             for choice in choices:
                 # A picker can outlive the conversation it was opened for.
                 selected = browser.shown[browser.pos] if browser.shown else None
-                target = (e.destination(selected) if choice in ("open", "close")
+                target = (e.destination(selected) if choice in ("open", "close", "rename")
                           and selected and selected.get("target") else None)
                 chosen = perform(choice, key, displayed_target=target)
                 if chosen:

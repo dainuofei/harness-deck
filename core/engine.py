@@ -7,8 +7,6 @@ from prompt import (chat_command, claude_blank_cursor, codex_history_picker, cod
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
 SUITE = os.environ.get("HDECK_INSTANCE","main")
-if not re.fullmatch(r"[a-z0-9-]{1,32}", SUITE):
-    raise ValueError("Invalid instance")
 ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
 TM = ["/opt/homebrew/bin/tmux", "-u", "-L", "hdeck-v1-"+SUITE, "-f", str(BASE/"tmux.conf")]
 KINDS = ("claude","codex","opencode","agy")
@@ -24,6 +22,8 @@ class Problem(Exception): pass
 class MissingSession(Problem): pass
 
 def init():
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", SUITE):
+        raise Problem("HDECK_INSTANCE 需为 1–32 个小写英文字母、数字或连字符")
     os.umask(0o077)
     ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
 
@@ -96,6 +96,8 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
                 raise Problem("会话已更换，请重新确认")
             if replace_target in live and not live[replace_target]["dead"]:
                 raise Problem("会话仍在运行 "+key)
+            # A rename may have completed while the recovery menu was open.
+            title=previous["title"]
         # On a case-insensitive volume, Desk and desk can name the same
         # registration. Check under the creation lock before starting a pane.
         elif previous or (ROOT/(key+".json")).exists():
@@ -505,7 +507,10 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
         remaining=deadline-time.monotonic()
         if remaining<=0: break
         # Sample short waits before expiry too, without spinning at the end.
-        time.sleep(min(.7,remaining,max(.05,remaining/2)))
+        # --any reports the first matching poll. Sample more often to avoid
+        # grouping distinct completions, retaining argument order for ties.
+        interval=.25 if any_one else .7
+        time.sleep(min(interval,remaining,max(.05,remaining/2)))
     if not (any_one and events):
         for k in keys:
             if k not in events: events[k]=dict(id=k,event="timeout",rev=seen[k][0])

@@ -49,7 +49,7 @@ def parser():
     a.add_argument("--idle",type=float,default=3)
     a.add_argument("--until",default="",help="屏幕出现指定字面字符串")
     a.add_argument("--after",default="",help="不同于该画面版本才返回")
-    a.add_argument("--any",action="store_true")
+    a.add_argument("--any",action="store_true",help="返回首次命中轮次的全部匹配项，同轮按参数顺序排列")
     a=cmd("close","结束并移除控制台会话，不删除原生历史")
     a.add_argument("--yes",action="store_true",required=True)
     return r
@@ -133,16 +133,16 @@ def display(op,rows):
     else: print(" ".join(f"{k}={v}" for k,v in rows.items()))
 
 if __name__=="__main__":
-    init()
     try:
         if len(sys.argv)==1 or sys.argv[1] in ("tui","view","take","_preview","_rows"):
+            init()
             import tui
             if len(sys.argv)==1 or sys.argv[1:]==["tui"]: tui.menu()
             # Older open fzf menus keep calling these until the user restarts.
             elif sys.argv[1]=="_rows":
                 from screen import safe
-                entries=[i["id"]+"\\t"+safe(i["title"]) for i in listing()]
-                sys.stdout.write("\\0".join(entries+["+"+k+"\\t+ "+k for k in KINDS])+"\\0")
+                entries=[i["id"]+"\t"+safe(i["title"]) for i in listing()]
+                sys.stdout.write("\0".join(entries+["+"+k+"\t+ "+k for k in KINDS])+"\0")
             elif sys.argv[1]=="_preview" and len(sys.argv)>2:
                 key=sys.argv[2]
                 if key.startswith("+"): print(key[1:])
@@ -151,6 +151,7 @@ if __name__=="__main__":
             else: parser().print_help()
             sys.exit(0)
         args=parser().parse_args()
+        init()
         ret=execute(args)
         if args.json: print(json.dumps(ret,ensure_ascii=False,separators=(",",":")))
         else: display(args.op,ret)

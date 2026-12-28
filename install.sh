@@ -7,7 +7,10 @@ legacy="$HOME/.local/bin/hdeck"
 for tool in /opt/homebrew/bin/fzf /opt/homebrew/bin/tmux; do
     if ! test -x "$tool"; then echo "Missing $tool" >&2; exit 1; fi
 done
-if test -e "$dest" && ! test -f "$dest/.hdeck"; then
+if ! test -d "$dest" && { test -e "$dest" || test -L "$dest"; }; then
+    echo "Existing path preserved: $dest" >&2; exit 1
+fi
+if test -d "$dest" && ! test -f "$dest/.hdeck"; then
     echo "Existing directory preserved: $dest" >&2;exit 1
 fi
 mkdir -p "$dest/core" "$dest/harness-deck/agents" "$HOME/.local/bin"
