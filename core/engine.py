@@ -79,6 +79,10 @@ def directory(cwd):
     if not p.is_dir(): raise Problem(f"找不到目录 {p}")
     return str(p)
 
+def auto_title(i):
+    # Older registrations used the public ID as the default label.
+    return i.get("auto_title",i["title"]==i["id"])
+
 def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None):
     if kind not in KINDS: raise Problem("不支持的 Harness")
     cwd=directory(cwd)
@@ -117,6 +121,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
             argv += ["--session-id",native]
         if model: argv+=["--model",model]
         i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,created=time.time(),
+               auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
         # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
         tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
@@ -237,6 +242,7 @@ def status(i,p,s):
     return "quiet" if time.time()-p["activity"]>=2 else "active"
 
 def listing(details=False,*,targets=False):
+    import native
     entries=items()
     if not entries: return []
     live=panes()
@@ -244,12 +250,16 @@ def listing(details=False,*,targets=False):
     for i in entries:
         p=live.get(i["target"])
         i=refresh_session(i,p)
+        # The interactive list can be the only reader after a manual Enter.
+        if targets and auto_title(i) and not i["native"] and (i.get("probe") or "selecting" in i):
+            i=native.identify(i)
         state="ended" if not p or p["dead"] else "active"
         if details and p and not p["dead"]:
             try: state=status(i,p,capture(i,join=True))
             except Problem: pass
-        out.append({k:i[k] for k in ("id","kind","title","cwd","created","native","model")}|
-                   dict(state=state,activity=p["activity"] if p else 0,exit=p["code"] if p else None))
+        out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|
+                   dict(title=native.display_title(i),state=state,activity=p["activity"] if p else 0,
+                        exit=p["code"] if p else None))
         if targets:
             out[-1]["target"]=i["target"]
             if i.get("conversation"): out[-1]["conversation"]=i["conversation"]
@@ -319,8 +329,8 @@ def record_submission(i,text,submitted,*,manual=False):
     if manual and (not text or text.startswith("/")): return
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
     i["busy_seen"]=False
-    if unlinked and i["kind"]!="claude" and (not manual or i.get("conversation")):
-        i["probe"]=[revision(text.strip()),submitted]
+    if unlinked and i["kind"]!="claude":
+        i["probe"]=[i["turn"][0],submitted]
         i["probe_end"]=time.time()
         peers=unlinked_peers(i,items())
         if peers: i["probe_peers"]=sorted(peers)
@@ -339,9 +349,6 @@ def submission_view(i,click=None):
 @contextlib.contextmanager
 def manual_submit(item,click=None,pending=None):
     """Observe a focused Enter or click, never a draft edit or paste."""
-    if item["kind"] not in ("codex","opencode","claude"):
-        yield
-        return
     i=load(item["id"])
     if i["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
     action,text=submission_view(i,click)

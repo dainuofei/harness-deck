@@ -54,6 +54,8 @@ def submitted_line(kind, raw, y, visible):
             return ''
         _, y = cursor
     rows = SGR.sub('', raw).split('\n')
+    if kind == 'agy' and 0 <= y < len(rows)-1 and rows[y].startswith('> '):
+        return rows[y][2:].strip() if rows[y+1].startswith('? for shortcuts') else ''
     if not 0 < y < len(rows)-1:
         return ''
     row = rows[y].rstrip(' ')

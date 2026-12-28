@@ -61,6 +61,96 @@ class Recovery(unittest.TestCase):
         return dict(kind=kind, native=ident, cwd=self.cwd, id="desk", title="original",
                     target="old", model="", state="ended")
 
+    def test_automatic_claude_title_tracks_saved_conversation_without_saving_prompts(self):
+        item = dict(self.item("claude", "mine"), title="desk", created=1)
+        directory = native.project(self.cwd)
+        directory.mkdir(parents=True)
+        log = directory / "mine.jsonl"
+        def append(**row):
+            with log.open("a") as f:
+                f.write(json.dumps(row)+"\n")
+        def user(text, **opts):
+            append(type="user", cwd=self.cwd, message=dict(content=text), **opts)
+        with patch.object(e, "ROOT", self.home), patch.object(e, "panes", return_value={}):
+            e.save(item)  # Legacy, ID-only registration.
+            self.assertEqual(e.listing()[0]["title"], "desk")
+            user("meta", isMeta=True)
+            user("<command-name>/model</command-name>")
+            user("private", isSidechain=True)
+            user([dict(type="tool_result", content="internal")])
+            self.assertEqual(e.listing()[0]["title"], "desk")
+            user("你好呀")
+            user("下一句")
+            self.assertEqual(e.listing()[0]["title"], "你好呀")
+            with patch.object(Path, "open", side_effect=AssertionError("reread unchanged log")):
+                self.assertEqual(native.display_title(item), "你好呀")
+            append(type="ai-title", aiTitle="修复\n会话标题\x07")
+            self.assertEqual(e.listing()[0]["title"], "修复 会话标题")
+            append(type="custom-title", customTitle="原生改名")
+            append(type="ai-title", aiTitle="后来的自动标题")
+            self.assertEqual(e.listing()[0]["title"], "原生改名")
+            self.assertEqual(e.load("desk"), item)
+            e.switch_conversation(item, "new")
+            self.assertEqual(e.listing()[0]["title"], "desk")
+            log = directory / "new.jsonl"
+            user("新对话")
+            self.assertEqual(e.listing()[0]["title"], "新对话")
+            with patch.object(tui, "picker", return_value="desk"):
+                tui.perform("rename", "desk")
+            self.assertEqual(e.listing()[0]["title"], "desk")
+
+    def test_title_refresh_reads_appends_and_rechecks_rewritten_logs(self):
+        path = self.home / "log.jsonl"
+        def prompt(text):
+            return json.dumps(dict(type="user", cwd=self.cwd, message=dict(content=text)))+"\n"
+        path.write_text(prompt("first") + '{"type":"ai-title","aiTitle":"inco')
+        self.assertEqual(native.claude_title(path, self.cwd), "first")
+        with path.open("a") as f:
+            f.write('ming"}\n')
+        with patch.object(native.json, "loads", wraps=json.loads) as loads:
+            self.assertEqual(native.claude_title(path, self.cwd), "incoming")
+            self.assertEqual(loads.call_count, 1)
+        path.write_text(prompt("replacement") * 10)
+        self.assertEqual(native.claude_title(path, self.cwd), "replacement")
+        path.write_text(prompt("shorter"))
+        self.assertEqual(native.claude_title(path, self.cwd), "shorter")
+
+    def test_manual_title_survives_reopen_even_when_it_equals_the_id(self):
+        with patch.object(e, "ROOT", self.home), patch.object(e, "tm"), \
+             patch.object(e, "panes", return_value={}), \
+             patch.object(native, "saved_record", return_value=("other", "原生标题", 1)):
+            named = e.create("codex", "fixed", self.cwd, title="fixed")
+            automatic = e.create("codex", "auto", self.cwd)
+            self.assertEqual(native.display_title(tui.reopen(named, "other")), "fixed")
+            self.assertEqual(native.display_title(tui.reopen(automatic, "other")), "原生标题")
+
+    def test_first_enter_titles_only_after_an_exact_native_match(self):
+        for kind, editor in [("codex", "────\n› 首条提交\n────"),
+                             ("opencode", "  ┃\n  ┃  首条提交\n  ┃"),
+                             ("agy", "intro\n> 首条提交\n? for shortcuts")]:
+            with self.subTest(kind=kind), patch.object(e, "ROOT", self.home), \
+                 patch.object(e, "tm", return_value="1 1\n"+editor), patch.object(e, "panes", return_value={}), \
+                 patch.object(native, "prompt_events") as events, patch.object(native, "saved_record") as saved:
+                item = dict(self.item(kind, ""), title="desk", created=1)
+                e.save(item)
+                with e.manual_submit(item):
+                    pass
+                fingerprint, submitted = e.load("desk")["probe"]
+                self.assertEqual(fingerprint, e.revision("首条提交"))
+                self.assertNotIn("首条提交", (self.home / "desk.json").read_text())
+                browser = tui.Browser()
+                events.return_value = [("mine", submitted*1000+5), ("ambiguous", submitted*1000+6)]
+                browser.index()
+                self.assertEqual(browser.shown[0]["title"], "desk")
+                saved.assert_not_called()
+                events.return_value = [("mine", submitted*1000+5)]
+                saved.return_value = ("mine", "原生标题", 2)
+                browser.index()
+                self.assertEqual(browser.shown[0]["title"], "原生标题")
+                saved.assert_called_once_with(kind, self.cwd, "mine")
+                saved.side_effect = sqlite3.OperationalError("locked")
+                self.assertEqual(e.listing()[0]["title"], "desk")
+
     def check(self, kind, saved, missing):
         self.assertEqual([i["id"] for i in native.history(kind, self.cwd, 1)], saved[:1])
         self.assertEqual([i["id"] for i in native.history(kind, self.cwd)], saved)
@@ -97,6 +187,11 @@ class Recovery(unittest.TestCase):
                         "" if ident == "named" else "hello"))
         db.commit()
         self.check("codex", ["named", "old"], ["archived", "other", "gone", "empty", "missing"])
+        for ident, title in [("named", "renamed"), ("old", "chat"), ("other", "desk")]:
+            self.assertEqual(native.display_title(dict(self.item("codex", ident), title="desk")), title)
+        with db:
+            db.execute("UPDATE threads SET title='' WHERE id='old'")
+        self.assertEqual(native.display_title(dict(self.item("codex", "old"), title="desk")), "hello")
 
     def test_opencode_empty_archived_and_child_sessions(self):
         db = self.store("opencode", """CREATE TABLE session_v2(id, title, time_updated, directory,

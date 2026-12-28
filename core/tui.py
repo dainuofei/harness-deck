@@ -54,8 +54,8 @@ def confirm(question, yes):
                   ["--header=" + safe(question) + "\n", "--no-input"]) == "yes"
 
 
-def start(kind, cwd, ident="", title=""):
-    return e.create(kind, cwd=cwd, resume=ident, title=title)
+def start(kind, cwd, ident=""):
+    return e.create(kind, cwd=cwd, resume=ident)
 
 
 def reopen(item, ident):
@@ -93,7 +93,7 @@ def recall(kind, cwd, *, replace=None):
         return active
     if ended or replace:
         return reopen(ended or replace, choice)
-    return start(kind, cwd, choice, next((x["title"][:32] for x in records if x["id"] == choice), ""))
+    return start(kind, cwd, choice)
 
 
 def perform(op, key, *, displayed_target=None):
@@ -117,12 +117,12 @@ def perform(op, key, *, displayed_target=None):
     if op == "close":
         pane = e.panes().get(i["target"])
         scope = " in all windows" if pane and pane["attached"] else ""
-        if not confirm("End " + i["title"] + scope + "?", "End session"):
+        if not confirm("End " + native.display_title(i) + scope + "?", "End session"):
             return None
         e.remove(key, confirmed_target=e.destination(i))
     elif op == "rename":
         expected = e.destination(i)
-        title = picker([], ["--prompt=" + safe(i["title"]) + "  →  ",
+        title = picker([], ["--prompt=" + safe(native.display_title(i)) + "  →  ",
                             "--bind=enter:accept-or-print-query,left:backward-char,right:forward-char"]).strip()
         if not title:
             return None
@@ -134,6 +134,7 @@ def perform(op, key, *, displayed_target=None):
                 i = e.refresh_session(i, pane, under_lock=True)
                 e.check_destination(i, expected)
             i["title"] = safe(title)[:90]
+            i["auto_title"] = False
             if pane:
                 e.label(i)
             e.save(i)
@@ -153,7 +154,9 @@ def perform(op, key, *, displayed_target=None):
             if choice == "history":
                 return recall(i["kind"], i["cwd"], replace=i)
             return None
-        label = i["title"] if i["native"]==ident else i["title"] + " · " + ident
+        label = native.display_title(i)
+        if i["native"] != ident:
+            label += " · " + ident
         if not confirm("Resume " + label + "?", "Resume"):
             return None
         active, _ = matching_session(i["kind"], i["cwd"], ident)

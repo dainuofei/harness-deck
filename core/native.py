@@ -4,7 +4,8 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from engine import (HOME, ROOT, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
-                    compact, items, panes, unlinked_peers)
+                    auto_title, compact, items, panes, unlinked_peers)
+from preview import CONTROL
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
     "agy":".gemini/antigravity-cli/conversation_summaries.db"}
@@ -73,7 +74,7 @@ def saved_rows(db,kind,cwd,ident):
         columns={row[1] for row in db.execute("PRAGMA table_info(threads)")}
         name="nullif(name,'')" if "name" in columns else "NULL"
         title="nullif(title,'')" if "title" in columns else "NULL"
-        sql=f"""SELECT id,coalesce({name},{title},id),updated_at,rollout_path FROM threads
+        sql=f"""SELECT id,coalesce({name},{title},nullif(first_user_message,''),id),updated_at,rollout_path FROM threads
                WHERE cwd=? AND archived=0 AND agent_role IS NULL
                AND (has_user_event=1 OR first_user_message!='' OR {name} IS NOT NULL)"""
         if ident: sql+=" AND id=?"
@@ -170,29 +171,82 @@ def recovery(i,screen=""):
 
 def simple(t):
     if not isinstance(t,str): return ""
-    return " ".join(t.split())[:88]
+    return " ".join(CONTROL.sub(" ",t).split())[:88].encode(errors="replace").decode()
 
-def claude_title(path,cwd):
-    """Require a project match even when the log starts with a custom title."""
-    matched=False
-    prompt=custom=""
-    with path.open("rb") as f:
-        for line in f:
-            # Renames are appended anywhere in a log. Avoid decoding large
-            # tool and assistant payloads once we have a fallback prompt.
-            if b'custom-title' not in line and (prompt or b'"user"' not in line):
-                continue
-            try: row=json.loads(line)
-            except ValueError: continue
-            if not isinstance(row,dict): continue
-            if row.get("type")=="custom-title":
-                custom=simple(row.get("customTitle"))
-            elif row.get("type")=="user" and row.get("cwd")==cwd:
-                matched=True
-                msg=row.get("message")
-                if not prompt and not row.get("isMeta") and isinstance(msg,dict):
-                    prompt=simple(text_parts(msg.get("content")))
-    return (custom or prompt or "Claude Code") if matched else ""
+class ClaudeTitles:
+    """Incremental state for one project log. Retain only labels and a boundary check."""
+    def __init__(self):
+        self.version=None
+        self.offset=0
+        self.anchor=None
+        self.matched=False
+        self.prompt=self.custom=self.generated=""
+
+    @staticmethod
+    def boundary(f,offset):
+        start=max(0,offset-128)
+        f.seek(start)
+        return hash(f.read(offset-start))
+
+    def update(self,path,cwd):
+        st=path.stat()
+        version=(st.st_ino,st.st_size,st.st_mtime_ns)
+        if self.version==version: return
+        with path.open("rb") as f:
+            # Verify the previous boundary before continuing an append-only log.
+            if not (self.offset and self.version[0]==st.st_ino and st.st_size>self.version[1]
+                    and self.boundary(f,self.offset)==self.anchor):
+                f.seek(0)
+                self.matched=False
+                self.prompt=self.custom=self.generated=""
+            offset=f.tell()
+            for line in f:
+                # Revisit a partial JSONL record when the writer finishes it.
+                if line.endswith(b"\n"): offset+=len(line)
+                if b'-title"' not in line and (self.prompt or b'"user"' not in line):
+                    continue
+                try: row=json.loads(line)
+                except ValueError: continue
+                if not isinstance(row,dict) or row.get("isSidechain"): continue
+                if row.get("type")=="custom-title":
+                    self.custom=simple(row.get("customTitle"))
+                elif row.get("type")=="ai-title":
+                    self.generated=simple(row.get("aiTitle"))
+                elif row.get("type")=="user" and row.get("cwd")==cwd:
+                    self.matched=True
+                    msg=row.get("message")
+                    if self.prompt or row.get("isMeta") or row.get("isCompactSummary") or not isinstance(msg,dict):
+                        continue
+                    text=simple(text_parts(msg.get("content")))
+                    if not text.startswith(("<command-", "<local-command-", "<task-notification>")):
+                        self.prompt=text
+            self.anchor=self.boundary(f,offset)
+            self.offset=offset
+            self.version=version
+
+@lru_cache(maxsize=128)
+def _claude_titles(path,cwd):
+    return ClaudeTitles()
+
+def claude_title(path,cwd,*,fallback="Claude Code"):
+    """Require a project match even when the log starts with a title."""
+    titles=_claude_titles(path,cwd)
+    titles.update(path,cwd)
+    return (titles.custom or titles.generated or titles.prompt or fallback) if titles.matched else ""
+
+def display_title(i):
+    """Resolve a label at read time. Never copy prompt text into a registration."""
+    if not auto_title(i) or not i.get("native"): return i["title"]
+    kind,cwd,ident=i["kind"],i["cwd"],i["native"]
+    try:
+        if kind=="claude":
+            title=claude_title(project(cwd)/(ident+".jsonl"),cwd,fallback="")
+        else:
+            row=saved_record(kind,cwd,ident)
+            title=simple(row[1]) if row and row[1]!=ident else ""
+        return title or i["id"]
+    except (OSError,sqlite3.Error,ValueError,TypeError,OverflowError):
+        return i["id"]
 
 def history(kind,cwd,n=15):
     rows=[]

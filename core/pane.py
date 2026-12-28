@@ -174,7 +174,7 @@ class Pane:
                 e.paste(self.item, data, raw=raw)
                 if new_tab:
                     self.confirm_new_tab()
-            if not raw and self.item['kind'] in ('codex', 'opencode'):
+            if not raw and self.item['kind'] in ('codex', 'opencode', 'agy'):
                 # A bracketed paste and Enter can arrive in the same read.
                 # Keep only a short-lived fingerprint, never the draft.
                 line = data.decode('utf-8', 'replace').strip()

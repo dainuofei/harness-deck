@@ -260,8 +260,11 @@ class Browser:
 
     def filter(self):
         q = (self.query or '').casefold()
-        self.shown = [i for i in self.entries if q in ' '.join(
-            (i['id'], i['title'], i['cwd'], i['kind'], NAMES[i['kind']])).casefold()]
+        # A generated title can replace the matching first line mid-keystroke.
+        # Keep that terminal focused until the user returns to the list.
+        self.shown = [i for i in self.entries
+                      if (self.pane and i.get('target') == self.pane.item['target']) or
+                      q in ' '.join((i['id'], i['title'], i['cwd'], i['kind'], NAMES[i['kind']])).casefold()]
         self.pos = next((j for j, i in enumerate(self.shown) if i['id'] == self.selected), 0)
         self.choose(self.pos)
 

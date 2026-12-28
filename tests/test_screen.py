@@ -201,6 +201,29 @@ class TestScreen(unittest.TestCase):
         browser.next_frame = float("inf")
         return browser
 
+    def test_title_can_change_while_typing_in_a_filtered_session(self):
+        key = "claude-8cb962"
+        item = dict(id=key, title="修复会话列表在窄窗口下的中文标题", kind="claude",
+                    state="quiet", cwd="/project", target="hd-a")
+        browser = Browser(query="中文标题")
+        with patch.object(e, "listing", return_value=[item]) as listing, patch.object(browser, "sample"):
+            browser.index()
+            lines = self.render(browser, 82, 24)
+            self.assertIn("修复会话列表…", lines[3])
+            self.assertIn("claude  idle", lines[4])
+            self.assertIn(key, lines[1])
+            browser.pane = Mock(item=item, cursor=None)
+            listing.return_value = [dict(item, title="自动改名")]
+            browser.index()
+            self.assertIn("自动改名", self.render(browser, 82, 24)[3])
+            browser.pane.close.assert_not_called()
+            browser.blur()
+            browser.index()
+            self.assertEqual(browser.shown, [])
+            browser.query = "8cb962"
+            browser.filter()
+            self.assertEqual(browser.selected, key)
+
     def test_only_visible_footer_controls_are_clickable(self):
         b = self.session_browser()
         with patch.object(e, "load", return_value=b.shown[0]), patch.object(e, "capture", return_value=""):

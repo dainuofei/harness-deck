@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from prompt import codex_queue_hint, has_draft
+from prompt import codex_queue_hint, has_draft, submitted_line
 
 
 class QueueHintTest(unittest.TestCase):
@@ -22,6 +22,14 @@ class QueueHintTest(unittest.TestCase):
 
 
 class DraftTest(unittest.TestCase):
+    def test_empty_enter_does_not_claim_the_first_title_from_a_hint(self):
+        for kind, border, prefix, hint in (("codex", "────", "› ", "Ask Codex to do anything"),
+                                            ("opencode", "  ┃", "  ┃  ", "Ask anything…")):
+            grid = border+"\n"+prefix+"{}\n"+border
+            self.assertEqual(submitted_line(kind, grid.format("\033[2m"+hint+"\033[0m"), 1, True), "")
+            self.assertEqual(submitted_line(kind, grid.format(hint), 1, True), hint)
+        self.assertEqual(submitted_line("agy", "header\n> draft\n  more\n? for shortcuts", 1, True), "")
+
     def test_empty_prompt_and_draft_to_either_side(self):
         for kind, prefix in (("claude", "❯ "), ("codex", "› "), ("agy", "> "),
                              ("opencode", "  ┃  "), ("opencode", " ┃ ")):
