@@ -43,7 +43,7 @@ class Relay(unittest.TestCase):
         qid = self.post()
         self.assertEqual(qid, self.post())
         self.assertEqual(e.wait(["desk"], timeout=0, until_idle=True)[0]["event"], "question")
-        self.assertEqual(e.classify(e.load("desk"), self.pane, "working"), ("attention","question"))
+        self.assertEqual(e.classify(e.load("desk"), self.pane), ("attention","question"))
         with patch.object(e, "paste") as paste, patch.object(e, "tm") as tm:
             with self.assertRaises(e.Problem):
                 e.send("desk", "reply", queue=True)
@@ -125,7 +125,7 @@ class Relay(unittest.TestCase):
         with self.assertRaises(e.Problem):
             questions.reply("desk", qid, "late")
         self.pane["dead"] = False
-        e.record_submission(e.load("desk"), "different", time.time(), manual=True)
+        e.record_submission(e.load("desk"), "different", time.time())
         with self.assertRaises(e.Problem):
             questions.reply("desk", qid, "stale")
         e.save(dict(self.item, target="two"))
@@ -206,7 +206,8 @@ class Relay(unittest.TestCase):
                 questions.reply("desk", qid, "again")
 
     def test_login_and_permission_do_not_create_a_question(self):
-        with patch.object(e, "capture", return_value="Do you want to allow the command?"):
+        self.pane.update(visible=False,alternate=True)
+        with patch.object(e, "capture", side_effect=AssertionError):
             page=questions.collect([])
         self.assertFalse(page["questions"])
         self.assertEqual(page["manual"][0]["id"],"desk")

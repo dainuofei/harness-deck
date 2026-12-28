@@ -268,36 +268,101 @@ def history(kind,cwd,n=15):
                 if len(rows)>=n: break
     return [dict(id=i,title=simple(t) or i,updated=int(ts)) for i,t,ts in rows]
 
-# Codex publishes these fields over OSC 0 even before the first turn is
-# persisted. The thread-id field can abbreviate the UUID after 29 characters.
-CODEX_TITLE=re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5}(?:[0-9a-f]{7}|\.\.\.)) \| (.+)")
-CODEX_ATTENTION=re.compile(r"\[ [.!] \] Action Required(?: \||$)")
+# OSC 0 carries only the ID on new panes. Ignore all presentation fields
+# from older panes, including localized run-state and animation text.
+CODEX_ID=re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5}(?:[0-9a-f]{7}|\.\.\.)")
 
-def codex_title(i,p):
-    if i.get("kind")!="codex": return "",None
-    title=p.get("title","")
-    match=CODEX_TITLE.fullmatch(title)
-    if not match:
-        # Windows opened before the override use Codex's default activity field.
-        return "",("attention" if CODEX_ATTENTION.match(title) else None)
-    prefix=match[1].rstrip(".")
-    if prefix==i.get("codex_previous"): return "",None
-    label=match[2]
-    if "Action Required" in label: return prefix,"attention"
-    status=label.split()[0] if label.strip() else ""
-    return prefix,{"Ready":"idle","Working":"busy","Thinking":"busy","Starting":"starting"}.get(status)
+def codex_thread(i,p):
+    if i.get("kind")!="codex": return ""
+    field=p.get("title","").partition(" | ")[0]
+    if not CODEX_ID.fullmatch(field): return ""
+    prefix=field.rstrip(".")
+    return "" if prefix==i.get("codex_previous") else prefix
 
 def codex_identity(i,prefix):
-    """Resolve the native title only in the pane's project. Never choose the newest row."""
+    """Empty means not published. None means the index cannot attest this ID."""
     try:
         with database("codex") as db:
             rows=list(db.execute("""SELECT id,cwd FROM threads WHERE id GLOB ?
                                     AND archived=0 AND agent_role IS NULL LIMIT 2""",(prefix+"*",)))
+        if not rows: return ""
         if len(rows)==1 and rows[0][1]==i["cwd"] and str(uuid.UUID(rows[0][0]))==rows[0][0]:
             return rows[0][0]
     except READ_ERRORS:
         pass
-    return ""
+    return None
+
+def agy_presence(i,p):
+    """The interactive process holds exactly one current conversation lock.
+    An empty, open presence directory is different from a failed inspection.
+    """
+    if not p.get("pid"): return None
+    directory=HOME/".gemini/antigravity-cli/presence"
+    try:
+        proc=subprocess.run(["/usr/sbin/lsof","-nP","-p",str(p["pid"]),"-Fn"],
+                            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                            timeout=.6,env=ENV)
+        if proc.returncode: return None
+        prefix=b"n"+os.fsencode(directory)
+        paths={Path(os.fsdecode(line[1:])) for line in proc.stdout.splitlines() if line.startswith(prefix)}
+        locks={path.stem for path in paths if path.parent==directory and path.suffix==".lock"}
+        if not locks and directory in paths: return ""
+        if len(locks)!=1: return None
+        ident=locks.pop()
+        if str(uuid.UUID(ident))!=ident: return None
+        with database("agy") as db:
+            row=db.execute("""SELECT workspace_uris FROM conversation_summaries
+                              WHERE conversation_id=? AND non_top_level=0""",(ident,)).fetchone()
+        if row and workspace_matches(row[0],i["cwd"]): return ident
+    except READ_ERRORS+(subprocess.SubprocessError,):
+        pass
+    return None
+
+def opencode_identity(i,p):
+    """Prefer the pane's reserved ID. For native tab changes only, compare
+    the OSC title field with a unique, live top-level record in this project.
+    Never choose the newest conversation, or break a title tie by recency.
+    """
+    title=p.get("title","")
+    _,sep,name=title.partition(" | ")
+    reserved=i.get("oc_reserved")
+    current=i.get("native")
+    try:
+        with database("opencode") as db:
+            if reserved:
+                row=db.execute("""SELECT directory,parent_id,time_archived FROM session_v2
+                                  WHERE id=?""",(reserved,)).fetchone()
+                if row:
+                    return reserved if row==(i["cwd"],None,None) else None
+            if not sep or not name:
+                if current:
+                    if not i.get("oc_bound"): return current
+                    if i.get("oc_home") and i["oc_home"]!=revision(title): return None
+                elif not reserved and i.get("entered"):
+                    # A new tab does not inherit --session. SQLite can publish
+                    # its first user event seconds before OSC identifies it.
+                    # Suppress premature idle, but never bind an ID by time.
+                    start=int(i["entered"]*1000)
+                    p["publishing"]=bool(db.execute("""SELECT 1 FROM session_v2 s
+                        JOIN session_message m ON s.id=m.session_id
+                        WHERE s.directory=? AND s.parent_id IS NULL AND s.time_archived IS NULL
+                        AND m.type='user' AND m.time_created BETWEEN ? AND ? LIMIT 1""",
+                        (i["cwd"],start,start+1000)).fetchone())
+                return ""
+            # OSC titles may be abbreviated. A saved ID remains authoritative
+            # while the first title is still being generated.
+            if name.endswith("…") and len(name)>1:
+                match,args="substr(title,1,?)=?",(len(name)-1,name[:-1])
+            else:
+                match,args="title=?",(name,)
+            rows=db.execute(f"""SELECT id FROM session_v2 WHERE directory=? AND {match}
+                                AND parent_id IS NULL AND time_archived IS NULL""",
+                            (i["cwd"],*args)).fetchall()
+            if (current,) in rows: return current
+            if len(rows)==1: return rows[0][0]
+    except READ_ERRORS:
+        pass
+    return None
 
 def codex_first_turn(path):
     """Thread creation may precede the first prompt by hours."""
@@ -338,57 +403,17 @@ def prompt_events(i):
             for ident,msg,when in c.execute(sql,(i["cwd"],(ts-4)*1000,(ts+6)*1000)):
                 if ok(msg): yield ident,when
 
-def welcome_screen(i):
-    """A sibling still on its unused start page has not submitted a turn."""
-    if i["kind"] not in ("codex","opencode"): return False
-    try:
-        return welcome(i["kind"],capture(i,join=True),peer=True)
-    except (OSError,Problem):
-        return False
-
-def welcome(kind,screen,*,peer=False):
-    """Recognize a new editor. Attribution requires the stricter peer checks."""
-    lines=[line.strip() for line in screen.splitlines() if line.strip()]
-    if not lines: return False
-    if kind=="agy":
-        return (any("Antigravity CLI " in row for row in lines[:3])
-                and lines[-1].startswith("? for shortcuts")
-                and [s for s in lines if s.startswith(">")] in
-                    ([">"],["> Plan mode: research & plan only (shift+tab to cycle)"]))
-    if kind=="codex":
-        # Older panes do not publish a run-state. Typing removes both
-        # the placeholder and shortcuts, but the unused start page remains.
-        if (not peer and lines[0].startswith(">_ OpenAI Codex")
-                and any(s.startswith("To get started, describe a task") for s in lines)):
-            return (sum(s.startswith(("›","»")) for s in lines)==1
-                    and not any(s.startswith("• ") for s in lines))
-        if "» Ask Codex to do anything" in lines and any("for agents" in row and "shortcuts" in row for row in lines):
-            return not any(row.startswith(("• ", "› ")) for row in lines)
-        if not peer and any("for agents" in row and "shortcuts" in row for row in lines):
-            return [s for s in lines if s.startswith(("• ", "› ", "» "))]==["› Ask Codex to do anything"]
-        return (lines[0].startswith(">_ OpenAI Codex")
-                and any(s.startswith("To get started, describe a task") for s in lines)
-                and [s for s in lines if s.startswith("›")]==["› Ask Codex to do anything"])
-    if kind!="opencode": return False
-    # A title tab can appear as soon as another window creates a session.
-    if lines[0].endswith("+ New session"): lines=lines[1:]
-    return (len(lines)>4 and lines[0]=="▄" and lines[1].startswith("█▀▀█")
-            and any(s.startswith(("┃  Ask anything…","┃  Ask anything...")) for s in lines))
-
 def timely_ids(events, start):
     return {uid for uid,t in events if uid and isinstance(t,(int,float)) and start<=t<=start+1000}
 
-def distinct_peers(pending, others, found, workspace):
+def distinct_peers(pending, others, found):
     """Several independent tasks can be submitted before the first result read."""
     peers={o["target"]:o for o in others}
     reserved=found | {o["native"] for o in others}
     for target in pending:
         peer=peers.get(target)
         if not peer: return False
-        if not peer.get("probe"):
-            # The other project may share this native history, but never inspect its pane.
-            if owner(peer)!=workspace or not welcome_screen(peer): return False
-            continue
+        if not peer.get("probe"): return False
         # Do not recursively bind the peer. Its own timed record must
         # explain a different conversation, independent of read order.
         try:
@@ -418,52 +443,12 @@ def codex_fork(i):
     found=timely_ids(candidates,int(started*1000))
     return found.pop() if len(found)==1 else ""
 
-def selected_history(i,screen):
-    """After a native switch, demand a unique saved turn visible in this pane."""
-    kind=i["kind"]
-    text=compact(screen)
-    if "Pane is dead" in text:
-        p=panes().get(i["target"])
-        if p and p["dead"]:
-            return exit_record(i,capture(i,EXIT_HISTORY,join=True)) or ""
-    if "selecting" not in i: return ""
-    if "forked_at" in i: return codex_fork(i)
-    if kind=="codex":
-        # The index stores the *first* user message. A later follow-up
-        # might itself be the opening question in a different thread.
-        if not text.lstrip().startswith(">_ OpenAI Codex"): return ""
-        if "T R A N S C R I P T" in text or "enter resume" in text or "Thread forked from" in text: return ""
-        pairs=re.findall(r"^[›»] (.+)\n• (.+)$",text,re.M)
-        if not pairs or re.search(r"^[›»] (.+)$",text,re.M)[1]!=pairs[0][0]: return ""
-        question,answer=pairs[0][0],pairs[-1][1]
-        sql="""SELECT id FROM threads WHERE cwd=? AND first_user_message=?
-               AND archived=0 AND agent_role IS NULL LIMIT 2"""
-    elif kind=="opencode":
-        pairs=re.findall(r"^ *[┃│]  (\S.*)\n +(\S.*)\n +\S.* · ",text,re.M)
-        if not pairs: return ""
-        question,answer=pairs[-1]
-        sql="""SELECT DISTINCT s.id FROM session_v2 s JOIN session_message m ON s.id=m.session_id
-               WHERE s.directory=? AND m.type='user' AND json_extract(m.data,'$.text')=?
-               AND s.parent_id IS NULL AND s.time_archived IS NULL LIMIT 2"""
-    else: return ""
-    with database(kind) as db:
-        matches=list(db.execute(sql,(i["cwd"],question)))
-    if len(matches)!=1: return ""
-    ident=matches[0][0]
-    # A tab click can reach tmux before the new body has been drawn.
-    if kind=="opencode" and ident==i["selecting"]: return ""
-    reply=result(dict(i,native=ident))
-    if reply and reply[1].strip()==answer: return ident
-    return ""
-
 def identify(i):
     """Bind only a unique, timely input from this terminal's project."""
     if i.get("codex_thread") or i.get("codex_previous"): return i
-    if i.get("conversation") and not i["native"]:
-        # An ambiguous /new first turn can still acquire definitive
-        # evidence from the normal exit footer of this exact pane.
+    if "forked_at" in i and not i["native"]:
         try:
-            ident=selected_history(i,capture(i,join=True))
+            ident=codex_fork(i)
         except (OSError,Problem,ValueError,sqlite3.Error,TypeError,KeyError,AttributeError,OverflowError):
             ident=""
         if ident:
@@ -476,8 +461,7 @@ def identify(i):
                         cur.pop(key,None)
                     save(cur)
                 return cur
-        if "selecting" in i: return i
-    if not i.get("probe"): return i
+    if "selecting" in i or not i.get("probe"): return i
     fingerprint,ts=i["probe"]
     # Use the event timestamp, never the time the index became readable.
     # A previous "continue" might be the only record visible so far.
@@ -511,7 +495,7 @@ def identify(i):
             # Two workspaces can launch into the same cwd. Timing alone must
             # not attribute the other project's first message to this one.
             shared=any(o["target"] in pending and owner(o)!=owner(i) for o in others)
-            if (shared or not immediate) and not distinct_peers(pending,others,found,owner(i)):
+            if (shared or not immediate) and not distinct_peers(pending,others,found):
                 found.clear()
         occupied=any(o["native"] in found or (o["cwd"]==i["cwd"] and o.get("probe") and
                      o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)
@@ -564,7 +548,7 @@ class Replies:
         if not i.get("turn"): return True
         fingerprint,stamp=i["turn"]
         if self.started is None or self.started<stamp: return False
-        return not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
+        return not fingerprint or not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
 
 def codex_events(path):
     """Read complete records back to the current turn, even across large tool outputs."""
@@ -637,19 +621,40 @@ def _codex_state(path,version):
     state=codex_replies(path,r)
     return state,r.started
 
+def opencode_pending(i):
+    """Confirm native requests in a modal pane without inspecting the prompt."""
+    import forms
+    for resource in ("form","permission"):
+        try:
+            if any(isinstance(row,dict) and row.get("sessionID")==i["native"]
+                   for row in forms._api(i,resource=resource,timeout=.4)):
+                return True
+        except Problem:
+            break
+    return False
+
 def _opencode_state(db,ident,cwd):
     # time_busy can stay NULL throughout tool use, and time_idle can still
-    # describe the previous turn. Read both boundaries in one snapshot.
+    # describe the previous turn. Dismissing a native form can terminate
+    # the assistant step without a separate idle event. Only the newest
+    # step's top-level result counts, never a nested tool error.
     row=db.execute("""SELECT s.idle_outcome,s.time_idle,s.time_busy,
         (SELECT time_created FROM session_message WHERE session_id=s.id
          AND type='user' ORDER BY seq DESC LIMIT 1),
-        (SELECT type FROM session_message WHERE session_id=s.id
-         AND type IN ('user','idle','error') ORDER BY seq DESC LIMIT 1)
+        (SELECT CASE WHEN type='assistant' AND json_extract(data,'$.finish')='error'
+                      AND json_extract(data,'$.time.completed') IS NOT NULL
+                 THEN CASE WHEN json_extract(data,'$.error.type')='aborted'
+                           THEN 'aborted' ELSE 'error' END
+                 ELSE type END
+         FROM session_message WHERE session_id=s.id
+         AND type IN ('user','assistant','idle','error') ORDER BY seq DESC LIMIT 1)
         FROM session_v2 s WHERE s.id=? AND s.directory=?""",(ident,cwd)).fetchone()
     if not row: return None,None
     outcome,idle,busy,started,event=row
     if event=="error": return "error",started
-    if event=="user" or (busy and (not idle or busy>idle)): return "busy",started
+    if event=="aborted" and started: return "idle",started
+    if event=="user" or (event=="assistant" and started) or (busy and (not idle or busy>idle)):
+        return "busy",started
     if event=="idle" and idle and started and idle>=started:
         return ("error" if outcome=="failed" else "idle"),started
     return None,None
@@ -667,40 +672,40 @@ def _agy_state(db,ident,cwd):
         return "idle",milliseconds(stamp)
     return None,None
 
-def activity(i,p):
+def lifecycle(i,p):
     """Read the linked conversation only. Never infer idle from file age."""
     ident=i.get("native")
-    if not ident: return None
+    if not ident: return None,None
     try:
         kind,cwd=i["kind"],i["cwd"]
         if kind=="claude":
             row=claude_record(i,p)
-            if row.get("sessionId")!=ident: return None
+            if row.get("sessionId")!=ident: return None,None
             state=row.get("status")
-            if state in ("waiting","needs_input"): return "attention"
-            if state not in ("busy","idle","error"): return None
-            started=row.get("promptedAt")
+            if state in ("waiting","needs_input"): return "attention",None
+            if state not in ("busy","idle","error"): return None,None
+            started=milliseconds(row.get("promptedAt"))
             if state=="idle" and started and (row.get("statusUpdatedAt") or 0)<started:
-                return None
+                return None,None
         elif kind=="codex":
             with database(kind) as db:
                 row=db.execute("SELECT rollout_path FROM threads WHERE id=? AND cwd=?",(ident,cwd)).fetchone()
-            if not row or not isinstance(row[0],str) or row[0].endswith(".zst"): return None
+            if not row or not isinstance(row[0],str) or row[0].endswith(".zst"): return None,None
             info=Path(row[0]).stat()
             state,started=_codex_state(row[0],(info.st_ino,info.st_size,info.st_mtime_ns))
-            if started is None: return None
+            if started is None: return None,None
         else:
             with database(kind) as db:
                 if kind=="opencode": state,started=_opencode_state(db,ident,cwd)
                 elif kind=="agy": state,started=_agy_state(db,ident,cwd)
-                else: return None
+                else: return None,None
         # Submission can precede publication of the new turn by seconds.
         # Neither a previous idle nor a previous failure may finish this one.
         if i.get("turn") and state in ("idle","error") and (not started or started<i["turn"][1]):
-            return None
-        return state
+            return None,None
+        return state,started
     except READ_ERRORS:
-        return None
+        return None,None
 
 def claude_replies(path,r):
     for j in jsonlines(path,4*1024*1024):
@@ -743,6 +748,10 @@ def opencode_replies(db,ident,cwd,r):
             text=text_parts(obj.get("content"))
             finished=obj.get("finish") in ("stop","end_turn")
             r.answer("assistant",text,"final" if finished else "progress")
+            clock=obj.get("time")
+            if obj.get("finish")=="error" and isinstance(clock,dict) and clock.get("completed") is not None:
+                error=obj.get("error")
+                r.phase="aborted" if isinstance(error,dict) and error.get("type")=="aborted" else "error"
         elif kind=="error":
             r.phase="error"
 
@@ -764,7 +773,7 @@ def replies(i):
 READ_ERRORS=(OSError,ValueError,sqlite3.Error,KeyError,TypeError,OverflowError)
 
 def result(i):
-    """Native-only lookup for matching an explicitly selected conversation."""
+    """Return only a native answer belonging to the current turn."""
     try:
         r=replies(i)
         return r.last if r.fresh(i) else None

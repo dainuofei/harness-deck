@@ -156,7 +156,7 @@ def collect(keys, user_only=False):
                 except e.Problem as exc:
                     errors.append(dict(id=key, error=str(exc)))
             if not requests and not any(row["id"] == key for row in manual):
-                state, source = e.classify(i, pane, e.capture(i, join=True))
+                state, source = e.classify(i, pane)
                 if state == "attention":
                     manual.append(dict(id=key, kind=i["kind"], source=source))
             for q in requests:

@@ -61,6 +61,7 @@ class Control(unittest.TestCase):
             self.assertEqual((row["state"],row["ready"],row["submitted"]),("ended",False,False))
             self.p["dead"]=False
             new.task="hello"
+            self.p.update(alternate=True,visible=False)
             with patch.object(deck,"capture",return_value="Please log in to start"), \
                  patch.object(deck,"send",side_effect=e.Problem("blocked")),self.assertRaises(e.Problem) as caught:
                 deck.execute(new)
@@ -83,7 +84,9 @@ class Control(unittest.TestCase):
         self.assertFalse(list(e.workspace_dir().glob("*.last*")))
 
     def test_draft_can_hide_busy_without_a_completion(self):
-        self.assertEqual(self.read("Esc to interrupt")["generation"],"busy")
+        self.assertEqual(self.read("Esc to interrupt")["generation"],"unknown")
+        with patch("native.lifecycle",return_value=("busy",100)):
+            self.assertEqual(self.read("arbitrary")["generation"],"busy")
         row=self.read("› draft",draft=True)
         self.assertTrue(row["busy_seen"] and row["draft"])
         self.assertEqual((row["generation"],row["ready"],row["active"]),("unknown",False,False))

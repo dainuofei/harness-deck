@@ -16,7 +16,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"core"))
 import engine as e
 import native
-from prompt import has_draft, submitted_line
+from prompt import has_draft
 
 
 class Activity(unittest.TestCase):
@@ -38,7 +38,10 @@ class Activity(unittest.TestCase):
         self.db.execute("INSERT INTO threads VALUES(?,?,?)",(self.uid,str(home),str(self.log)))
 
     def state(self,screen=""):
-        return e.classify(self.i,self.p,screen)
+        if not screen: return e.classify(self.i,self.p)
+        with patch.object(e,"observe_draft",return_value=True), patch.object(e,"save"):
+            row=e.observe(self.i.copy(),self.p,screen)
+            return row["state"],row["state_source"]
 
     def append(self,stamp,kind,tid="A"):
         with self.log.open("a") as f:
@@ -51,45 +54,49 @@ class Activity(unittest.TestCase):
         self.append(5300,"task_started","B")
         self.append(5400,"task_complete")
         self.assertEqual(self.state(),("busy","native"))
-        self.assertEqual(self.state("Trust this folder?"),("attention","screen"))
+        self.assertEqual(self.state("Trust this folder?"),("busy","native"))
         self.append(5500,"turn_aborted","B")
         self.p["activity"]=time.time()
         self.assertEqual(self.state(),("idle","native"))
         self.assertEqual(self.state("› Explain esc to interrupt\n• Esc to interrupt"),("idle","native"))
-        self.assertEqual(self.state("• Working (3s • esc to interrupt)"),("busy","screen"))
+        self.assertEqual(self.state("• Working (3s • esc to interrupt)"),("idle","native"))
         self.i["cwd"]="/other"
         self.assertEqual(self.state(),("unknown","none"))
 
-    def test_codex_native_title_is_independent_of_draft_and_screen_copy(self):
-        del self.i["turn"]
-        self.i["native"]=""
-        self.p["title"]=self.uid[:29]+"... | Ready"
-        with patch.object(native,"welcome",side_effect=AssertionError), \
-             patch.object(e,"observe_draft",return_value=True):
-            out=e.observe(self.i,self.p,"输入的草稿里提到了 esc to interrupt")
-            self.assertEqual((out["state"],out["state_source"],out["draft"],out["ready"]),
-                             ("idle","native",True,False))
-        for label,want in (("Starting ⠋","starting"),("Working ⠸","busy"),("Thinking","busy"),
-                           ("Working [ ! ] Action Required","attention")):
-            self.p["title"]=self.uid+" | "+label
-            self.assertEqual(self.state("unrelated content"),(want,"native"))
-        self.p["title"]="[ . ] Action Required | project"
-        self.assertEqual(self.state("Working (2s • esc to interrupt)"),("attention","native"))
-        for title in ("Ready","project | Ready","bad-id | Ready",self.uid+" | unfamiliar"):
+    def test_codex_identity_ignores_all_labels_and_requires_native_events(self):
+        for label in ("Ready","Working ⠸","Thinking","Action Required","中文",""):
+            self.p["title"]=self.uid[:29]+"... | "+label
+            self.assertEqual(native.codex_thread(self.i,self.p),self.uid[:29])
+            self.assertEqual(self.state("API Error: 401"),("unknown","none"))
+        self.append(5100,"task_started")
+        self.p["title"]=self.uid
+        self.assertEqual(self.state(),("busy","native"))
+        self.append(5200,"task_complete")
+        for title in ("Ready","project | Ready","[ . ] Action Required | project",""):
             self.p["title"]=title
-            self.assertEqual(self.state("draft"),("unknown","none"))
-        self.p["title"]=self.uid+" | Ready"
-        self.assertEqual(self.state("Trust this folder?"),("attention","screen"))
-        self.i["kind"]="claude"
-        self.assertEqual(self.state("draft"),("unknown","none"))
+            self.assertFalse(native.codex_thread(self.i,self.p))
+            self.assertEqual(self.state("Trust this folder?"),("idle","native"))
+
+    def test_empty_editor_is_independent_of_language_and_draft(self):
+        for kind in ("codex","opencode","agy"):
+            item=dict(self.i,kind=kind,native="")
+            del item["turn"]
+            pane=dict(self.p,unpublished=True,visible=True,alternate=kind!="agy")
+            with patch.object(e,"observe_draft",return_value=True),patch.object(e,"save") as save:
+                for text in ("任意草稿","esc to interrupt","Trust this folder?","API Error: 401"):
+                    row=e.observe(item,pane,text)
+                    self.assertEqual((row["state"],row["draft"],row["ready"],row["busy_seen"]),
+                                     ("idle",True,False,False))
+                save.assert_not_called()
+            self.assertEqual(e.classify(item,dict(pane,unpublished=False)),("unknown","none"))
 
     def test_codex_splash_can_enable_paste_before_the_first_title(self):
         del self.i["turn"]
         self.i.update(native="",created=time.time()-3)
         self.assertEqual(self.state("splash"),("starting","process"))
-        self.p["title"]=self.uid+" | Ready"
+        self.p.update(title=self.uid,visible=True,alternate=True,unpublished=True)
         self.assertEqual(self.state("splash"),("idle","native"))
-        del self.p["title"]
+        del self.p["unpublished"]
         self.i["created"]-=20
         self.assertEqual(self.state("splash"),("unknown","none"))
 
@@ -105,15 +112,15 @@ class Activity(unittest.TestCase):
         self.append(self.i["turn"][1]+2,"task_complete","B")
         self.assertEqual(self.state(),("idle","native"))
         self.p["title"]=self.uid+" | Working ⠋"
-        self.assertEqual(self.state(),("busy","native"))
+        self.assertEqual(self.state(),("idle","native"))
 
     def test_codex_wait_checks_for_a_change_during_capture(self):
         del self.i["turn"]
         self.i["codex_thread"]=self.uid[:29]
         self.p["title"]=self.uid[:29]+"... | Ready"
         e.save(self.i)
-        for uid,event in ((self.uid,"timeout"),(str(uuid.uuid4()),"ended")):
-            after=dict(self.p,title=uid[:29]+"... | Working ⠼")
+        for uid,event in ((self.uid,"attention"),(str(uuid.uuid4()),"ended")):
+            after=dict(self.p,title=uid[:29]+"...",visible=False,alternate=True)
             panes=[{"one":self.p},{"one":after},{"one":after}]
             with patch.object(e,"panes",side_effect=panes), \
                  patch.object(e,"screen_pair",return_value=("same","same")):
@@ -131,16 +138,13 @@ class Activity(unittest.TestCase):
         self.assertEqual(self.state(),("idle","native"))
         self.assertTrue(native.replies(self.i).fresh(self.i))
 
-    def test_codex_legacy_welcome_with_draft_is_not_peer_identity_evidence(self):
+    def test_screen_never_establishes_idle_or_overrides_native_claude(self):
         del self.i["turn"]
-        self.i["native"]=""
-        screen="  >_ OpenAI Codex (v0.180)\n  To get started, describe a task\n  Local\n» 还没提交\n  model · project"
-        self.assertEqual(self.state(screen),("idle","welcome"))
-        self.assertFalse(native.welcome("codex",screen,peer=True))
-        for more in ("\n• answer","\n› previous"):
-            self.assertEqual(self.state(screen+more),("unknown","none"))
-        self.i["busy_seen"]=True
-        self.assertEqual(self.state(screen),("unknown","none"))
+        self.i.update(native="")
+        self.assertEqual(self.state(">_ OpenAI Codex\nTo get started, describe a task\n» 草稿"),("unknown","none"))
+        self.i.update(kind="claude",native=self.uid)
+        with patch.object(native,"claude_record",return_value=dict(sessionId=self.uid,status="idle")):
+            self.assertEqual(self.state("❯\xa0Trust this folder? API Error: 401 esc to interrupt"),("idle","native"))
 
     def test_claude_pid_session_and_both_clocks(self):
         self.i["kind"]="claude"
@@ -153,6 +157,18 @@ class Activity(unittest.TestCase):
             row.update(changes)
             path.write_text(json.dumps(row))
             self.assertEqual(self.state()[0],want)
+
+    def test_opencode_modal_checks_only_this_sessions_native_requests(self):
+        self.i.update(kind="opencode")
+        self.p.update(alternate=True,visible=False)
+        with patch.object(native,"lifecycle",return_value=("busy",5100)),patch("forms._api") as api:
+            api.side_effect=[[dict(sessionID="other")],[dict(sessionID=self.uid)]]
+            self.assertEqual(self.state(),("attention","native"))
+            self.assertEqual([c.kwargs["resource"] for c in api.call_args_list],["form","permission"])
+            api.side_effect=e.Problem("not available")
+            self.assertEqual(self.state(),("attention","process"))
+            self.p.update(visible=True)
+            self.assertEqual(self.state(),("busy","native"))
 
     def test_opencode_previous_idle_survives_during_tool_use(self):
         self.i["kind"]="opencode"
@@ -174,6 +190,31 @@ class Activity(unittest.TestCase):
         self.assertEqual(native.replies(self.i).phase,"aborted")
         self.db.execute("UPDATE session_v2 SET idle_outcome='failed'")
         self.assertEqual(self.state(),("error","native"))
+        add(8,"user")
+        add(9,"assistant",{"finish":"error","error":{"type":"aborted"}})
+        self.assertEqual(self.state(),("busy","native"))
+        add(10,"assistant",{"finish":"error","time":{"completed":10000},"error":{"type":"aborted"}})
+        self.assertEqual(self.state(),("idle","native"))
+        self.assertEqual(native.replies(self.i).phase,"aborted")
+        add(11,"user")
+        self.assertEqual(self.state(),("busy","native"))
+        add(12,"assistant",{"finish":"error","time":{"completed":12000},"error":{"type":"provider"}})
+        self.assertEqual(self.state(),("error","native"))
+        self.assertEqual(native.replies(self.i).phase,"error")
+
+    def test_new_lock_before_summary_preserves_submission_without_using_old_idle(self):
+        self.i["kind"]="agy"
+        self.i["turn"][1]=int(time.time()*1000)
+        self.p.update(unresolved=True)
+        with patch.object(native,"lifecycle",return_value=("idle",self.i["turn"][1])) as life:
+            self.assertEqual(self.state(),("busy","submission"))
+            self.i["turn"][1]-=6000
+            self.assertEqual(self.state(),("unknown","none"))
+            life.assert_not_called()
+        with patch.object(native,"agy_presence",return_value=""):
+            old=self.i.copy()
+            self.assertEqual(e.refresh_session(self.i,self.p,under_lock=True),old)
+            self.assertTrue(self.p["unresolved"])
 
     def test_agy_running_before_input_timestamp_is_published(self):
         self.i["kind"]="agy"
@@ -200,7 +241,7 @@ class Activity(unittest.TestCase):
         for activity in (0,time.time()):
             self.p["activity"]=activity
             self.assertEqual(self.state("› Ask Codex to do anything\n← for agents · ? for shortcuts")[0],"unknown")
-            self.assertEqual(self.state("esc to interrupt"),("busy","screen"))
+            self.assertEqual(self.state("esc to interrupt"),("unknown","none"))
         self.p["dead"]=True
         self.assertEqual(self.state("esc to interrupt"),("ended","process"))
 
@@ -221,13 +262,20 @@ class Activity(unittest.TestCase):
             with patch.object(e,"screen_pair",side_effect=lambda i:(e.save(dict(i,turn=["new",8000])) or "same","same")):
                 self.assertEqual(event(until_idle=True),"timeout")
 
-    def test_welcome_needs_an_unused_session(self):
+    def test_agy_needs_verified_empty_presence(self):
         self.i.update(kind="agy",native="")
         screen="Antigravity CLI 1.6.4\n>\n? for shortcuts"
         self.assertEqual(self.state(screen)[0],"unknown")
         del self.i["turn"]
-        self.assertEqual(self.state(screen),("idle","welcome"))
-        self.assertEqual(self.state("Antigravity CLI 1.6.4\n> task\n>\n? for shortcuts")[0],"unknown")
+        self.assertEqual(self.state(screen),("unknown","none"))
+        self.p.update(unpublished=True,visible=True,alternate=False)
+        self.assertEqual(self.state("任意文字"),("idle","native"))
+        self.i.update(busy_seen=True)
+        with patch.object(e,"observe_draft",return_value=False), patch.object(e,"save") as save:
+            row=e.observe(self.i,self.p,"any")
+            self.assertFalse(row["busy_seen"])
+            self.assertEqual(row["state"],"idle")
+            save.assert_called_once()
 
     def test_idle_wait_returns_attention_and_failure_before_idle(self):
         e.save(self.i)
@@ -238,7 +286,10 @@ class Activity(unittest.TestCase):
                 return e.wait(["desk"],timeout=0,until_idle=True)[0]["event"]
             self.assertEqual(poll(),"timeout")
             screen.return_value=("Trust this folder?",)*2
+            self.assertEqual(poll(),"timeout")
+            self.p.update(alternate=True,visible=False)
             self.assertEqual(poll(),"attention")
+            self.p.update(visible=True)
             screen.return_value=("same",)*2
             self.append(6000,"error")
             self.assertEqual(poll(),"error")
@@ -249,9 +300,7 @@ class Activity(unittest.TestCase):
             template="─────\n"+prompt+"{}\n─────\n"
             raw=template.format("\033["+style+"m"+hint+"\033[0m")
             self.assertFalse(has_draft(kind,raw,2,1,True))
-            self.assertFalse(submitted_line(kind,raw,1,True))
             self.assertTrue(has_draft(kind,template.format(hint),2,1,True))
-            self.assertEqual(submitted_line(kind,template.format(hint),1,True),hint)
         raw="  ┃\n  ┃\n  ┃\n  ┃  Build · model\n  \n  ctrl+p commands"
         self.assertFalse(has_draft("opencode",raw,5,1,True))
         self.assertTrue(has_draft("opencode",raw.replace("Build · model","second line"),5,1,True))

@@ -124,17 +124,14 @@ class Recovery(unittest.TestCase):
             self.assertEqual(native.display_title(tui.reopen(named, "other")), "fixed")
             self.assertEqual(native.display_title(tui.reopen(automatic, "other")), "原生标题")
 
-    def test_first_enter_titles_only_after_an_exact_native_match(self):
-        for kind, editor in [("codex", "────\n› 首条提交\n────"),
-                             ("opencode", "  ┃\n  ┃  首条提交\n  ┃"),
-                             ("agy", "intro\n> 首条提交\n? for shortcuts")]:
+    def test_sent_prompt_titles_only_after_an_exact_native_match(self):
+        for kind in ("codex","opencode","agy"):
             with self.subTest(kind=kind), patch.object(e, "ROOT", self.home), \
-                 patch.object(e, "tm", return_value="1 1\n"+editor), patch.object(e, "panes", return_value={}), \
+                 patch.object(e, "panes", return_value={}), \
                  patch.object(native, "prompt_events") as events, patch.object(native, "saved_record") as saved:
                 item = dict(self.item(kind, ""), title="desk", created=1)
                 e.save(item)
-                with e.manual_submit(item):
-                    pass
+                e.record_submission(item,"首条提交",1234)
                 fingerprint, submitted = e.load("desk")["probe"]
                 self.assertEqual(fingerprint, e.revision("首条提交"))
                 self.assertNotIn("首条提交", (e.workspace_dir() / "desk.json").read_text())

@@ -10,7 +10,7 @@ from preview import SGR, live_lines, reverse_cursor
 from prompt import PROMPT, RULE
 
 
-MENU = re.compile(r'esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
+MENU = re.compile(r'trust this folder|esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
                   r'(?:enter|return|tab) (?:to )?(?:select|accept|confirm|choose|complete)|'
                   r'^\s*(?:select|choose) (?:an? )?(?:model|option|permission)\b|'
                   r'↑[/\s]*↓\s*(?:to )?(?:navigate|select|move)|选择模型|选择一个选项', re.I | re.M)
@@ -33,7 +33,7 @@ def input_start(raw, x, y, visible, kind=None):
             and rows[y-2].strip() == '┃ esc to dismiss'):
         rows[y-2] = ''
     tail = '\n'.join(line for line in rows[max(0, y - 4):] if line.strip())
-    if e.GATE.search(tail) or MENU.search(tail):
+    if MENU.search(tail):
         return False
     # A renderer can position the cursor past a prompt without painting
     # the trailing padding in the tmux grid.
@@ -103,8 +103,6 @@ class Pane:
         self.at_start = False
         self.position = self.before_write = None
         self.redraw_until = 0
-        self.opencode_leader = False
-        self.pending_paste = None
         # Control mode supplies sizing and redraw notifications. The browser
         # owns the outer tty and only renders the sanitized pane grid.
         self.client = subprocess.Popen(
@@ -164,30 +162,12 @@ class Pane:
         self.write(b'\033[D')
         return False
 
-    def confirm_new_tab(self):
-        # Ctrl+X is configurable in OpenCode. Only a real welcome page
-        # confirms this shortcut. Never infer a switch from the keys alone.
-        deadline = time.monotonic() + .3
-        while time.monotonic() < deadline:
-            screen = e.capture(self.item, join=True)
-            if ('+ New session' in screen.partition('\n')[0]
-                    and re.search(r'(?m)^ *[┃│] +Ask anything(?:…|\.\.\.)', screen)):
-                current = e.load(self.item['id'])
-                if current['target'] == self.item['target']:
-                    e.switch_conversation(current)
-                break
-            time.sleep(.025)
-
     def write(self, data, *, raw=True, click=None, guard=False):
         if self.appkeys and raw and data in (b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D'):
             data = b'\x1bO' + data[-1:]
         # Serialize just this write with hd send's paste + Enter. Focus never
         # owns the session. Keep targeting the original terminal if an ID is reused.
-        opencode = raw and self.item['kind'] == 'opencode'
-        observe = (raw and data == b'\r') or (opencode and click is not None)
-        new_tab = opencode and (data == b'\x18n' or self.opencode_leader and data == b'n')
-        self.opencode_leader = opencode and data == b'\x18'
-        pending, self.pending_paste = self.pending_paste, None
+        observe = raw and data == b'\r'
         with e.locked():
             # A second view can switch conversations after attach, before
             # the input already queued for this selection reaches the tty.
@@ -195,25 +175,16 @@ class Pane:
                 current = e.load(self.item['id'])
                 expected = e.destination(self.item)
                 e.check_destination(current, expected)
-                if self.first_input and (current['kind'] == 'claude' or current.get('codex_thread')):
+                if self.first_input and (current['kind'] in ('claude', 'agy', 'opencode') or current.get('codex_thread')):
                     current = e.refresh_session(current, e.getpane(current), under_lock=True)
                     e.check_destination(current, expected)
                 self.first_input = False
-            with e.manual_submit(self.item, click, pending) if observe else contextlib.nullcontext():
+            with e.manual_submit(self.item) if observe else contextlib.nullcontext():
                 e.paste(self.item, data, raw=raw)
-                if new_tab:
-                    self.confirm_new_tab()
-            if guard and (observe or new_tab):
-                # Follow a conversation switch made by this input while we
-                # still hold the write lock. Never adopt a different terminal.
+            if guard and (observe or click is not None):
+                # Follow only a switch already published during this input.
                 current = e.load(self.item['id'])
                 if current['target'] == self.item['target']:
-                    self.item = current
-            if not raw and self.item['kind'] in ('codex', 'opencode', 'agy'):
-                # A bracketed paste and Enter can arrive in the same read.
-                # Keep only a short-lived fingerprint, never the draft.
-                line = data.decode('utf-8', 'replace').strip()
-                if line and '\n' not in line and '\r' not in line:
-                    self.pending_paste = (e.revision(line), time.monotonic() + .24)
+                    self.item = e.refresh_session(current, e.getpane(current), under_lock=True)
         self.before_write, self.position = self.position, None
         self.redraw_until = time.monotonic() + .035

@@ -117,7 +117,7 @@ class WaitDeadline(unittest.TestCase):
 
         with patch.object(e, "load", lambda key: record.copy()), patch.object(e, "locked"), \
              patch.object(e, "claude_session", lambda item, pane: published), \
-             patch.object(e, "switch_conversation", lambda item, uid: item.update(native=uid, conversation=uid)), \
+             patch.object(e, "switch_conversation", lambda item, uid, **kw: item.update(native=uid, conversation=uid)), \
              patch.object(e, "screen_pair", capture):
             event, = e.wait(["early"], until="done", timeout=0)
         self.assertEqual(event, dict(id="early", event="ended", cause="replaced",

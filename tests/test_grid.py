@@ -339,7 +339,7 @@ class GridTest(unittest.TestCase):
     def test_exit_detection_never_combines_drafts(self):
         b = self.browser(2)
         b.event('g')
-        with patch.object(e, 'submission_view', return_value=('', '')):
+        with patch.object(e, 'save'), patch.object(e, 'getpane', return_value=dict(dead=False)):
             for key in (b'/ex', b'\035', b'it', b'\r'):
                 b.event(key)
             self.assertFalse(b.exiting)
@@ -350,11 +350,12 @@ class GridTest(unittest.TestCase):
     def test_grid_follows_its_own_native_switch_only(self):
         b = self.browser(2)
         b.event('g')
-        def switch(i, **kwargs):
-            i['conversation'] = 'new'
-        with patch.object(e, 'submission_view', return_value=('', '/new')), \
-             patch.object(e, 'switch_conversation', side_effect=switch):
-            self.items['agent0'] = self.items['agent0'].copy()
+        def refresh(i,p,**kwargs):
+            i['conversation']='new'
+            return i
+        with patch.object(e,'getpane',return_value={}),patch.object(e,'save'), \
+             patch.object(e,'refresh_session',side_effect=refresh):
+            self.items['agent0']=self.items['agent0'].copy()
             b.event(b'\r')
         b.index()
         b.event(b'after')
@@ -412,9 +413,11 @@ class GridTest(unittest.TestCase):
         items = [item(0), item(1)]
         live = {i['target']: dict(dead=False, activity=0, code=None) for i in items}
         with patch.object(e, 'items', return_value=items), patch.object(e, 'panes', return_value=live), \
-             patch.object(e, 'capture', return_value='Working (3s') as capture:
+             patch.object(e, 'capture', side_effect=AssertionError) as capture, \
+             patch.object(e, 'classify', return_value=('busy','native')) as classify:
             entries = e.listing(True, targets=True, detail_targets={'hd-1'})
-        capture.assert_called_once_with(items[1], join=True)
+        capture.assert_not_called()
+        classify.assert_called_once_with(items[1],live['hd-1'])
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[1]['state'], 'busy')
 

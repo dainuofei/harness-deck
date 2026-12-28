@@ -83,13 +83,13 @@ class Linking(unittest.TestCase):
         del self.item["probe"],self.item["probe_end"]
         engine.save(self.item)
         first,other=str(uuid.uuid4()),str(uuid.uuid4())
-        pane=dict(dead=False,paste=True,title=first[:29]+"... | Ready")
+        pane=dict(dead=False,paste=True,visible=True,alternate=True,title=first[:29]+"... | Ready")
         def refresh():
             with patch.object(engine,"panes",return_value={"A":pane}):
                 return engine.refresh_session(engine.load("desk"),pane)
         initial=refresh()
         self.assertFalse(initial["native"])
-        self.assertEqual(engine.classify(initial,pane,"草稿"),("idle","native"))
+        self.assertEqual(engine.classify(initial,pane),("idle","native"))
         for uid in (other,first):
             db.execute("INSERT INTO threads VALUES(?,?,0,NULL)",(uid,self.item["cwd"]))
         db.commit()
@@ -225,26 +225,15 @@ class Linking(unittest.TestCase):
             self.assertEqual(self.identify(), "A-answer")
             self.screen.assert_not_called()
 
-    def test_an_unused_welcome_screen_does_not_hide_the_other_reply(self):
-        for kind,screen in (
-            ("codex", ">_ OpenAI Codex\nTo get started, describe a task or try one of these commands:\n"
-                      "› Ask Codex to do anything"),
-            ("opencode", "   ▄\n  █▀▀█ █▀▀█\n  █  █\n  ▀▀▀▀\n   ┃  Ask anything…"),
-            ("opencode", "  • Sample     + New session\n▄\n█▀▀█\n█  █\n▀▀▀▀\n┃  Ask anything…"),
-        ):
-            with self.subTest(kind=kind), patch.object(native, "prompt_events",
-                                                       return_value=[("mine",self.submitted*1000+50)]):
-                self.item.update(kind=kind, probe_peers=["B"])
-                other = dict(self.item, id="other", target="B")
-                del other["probe"]
-                engine.save(other)
-                self.screen.return_value = screen
-                self.assertEqual(self.identify(), "mine")
-                self.screen.return_value = "› 已提问\n"+screen
-                self.assertEqual(self.identify(), "")
-                self.screen.side_effect = engine.Problem("no longer available")
-                self.assertEqual(self.identify(), "")
-                self.screen.side_effect = None
+    def test_peer_without_a_probe_cannot_be_excluded_by_screen_text(self):
+        self.item.update(probe_peers=["B"])
+        other=dict(self.item,id="other",target="B")
+        del other["probe"]
+        engine.save(other)
+        self.screen.return_value=">_ OpenAI Codex\nTo get started, describe a task\n› Ask Codex to do anything"
+        with patch.object(native,"prompt_events",return_value=[("mine",self.submitted*1000+50)]):
+            self.assertEqual(self.identify(),"")
+            self.screen.assert_not_called()
 
     def test_recheck_old_automatic_link_but_never_change_explicit_resume(self):
         self.item["native"] = "earlier"

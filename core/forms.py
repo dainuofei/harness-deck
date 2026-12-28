@@ -9,17 +9,17 @@ import engine as e
 import questions
 
 
-def _api(item, *, form=None, answer=None):
+def _api(item, *, form=None, answer=None, resource="form", timeout=4):
     exe = shutil.which("opencode", path=e.ENV["PATH"])
     if not exe:
         raise e.Problem("未找到 OpenCode，无法读取原生表单")
-    args = [exe, "api", "session.form.reply" if form else "session.form.list",
+    args = [exe, "api", "session.form.reply" if form else f"session.{resource}.list",
             "--param", "sessionID=" + item["native"]]
     if form:
         args += ["--param", "formID=" + form, "--data", json.dumps({"answer": answer})]
     try:
         out = subprocess.run(args, env=e.ENV, cwd=item["cwd"], stdin=subprocess.DEVNULL,
-                             capture_output=True, timeout=4, check=True)
+                             capture_output=True, timeout=timeout, check=True)
         if not form:
             forms = json.loads(out.stdout)["data"]
             if isinstance(forms, list):

@@ -1,8 +1,7 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
-from prompt import (chat_command, claude_blank_cursor, codex_history_picker, codex_queue_hint,
-                    has_draft, opencode_history_picker, opencode_tab, submitted_line)
+from prompt import chat_command, claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -96,15 +95,15 @@ def native_sessions():
     yield from _records((ROOT/"workspaces").glob("*/*.json"))
 
 def panes():
-    fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status} #{pane_title}"
+    fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status} #{cursor_flag} #{alternate_on} #{pane_title}"
     result={}
     # A pane title may contain spaces or Unicode line separators.
     for line in tm("list-panes","-a","-F",fmt,check=False).split("\n"):
         if not line: continue
-        s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code,title=line.split(" ",12)
+        s,pane,dead,activity,cols,rows,ready,x,y,pid,attached,code,visible,alternate,title=line.split(" ",14)
         result[s]=dict(pane=pane,dead=dead=="1",activity=int(activity or 0),cols=int(cols),rows=int(rows),
                        paste=ready=="1",x=int(x),y=int(y),pid=int(pid) if pid else None,
-                       attached=int(attached),code=code,title=title)
+                       attached=int(attached),code=code,visible=visible=="1",alternate=alternate=="1",title=title)
     return result
 
 def directory(cwd):
@@ -170,16 +169,21 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None,
         if kind=="codex":
             # Private tmux title only. Leave the user's config, status line
             # and the outer terminal's hd title alone.
-            argv+=["-c",'tui.terminal_title=["thread-id","run-state","activity"]']
+            argv+=["-c",'tui.terminal_title=["thread-id"]']
         if resume:
             argv += [dict(claude="--resume",codex="resume",opencode="--session",agy="--conversation")[kind],resume]
         elif kind=="claude":
             native=str(uuid.uuid4())
             argv += ["--session-id",native]
+        elif kind=="opencode":
+            # v2 creates this exact ID on the first real turn, not at launch.
+            reserved="ses_"+uuid.uuid4().hex[:26]
+            argv+=["--session",reserved]
         if model: argv+=["--model",model]
         i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,workspace=WORKSPACE,created=time.time(),
                auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
+        if kind=="opencode" and not resume: i["oc_reserved"]=reserved
         if managed and kind in ("claude","codex"): i["question_tool"]=True
         # Set the colours in the same command queue, before the new program
         # can query them. Scope them to this pane even on an existing server.
@@ -254,7 +258,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread
     i.pop("codex_previous",None)
     if codex_thread: i["codex_thread"]=codex_thread
     elif previous and not ident: i["codex_previous"]=previous
-    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","selecting","forked_at"):
+    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","entered","oc_reserved","oc_bound","agy_linked","selecting","forked_at"):
         i.pop(key,None)
     if selecting or forked_at is not None: i["selecting"]=i["native"]
     if forked_at is not None: i["forked_at"]=forked_at
@@ -279,92 +283,151 @@ def claude_record(i,p):
 def claude_session(i,p):
     return claude_record(i,p).get("sessionId","")
 
-def refresh_session(i,p,*,under_lock=False):
-    prefix=""
-    if (p and p["dead"] and str(p.get("code"))=="0" and i["kind"]!="agy"
-            and (i.get("native") or i.get("codex_thread") or i.get("codex_previous"))):
-        # A native switch and exit may both happen between two observations.
-        # Use the same verified footer as Resume, even for a linked pane.
-        from native import ended_session
-        try: ident=ended_session(i["target"],i["kind"],i["cwd"],i["native"])
+def _refresh_identity(i,p,*,under_lock=False):
+    """Validate the pane's identity without consulting rendered editor text."""
+    import native
+    prefix=home=""
+    publish=bound=False
+    if p:
+        for key in ("unpublished","unresolved","publishing"): p.pop(key,None)
+    kind=i.get("kind")
+    if p and p["dead"] and str(p.get("code"))=="0" and kind!="agy":
+        # This footer is for post-exit recovery only. A dead pane always reports ended.
+        try: ident=native.ended_session(i["target"],kind,i["cwd"],i["native"])
         except Problem: return i
         if ident is None or ident==i["native"]: return i
-    elif i.get("kind")=="codex" and p and not p["dead"]:
-        from native import codex_title, codex_identity
-        prefix,_=codex_title(i,p)
+    elif kind=="codex" and p and not p["dead"]:
+        prefix=native.codex_thread(i,p)
         if not prefix: return i
         prior=i.get("native") or i.get("codex_thread")
         changed=bool(prior and not prior.startswith(prefix) and not prefix.startswith(prior))
         if not changed and i.get("codex_thread") and i["native"]: return i
-        ident=i["native"] if i["native"] and not changed else codex_identity(i,prefix)
+        ident=i["native"] if i["native"] and not changed else native.codex_identity(i,prefix)
+        p["unpublished"]=ident==""
+        ident=ident or ""
         if i.get("codex_thread")==prefix and not ident: return i
+        publish=not changed
+    elif kind in ("agy","opencode") and p and not p["dead"] and p.get("paste"):
+        if kind=="agy":
+            ident=native.agy_presence(i,p)
+            # An explicit resume or a just-indexed send can precede the lock.
+            if ident=="" and i.get("native") and not i.get("agy_linked"): ident=None
+            bound=bool(ident and not i.get("agy_linked"))
+        else:
+            ident=native.opencode_identity(i,p)
+            bound=bool(ident and not i.get("oc_bound") and " | " in p.get("title",""))
+            if (ident=="" and i.get("oc_reserved") and not i.get("oc_home")
+                    and p.get("alternate") and p.get("visible") and p.get("title")):
+                home=revision(p["title"])
+        p["unpublished"]=ident==""
+        if ident is None:
+            p["unresolved"]=True
+            return i
+        if ident==i["native"] and not home and not bound: return i
+        publish=not i["native"] or ident==i["native"]
     else:
         ident=claude_session(i,p)
         if not ident or ident==i["native"]: return i
     if not under_lock:
-        # Do not overwrite a concurrent rename, another switch or a reused ID.
+        # Recheck the native observation under the write lock. Do not publish
+        # a stale ID over a replacement, a rename or a later tab change.
+        with locked():
+            cur=load(i["id"])
+            if cur["target"]!=i["target"]: return i
+            latest=panes().get(cur["target"])
+            if not latest: return i
+            result=_refresh_identity(cur,latest,under_lock=True)
+            if latest is not p:
+                p.clear()
+                p.update(latest)
+            return result
+    if not publish:
+        switch_conversation(i,ident,codex_thread=prefix)
+    else:
+        # First publication is not a switch: preserve revisions, submitted
+        # turns, pending questions and waiters attached before the first turn.
+        if prefix: i["codex_thread"]=prefix
+        if home: i["oc_home"]=home
+        if bound: i["agy_linked" if kind=="agy" else "oc_bound"]=True
+        if ident: i.pop("oc_reserved",None)
+        i["native"]=ident
+        for key in ("codex_previous","probe","probe_end","probe_peers","selecting","forked_at"):
+            if ident or prefix: i.pop(key,None)
+        save(i)
+    return i
+
+def refresh_session(i,p,*,under_lock=False):
+    import native
+    i=_refresh_identity(i,p,under_lock=under_lock)
+    if not p or p["dead"] or p.get("unresolved"): return i
+    if not i.get("entered") or not i.get("native"): return i
+    # Enter alone may be an editor action. Invalidate a previous mailbox,
+    # reply and wait only after the client publishes a new input boundary.
+    _,started=native.lifecycle(i,p)
+    if not started or started<int(i["entered"]*1000): return i
+    if not under_lock:
         with locked():
             cur=load(i["id"])
             if cur["target"]!=i["target"]: return i
             return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
-    if not prefix:
-        switch_conversation(i,ident)
-    elif changed:
-        switch_conversation(i,ident,codex_thread=prefix)
-    else:
-        # Publishing the first saved ID for this title must preserve rev,
-        # the latest submission and the current waiter's destination.
-        i.update(codex_thread=prefix,native=ident)
-        for key in ("codex_previous","probe","probe_end","probe_peers","selecting","forked_at"):
-            i.pop(key,None)
-        save(i)
+    for key in ("entered","relay","deferred_forms"):
+        i.pop(key,None)
+    i["turn"]=[None,started]
+    save(i)
     return i
 
-GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
-BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
 SUBMISSION_GRACE_MS=5000
 
-def classify(i,p,s):
-    """Return agent state and evidence, independently of terminal activity."""
+def classify(i,p):
+    """Session state has no screen input. Only lifecycle and terminal metadata."""
     import native
     if not p or p["dead"]: return "ended","process"
     if i.get("relay"):
         from questions import pending
         if pending(i): return "attention","question"
-    _,signal=native.codex_title(i,p)
-    if signal=="attention": return "attention","native"
-    tail="\n".join(compact(s).splitlines()[-12:])
-    if GATE.search(tail): return "attention","screen"
-    if signal in ("busy","starting"): return signal,"native"
-    state=native.activity(i,p)
-    if state=="attention": return state,"native"
-    if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I):
-        return "error","screen"
-    if state in ("busy","error"): return state,"native"
-    # A live cancel shortcut can precede native publication. Don't mistake
-    # an old question or answer quoting the shortcut for a running turn.
-    if not signal and state=="idle":
-        tail="\n".join(row for row in tail.splitlines()
-                       if not row.lstrip().startswith(("› ","» ","❯ ","> ","⏺ ","┃  "))
-                       and (not row.startswith("• ") or row.startswith("• Working (")))
-    if not signal and BUSY.search(tail): return "busy","screen"
-    if not p.get("paste"):
-        return ("starting","process") if time.time()-i["created"]<15 else ("unknown","none")
+    kind=i.get("kind")
+    # For example, the first Agy lock can appear before its workspace row.
+    # Do not reuse the previous ID or discard a just-observed submission.
+    state,started=(None,None) if p.get("unresolved") else native.lifecycle(i,p)
+    if state in ("attention","error"): return state,"native"
+    # These interactive clients disable the editor cursor for modal choices.
+    # Claude can paint its own cursor, so only its session record attests waiting.
+    if p.get("paste") and p.get("alternate") and p.get("visible") is False:
+        if kind=="opencode" and state=="busy" and native.opencode_pending(i):
+            return "attention","native"
+        if kind in ("codex","agy","opencode"): return "attention","process"
+    if state=="busy": return state,"native"
+    now=time.time()
+    # Enter can also dismiss a dialog or submit an empty field. It is a
+    # short publication barrier, never itself evidence of a running turn.
+    entered=i.get("entered")
+    if entered and p.get("publishing"):
+        return ("busy","submission") if now-entered<5 else ("unknown","none")
+    if entered and now-entered<1.25 and (not started or started<int(entered*1000)):
+        return "starting","submission"
     if state=="idle": return state,"native"
     if i.get("turn"):
-        if time.time()*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
-    elif signal=="idle":
-        return "idle","native"
-    elif (i.get("kind")=="codex" and not i.get("codex_thread") and not i.get("busy_seen")
-          and not i.get("native") and time.time()-i["created"]<15):
-        # Codex enables bracketed paste during the splash, before its first title.
+        if now*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
+        return "unknown","none"
+    if p.get("unresolved"): return "unknown","none"
+    fresh=not (i.get("native") or i.get("probe") or "selecting" in i)
+    if fresh and p.get("paste") and p.get("visible") and p.get("unpublished"):
+        if (kind=="agy" and not p.get("alternate")) or (kind in ("opencode","codex") and p.get("alternate")):
+            return "idle","native"
+    splash=fresh and kind=="codex" and not i.get("codex_thread") and p.get("alternate",True)
+    if (not p.get("paste") or splash) and now-i.get("created",0)<15:
         return "starting","process"
-    elif not i.get("native") and not i.get("busy_seen") and native.welcome(i.get("kind"),s):
-        return "idle","welcome"
     return "unknown","none"
 
-def status(i,p,s):
-    return classify(i,p,s)[0]
+def status(i,p):
+    return classify(i,p)[0]
+
+def uncertain_turn(i,p):
+    return bool(i.get("turn") or i.get("busy_seen") or p.get("publishing")
+                or (p.get("unresolved") and i.get("native")))
+
+def input_candidate(i,p,state):
+    return state=="idle" or (state=="unknown" and not uncertain_turn(i,p))
 
 def link_pending(i):
     # identify() may take the write lock. Never call it from inside locked().
@@ -387,9 +450,7 @@ def listing(details=False,*,targets=False,detail_targets=None):
         if inspect or (targets and auto_title(i)):
             i=link_pending(i)
         state,source=("ended","process") if not p or p["dead"] else ("unknown","none")
-        if inspect:
-            try: state,source=classify(i,p,capture(i,join=True))
-            except Problem: pass
+        if inspect: state,source=classify(i,p)
         out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|
                    dict(title=native.display_title(i),state=state,state_source=source,alive=state!="ended",
                         activity=p["activity"] if p else 0,
@@ -453,54 +514,35 @@ def unlinked_peers(i, entries):
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
             and not o["native"]}
 
-def record_submission(i,text,submitted,*,manual=False,relay=None):
+def record_submission(i,text,submitted,*,relay=None):
     """Track the latest submission separately from first-turn identity evidence."""
     command=chat_command(i["kind"],text.strip())
     if command:
         switch_conversation(i,forked_at=submitted if command=="/fork" else None)
         return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
-    if manual and (not text or text.startswith("/")): return
+    i.pop("entered",None)
     i.pop("deferred_forms",None)
     i.pop("relay",None)
     if relay: i["relay"]=relay
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
     i["busy_seen"]=False
-    if unlinked and i["kind"]!="claude":
+    if unlinked and i["kind"]!="claude" and not i.get("oc_reserved"):
         i["probe"]=[i["turn"][0],submitted]
         i["probe_end"]=time.time()
         peers=unlinked_peers(i,native_sessions())
         if peers: i["probe_peers"]=sorted(peers)
     save(i)
 
-def submission_view(i,click=None):
-    pane="="+i["target"]+":"
-    meta,_,raw=tm("display-message","-p","-t",pane,"#{cursor_y} #{cursor_flag}",";",
-                  "capture-pane","-p","-e","-N","-t",pane).partition("\n")
-    if i["kind"]=="opencode":
-        if opencode_history_picker(raw,click): return "select",""
-        if click is not None: return (opencode_tab(raw,click[0]) if click[1]==0 else ""),""
-    if i["kind"]=="codex" and codex_history_picker(raw): return "select",""
-    return "",submitted_line(i["kind"],raw,*map(int,meta.split()))
-
 @contextlib.contextmanager
-def manual_submit(item,click=None,pending=None):
-    """Observe a focused Enter or click, never a draft edit or paste."""
+def manual_submit(item):
+    """Record only an input boundary. Never read or fingerprint the user's draft."""
     i=load(item["id"])
     if i["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
-    action,text=submission_view(i,click)
-    # A client can accept pasted input before it redraws the editor. Wait
-    # only for that redraw. Infer the action from the UI, never the paste.
-    while (pending and click is None and not action and revision(text)!=pending[0]
-           and time.monotonic()<pending[1]):
-        time.sleep(.015)
-        action,text=submission_view(i)
-    submitted=time.time()
+    entered=time.time()
     yield
-    if action:
-        switch_conversation(i,selecting=action=="select")
-    elif click is None:
-        record_submission(i,text,submitted,manual=True)
+    i["entered"]=entered
+    save(i)
 
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=False,wake=None):
     if wake is not None:
@@ -528,7 +570,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=Fal
             refresh_session(i,p,under_lock=True)
             if destination(i)!=target: raise Problem("会话已更换，请先检查新会话。未发送")
             s,joined=screen_pair(i)
-            state=status(i,p,joined)
+            state=status(i,p)
             before=screen_revision(i,s)
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if wake is not None:
@@ -538,7 +580,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=Fal
                 raise Problem("仍有待答问题或未领取的答复，请用 hd questions 核对。未发送")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
-            if state=="unknown" and (i.get("turn") or i.get("busy_seen")) and not queue:
+            if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
             if state!="starting" and p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
                 if draft(i):
@@ -555,15 +597,11 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=Fal
                                 "capture-pane","-p","-e","-N","-t",pane).partition("\n")
                     if codex_queue_hint(grid,int(y)):
                         submit="Tab"
-                message=text
-                if i["kind"] in ("codex","opencode") and text.startswith("/"):
-                    _,choice=submission_view(i)
-                    if chat_command(i["kind"],choice): message=choice
                 # The client can timestamp the turn before tmux returns.
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=before,busy_seen=False)
-                record_submission(i,message,submitted,relay=relay)
+                record_submission(i,text,submitted,relay=relay)
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
         time.sleep(.33)
@@ -577,13 +615,12 @@ def press(key,keys,expected=None):
         refresh_session(i,p,under_lock=True)
         s,joined=screen_pair(i)
         if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
-        if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
+        if status(i,p)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
         command=("send-keys","-c","","-t","="+i["target"]+":")
         if "Enter" in keys and (i["kind"] in ("codex","opencode","agy") or
                                 i["kind"]=="claude" and p.get("paste")):
-            # Editing or navigating before Enter can change which command
-            # is selected. Observe the submission, not the original draft.
+            # Timestamp Enter separately from any preceding editing keys.
             index=keys.index("Enter")
             if index:
                 tm(*command,*keys[:index])
@@ -623,13 +660,16 @@ def clear_reads(file):
         path.unlink(missing_ok=True)
 
 def observe(i,p,joined):
-    state,source=classify(i,p,joined)
+    state,source=classify(i,p)
     draft_present=observe_draft(i) if p and not p["dead"] and p.get("paste") else None
     busy=state=="busy"
     if busy and source!="submission" and not i.get("busy_seen"):
         i["busy_seen"]=True
         save(i)
-    ready=bool((state=="idle" or state=="unknown" and not (i.get("turn") or i.get("busy_seen")))
+    elif state=="idle" and p.get("unpublished") and i.pop("busy_seen",None):
+        # A pre-upgrade read could have mistaken a never-sent draft for work.
+        save(i)
+    ready=bool(input_candidate(i,p,state)
                and draft_present is False and joined.strip()
                and time.time()-i["created"]>2 and time.time()-i.get("sent",0)>=1.25
                and (i["kind"]!="agy" or p["x"]==2))
@@ -697,7 +737,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     detached(k,"replaced")
                     continue
                 s,joined=screen_pair(i) if p else ("","")
-                state,source=classify(i,p,joined)
+                state,source=classify(i,p)
                 # tmux reads can straddle /new or /clear. Recheck the saved
                 # generation and the live conversation before trusting this frame.
                 if p:
@@ -705,17 +745,18 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     if destination(current)==expected and not p["dead"]:
                         if current.get("kind")=="claude":
                             current=refresh_session(current,p)
-                        elif current.get("codex_thread") and (until or state not in ("busy","starting")):
+                        elif (current.get("codex_thread") or current.get("kind") in ("opencode","agy")) and (until or state not in ("busy","starting")):
                             latest=panes().get(i["target"])
                             if not latest or latest["dead"]:
                                 state,source="ended","process"
-                            elif latest.get("title")!=p.get("title"):
+                            elif (current.get("kind")=="agy" or p.get("unpublished")
+                                  or latest.get("title")!=p.get("title") or latest.get("visible")!=p.get("visible")):
                                 current=refresh_session(current,latest)
-                                state,source=classify(current,latest,joined)
+                                state,source=classify(current,latest)
                     if destination(current)!=expected:
                         detached(k,"replaced")
                         continue
-                    if current.get("turn")!=i.get("turn"):
+                    if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
                         seen.pop(k,None)
                         continue
             except Problem:

@@ -17,7 +17,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"core"))
 import engine as e
 import native
-from prompt import has_draft, submitted_line
+from prompt import has_draft
 
 
 class ReplyContracts(unittest.TestCase):
@@ -143,10 +143,7 @@ class ReplyContracts(unittest.TestCase):
         self.assertEqual(native.screen_reply("codex","› long\n  prompt\n• checking\n» draft"),"• checking")
 
     def test_new_codex_editor_and_draft_with_identical_placeholder(self):
-        self.assertEqual(submitted_line("claude","────\n❯\xa0next\n────",1,True),"next")
-        self.assertFalse(submitted_line("codex","────\n» \033[2mAsk Codex to do anything\n────",1,True))
         hint="Ask Codex to do anything"
         self.assertFalse(has_draft("codex","» \033[2m"+hint,2,0,True))
         self.assertTrue(has_draft("codex","» "+hint,2,0,True))
         self.assertTrue(has_draft("codex","» 草稿",2,0,True))
-        self.assertEqual(submitted_line("codex","────\n» /new\n────",1,True),"/new")

@@ -46,18 +46,18 @@ class Test(unittest.TestCase):
         row=next(i for i in e.listing(True) if i["id"]=="desk")
         self.assertEqual((row["state"],row["exit"]),("ended","0"))
 
-    def test_codex_state_uses_private_pane_title_without_welcome_text(self):
+    def test_codex_private_title_is_only_an_id_and_text_cannot_override_events(self):
         self.i["kind"]="codex"
         e.save(self.i)
         prefix=str(uuid.uuid4())[:29]+"... | "
-        with patch.object(native,"HOME",e.ROOT):
-            for label,state,event in (("Ready","idle","idle"),("Working ⠼","busy","timeout"),
-                                      ("Working [ ! ] Action Required","attention","attention")):
+        with patch.object(native,"codex_identity",return_value=""), \
+             patch.object(native,"lifecycle",return_value=("idle",100)):
+            for label in ("Ready","Working ⠼","Working [ ! ] Action Required","任意"):
                 e.tm("select-pane","-t","="+self.target+":","-T",prefix+label)
-                self.assertEqual(e.listing(True)[0]["state"],state)
+                self.assertEqual(e.listing(True)[0]["state"],"idle")
                 read=e.read("desk")
-                self.assertEqual((read["state"],read["state_source"]),(state,"native"))
-                self.assertEqual(e.wait(["desk"],timeout=0,until_idle=True)[0]["event"],event)
+                self.assertEqual((read["state"],read["state_source"]),("idle","native"))
+                self.assertEqual(e.wait(["desk"],timeout=0,until_idle=True)[0]["event"],"idle")
 
     def test_invalid_instance_is_a_cli_error(self):
         for bad in ("Dev", "work_2", "", "x"*33):
@@ -352,7 +352,7 @@ os.read(0, 1)
             self.assertTrue(e.draft(dict(self.i, kind="claude")))
         self.assertEqual(send.call_count, 1)
 
-    def test_wrapped_busy_hint_uses_logical_lines_but_keeps_screen_revision(self):
+    def test_wrapped_busy_text_is_searchable_but_never_a_status(self):
         text="Processing sample 1 of 3 · Esc to interrupt"
         e.tm("resize-window","-t","="+self.target+":","-x","32","-y","12")
         e.tm("send-keys","-t","="+self.target+":","-l",text)
@@ -366,10 +366,9 @@ os.read(0, 1)
         self.assertEqual(plain["rev"],raw["rev"])
         result=deck.execute(deck.parser().parse_args(["result","desk"]))
         for row in (plain,raw,result,e.listing(True)[0]):
-            self.assertEqual(row["state"],"busy")
-        self.assertEqual(e.wait(["desk"],idle=0,timeout=0)[0]["event"],"timeout")
-        with self.assertRaisesRegex(e.Problem,"正在生成"):
-            e.send("desk","not sent")
+            self.assertEqual(row["state"],"unknown")
+        self.assertEqual(e.wait(["desk"],idle=0,timeout=0)[0]["event"],"quiet")
+        self.assertFalse(e.read("desk")["busy_seen"])
 
     def test_explicit_line_break_does_not_form_a_busy_hint(self):
         e.tm("send-keys","-t","="+self.target+":","-l","Esc t\ro interrupt")
@@ -676,8 +675,11 @@ os.read(0, 1)
             seen("New session")
             until("New session")
 
-    def test_trust(self):
+    def test_quoted_trust_is_not_a_modal_but_disabled_editor_blocks_input(self):
         e.tm("send-keys","-t","="+self.target+":","-l","Trust this folder?")
+        time.sleep(.1)
+        self.assertNotEqual(e.read("desk")["state"],"attention")
+        e.tm("send-keys","-t","="+self.target+":","-l","\033[?1049h\033[?25l")
         time.sleep(.1)
         self.assertEqual(e.read("desk")["state"],"attention")
         self.assertRaises(e.Problem,e.send,"desk","no")

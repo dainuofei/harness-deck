@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from prompt import codex_queue_hint, has_draft, submitted_line
+from prompt import codex_queue_hint, has_draft
 
 
 class QueueHintTest(unittest.TestCase):
@@ -14,15 +14,12 @@ class QueueHintTest(unittest.TestCase):
         top = colour + padding + '\n\033[1m›\033[0m' + colour + ' '
         bottom = '\n' + padding + '\n\033[39m\033[49m  model\n  \033[1mtab\033[0m to queue message  \n'
         raw = top + 'hello' + bottom
-        self.assertEqual(submitted_line('codex', raw, 1, True), 'hello')
         self.assertTrue(codex_queue_hint(raw, 1))
         self.assertTrue(has_draft('codex', raw, 2, 1, True))
         self.assertFalse(codex_queue_hint(raw.replace('to queue message', 'for help'), 1))
         multiline = top + '/new\n  details' + bottom
-        self.assertFalse(submitted_line('codex', multiline, 1, True))
         self.assertTrue(codex_queue_hint(multiline, 2))
         self.assertFalse(codex_queue_hint(top + 'notes\n' + padding + '\n  tab to queue', 1))
-        self.assertFalse(submitted_line('codex', top + 'hello\n\033[0m' + padding, 1, True))
 
     def test_full_and_compact_shortcut_below_editor(self):
         grid = "• Working\n──────────\n› 继续\n──────────\n  model\n  "
@@ -55,14 +52,6 @@ class DraftTest(unittest.TestCase):
         for text,expected in ((hint + dot,False),("未提交",True)):
             raw = "\n".join((margin,prefix+text,margin))
             self.assertEqual(has_draft("codex", raw, 2, 1, True),expected)
-
-    def test_empty_enter_does_not_claim_the_first_title_from_a_hint(self):
-        for kind, border, prefix, hint in (("codex", "────", "› ", "Ask Codex to do anything"),
-                                            ("opencode", "  ┃", "  ┃  ", "Ask anything…")):
-            grid = border+"\n"+prefix+"{}\n"+border
-            self.assertEqual(submitted_line(kind, grid.format("\033[2m"+hint+"\033[0m"), 1, True), "")
-            self.assertEqual(submitted_line(kind, grid.format(hint), 1, True), hint)
-        self.assertEqual(submitted_line("agy", "header\n> draft\n  more\n? for shortcuts", 1, True), "")
 
     def test_empty_prompt_and_draft_to_either_side(self):
         for kind, prefix in (("claude", "❯ "), ("codex", "› "), ("agy", "> "),

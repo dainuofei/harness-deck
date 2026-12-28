@@ -101,9 +101,9 @@ def startup(i,submitted):
     ready=False
     try:
         p=panes().get(i["target"])
-        text=capture(i,join=True) if p else ""
-        state,source=classify(i,p,text)
-        ready=bool(state in ("idle","unknown") and p["paste"] and text.strip()
+        i=refresh_session(i,p)
+        state,source=classify(i,p)
+        ready=bool(input_candidate(i,p,state) and p["paste"]
                    and time.time()-i["created"]>2 and not submitted)
         if ready:
             ready=not observe_draft(i) and (i["kind"]!="agy" or p["x"]==2)
@@ -179,11 +179,11 @@ def execute(a):
         p=panes().get(i["target"])
         i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
-        state,source=classify(i,p,joined)
+        state,source=classify(i,p)
         out=native.report(i,p,joined,state,a.chars,a.previous)
         current=load(a.id)
         check_destination(current,destination(i))
-        if current.get("turn")!=i.get("turn"):
+        if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
             raise Problem("读取期间有新消息，请重新查看本轮答复")
         return dict(id=a.id,state=state,state_source=source,rev=screen_revision(i,s),**out)
     if op=="send":
