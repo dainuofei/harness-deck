@@ -1,12 +1,89 @@
 """Versioned access to a tmux grid. Only the controller interprets its contents."""
+import contextlib
 import json
+import re
 
 import engine as e
 import native
 import preview
 
-# Numeric shortcuts are literal input and require the same fresh grid as paste.
-KEYS = e.KEYS + tuple("0123456789")
+# tmux silently types unrecognized key names. Parse a single, explicit key
+# instead of passing unchecked strings (including tmux command separators).
+NAMED = frozenset(e.KEYS + ("Delete", "DC", "Insert", "IC", "NPage", "PPage",
+                            "Backspace", "Esc", "Return"))
+ALIASES = {"Backspace": "BSpace", "Esc": "Escape", "Return": "Enter",
+           "Delete": "DC", "Insert": "IC", "S-Tab": "BTab"}
+
+
+def key_name(name):
+    if len(name) == 1 and name.isprintable():
+        return name
+    mods = []
+    while len(name) > 2 and name[:2] in ("C-", "M-", "S-"):
+        if name[0] in mods:
+            raise e.Problem("组合键的修饰符重复")
+        mods.append(name[0])
+        name = name[2:]
+    if not (name in NAMED or re.fullmatch(r"F(?:[1-9]|1[0-9]|2[0-4])", name)
+            or (mods and re.fullmatch(r"[!-~]", name))):
+        raise e.Problem("未知按键，请传入单个字符、功能键或 C-、M-、S- 组合键")
+    # tmux accepts only F1..F12. Use the xterm shifted function keys for
+    # the second bank, otherwise tmux types the letters 'F13' into the tty.
+    if re.fullmatch(r"F(?:1[3-9]|2[0-4])", name):
+        name = "F" + str(int(name[1:]) - 12)
+        if "S" not in mods:
+            mods.append("S")
+    key = "".join(m+"-" for m in mods) + ALIASES.get(name, name)
+    return ALIASES.get(key, key)
+
+
+def key_bytes(name):
+    """Use literal bytes for characters and lossless CSI-u for ambiguous chords."""
+    if len(name) == 1:
+        return name.encode()
+    mods = set()
+    while len(name) > 2 and name[:2] in ("C-", "M-", "S-"):
+        mods.add(name[0])
+        name = name[2:]
+    if not mods:
+        return None
+    if mods == {"S"} and len(name) == 1 and name.isalpha():
+        return name.upper().encode()
+    # Legacy terminals collapse Shift+Enter to a submit. Encode the actual
+    # chord even when the destination hasn't enabled tmux extended keys.
+    code = {"Enter": 13, "Tab": 9, "BSpace": 127, "Space": 32, "Escape": 27}.get(name)
+    if len(name) == 1 and ("S" in mods or ("C" in mods and name.isdigit())):
+        code = ord(name)
+    if code and ("S" in mods or "C" in mods and name != "Space"):
+        flags = 1 + sum({"C": 4, "M": 2, "S": 1}[m] for m in mods)
+        return f"\033[{code};{flags}u".encode()
+    return None
+
+
+def pointer(info, action, x, y, end=None, count=1):
+    if not info["mouse"]:
+        raise e.Problem("原生客户端未启用鼠标，请使用键盘或 read --history")
+    if (action == "drag") != bool(end):
+        raise e.Problem("拖动须指定 --to X Y，其他操作不使用 --to")
+    if not 1 <= count <= 100 or (count != 1 and not action.startswith("scroll-")):
+        raise e.Problem("滚动次数需为 1–100，其他操作每次只执行一次")
+
+    def packet(button, col, row, up=False):
+        if not (0 <= col < info["cols"] and 0 <= row < info["rows"]):
+            raise e.Problem("坐标超出窗格范围，左上角是 0 0")
+        if info["sgr_mouse"]:
+            return f"\033[<{button};{col+1};{row+1}{'m' if up else 'M'}".encode()
+        if max(col, row) >= 223:
+            raise e.Problem("坐标超出旧式终端鼠标范围")
+        return b"\033[M" + bytes([35 if up else 32+button, col+33, row+33])
+
+    button = {"click": 0, "middle": 1, "right": 2, "drag": 0, "scroll-up": 64, "scroll-down": 65}[action]
+    down = packet(button, x, y)
+    if button >= 64:
+        return down * count
+    if end:
+        return down + packet(32, *end) + packet(button, *end, up=True)
+    return down + packet(button, x, y, up=True)
 
 
 def _frame(item, pane):
@@ -15,14 +92,18 @@ def _frame(item, pane):
     target = "=" + item["target"] + ":"
     meta, _, raw = e.tm("display-message", "-p", "-t", target,
                         "#{pane_id} #{pane_dead} #{pane_width} #{pane_height} "
-                        "#{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{alternate_on}",
+                        "#{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{alternate_on} "
+                        "#{mouse_any_flag} #{mouse_sgr_flag} #{keypad_cursor_flag}",
                         ";", "capture-pane", "-p", "-e", "-N", "-t", target).partition("\n")
-    pid, dead, width, height, x, y, visible, paste, alt = meta.split()
+    pid, dead, width, height, x, y, visible, paste, alt, *modes = meta.split()
     if pid != pane["pane"] or dead != "0" or not raw.strip():
         raise e.Problem("原终端已更换、退出或尚无画面")
     cursor = dict(x=int(x), y=int(y), visible=visible == "1")
-    return raw, dict(pane=pid, cols=int(width), rows=int(height), cursor=cursor,
-                     bracketed=paste == "1", alternate=alt == "1")
+    mouse, sgr, appkeys = modes or ["0", "0", "0"]
+    return preview.LINK.sub("", raw), dict(
+        pane=pid, mouse=mouse == "1", sgr_mouse=sgr == "1", appkeys=appkeys == "1",
+        cols=int(width), rows=int(height), cursor=cursor,
+        bracketed=paste == "1", alternate=alt == "1")
 
 
 def _render(raw):
@@ -40,25 +121,32 @@ def _render(raw):
 
 
 def _scope(item):
-    return e.revision(json.dumps([e.destination(item), item.get("native"), item.get("turn")]))
+    return e.revision(json.dumps([e.destination(item), item.get("native"), item.get("turn"), item.get("human_input")]))
 
 
-def _snapshot(key, initial, request):
+def _snapshot(key, initial):
     item = e.load(key)
     pane = e.getpane(item)
     item = e.refresh_session(item, pane, under_lock=True)
     if _scope(initial) != _scope(item):
         raise e.Problem("窗口、对话或任务已更换，请重新读屏")
-    if request and not pane.get("unresolved"):
+    request = None
+    if item["kind"] == "opencode" and not pane.get("unresolved"):
+        request = native.opencode_pending(item, permission_first=True)
+    if request:
         state, source = "attention", "native"
     else:
         state, source = e.classify(item, pane)
+    if state == "attention" and pane.get("codex_questions"):
+        request = ("form", pane["codex_questions"])
     raw, info = _frame(item, pane)
     info["unresolved"] = bool(item.get("native") and pane.get("unresolved"))
     scope = _scope(item)
-    if request:
-        scope = e.revision(json.dumps([scope, request]))
-    stamp = [scope, item.get("entered"), item.get("screen_input"), info, state, source, request, raw]
+    if request or pane.get("codex_turn"):
+        scope = e.revision(json.dumps([scope, pane.get("codex_turn"), request]))
+    cursor = info["cursor"]
+    grid = e.operation_grid(item["kind"], raw, cursor["x"], cursor["y"], cursor["visible"])
+    stamp = [scope, item.get("entered"), item.get("screen_input"), info, state, source, request, grid]
     rev = "screen-" + e.revision(json.dumps(stamp, ensure_ascii=False))
     info.update(id=key, kind=item["kind"], rev=rev, scope=scope, state=state,
                 state_source=source, request=request[0] if request else None)
@@ -66,49 +154,73 @@ def _snapshot(key, initial, request):
 
 
 def _prepare(key):
-    # Keep the optional native query outside the shared input lock.
+    # Native linking may itself acquire the registration lock.
     item = e.link_pending(e.load(key))
-    item = e.refresh_session(item, e.getpane(item))
-    request = None
-    if item["kind"] == "opencode":
-        request = native.opencode_pending(item, permission_first=True)
-    return item, request
+    return e.refresh_session(item, e.getpane(item))
 
 
 def read(key):
-    initial, request = _prepare(key)
-    with e.locked():
-        _, info, raw = _snapshot(key, initial, request)
+    initial = _prepare(key)
+    with e.locked(key):
+        _, info, raw = _snapshot(key, initial)
     return dict(info, **_render(raw))
 
 
-def act(key, expected, *, keys=None, text=None):
-    """One guarded action, never submit implicitly or run a sequence blind."""
+def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
+        mouse=None, size=None):
+    """Consume one version. Never submit implicitly or run a sequence blind."""
     if not expected or not expected.startswith("screen-"):
         raise e.Problem("请先用 hd read --screen 读取完整画面")
+    if sum(x is not None for x in (keys, text, mouse, size)) != 1:
+        raise e.Problem("每次只执行一个操作")
     if text is not None:
-        text = e.clean(text)
-        if keys or "\n" in text or "\t" in text:
-            raise e.Problem("只可粘贴一行文字，切换焦点和提交须单独按键")
-    elif not keys or len(keys) != 1 or keys[0] not in KEYS:
-        raise e.Problem("每次只按一个键，随后重新读屏")
-    initial, request = _prepare(key)
-    with e.locked():
-        item, info, _ = _snapshot(key, initial, request)
+        if literal:
+            if not text or not text.isprintable() or len(text.encode()) > 100000:
+                raise e.Problem("逐字输入只接受可打印字符，最多 100000 字节")
+        else:
+            text = e.clean(text)
+            if not multiline and ("\n" in text or "\t" in text):
+                raise e.Problem("多行草稿请加 --multiline，提交须单独按键")
+    if keys is not None:
+        if len(keys) != 1:
+            raise e.Problem("每次只按一个键，随后重新读屏")
+        name = key_name(keys[0])
+    if size and not (2 <= size[0] <= 1000 and 2 <= size[1] <= 500):
+        raise e.Problem("窗格宽度应为 2–1000 列，高度应为 2–500 行")
+    initial = _prepare(key)
+    with e.locked(key):
+        item, info, raw = _snapshot(key, initial)
         if info["rev"] != expected:
             raise e.Problem("目标、状态或画面已变，请重新读屏。未输入")
         if info["unresolved"]:
             raise e.Problem("暂时无法确认当前对话，请重新读屏")
         if info["request"] == "permission":
             raise e.Problem("原生权限请求需要用户处理")
-        if text is not None and not info["bracketed"]:
+        if text is not None and not literal and not info["bracketed"]:
             raise e.Problem("当前终端未启用受保护的粘贴模式")
-        # Invalidate the read even if the client ignores a key or redraws the
-        # same frame. No answer text or screen contents go in the registration.
+        if mouse:
+            data = pointer(info, *mouse)
+        # Invalidate even if the key is ignored or redraws an identical frame.
         item["screen_input"] = item.get("screen_input", 0) + 1
         e.save(item)
-        if text is not None:
-            e.paste(item, text.encode(), pane=info["pane"])
+        pane = info["pane"]
+        if size is not None:
+            if size:
+                e.tm("resize-window", "-t", pane, "-x", str(size[0]), "-y", str(size[1]))
+            else:
+                e.tm("set-option", "-wu", "-t", pane, "window-size")
+        elif mouse:
+            e.paste(item, data, raw=True, pane=pane)
+        elif text is not None:
+            e.paste(item, text.encode(), raw=literal, pane=pane)
+        elif (data := key_bytes(name)) is not None:
+            e.paste(item, data, raw=True, pane=pane)
         else:
-            e.tm("send-keys", "-c", "", "-t", info["pane"], keys[0])
+            enter = name in ("Enter", "C-m") and info["state"] != "attention"
+            cursor = info["cursor"]
+            field = raw, cursor["x"], cursor["y"], cursor["visible"]
+            chat = enter and e.chat_enter(*field) and e.has_draft(item["kind"], *field)
+            with e.manual_submit(item, chat=chat) if enter else contextlib.nullcontext():
+                # tmux treats a trailing semicolon as a command separator.
+                e.tm("send-keys", "-c", "", "-t", pane, name.removesuffix(";")+"\\;" if name.endswith(";") else name)
     return dict(id=key, sent=True, before=expected)

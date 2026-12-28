@@ -168,7 +168,7 @@ class Pane:
         # Serialize just this write with hd send's paste + Enter. Focus never
         # owns the session. Keep targeting the original terminal if an ID is reused.
         observe = raw and data == b'\r'
-        with e.locked():
+        with e.locked(self.item["id"]):
             # A second view can switch conversations after attach, before
             # the input already queued for this selection reaches the tty.
             if self.first_input or guard:
@@ -179,6 +179,7 @@ class Pane:
                     current = e.refresh_session(current, e.getpane(current), under_lock=True)
                     e.check_destination(current, expected)
                 self.first_input = False
+            e.invalidate_input(self.item, human=True)
             with e.manual_submit(self.item) if observe else contextlib.nullcontext():
                 e.paste(self.item, data, raw=raw)
             if guard and (observe or click is not None):

@@ -1,7 +1,7 @@
 """Recognize native editor prompts without mistaking a draft for a hint."""
 import re
 
-from preview import SGR, _grid, _update, reverse_cursor
+from preview import SGR, _grid, _update, glyphs, reverse_cursor
 
 
 # Prompt padding is part of the UI. Extra spaces may be user input.
@@ -204,3 +204,146 @@ def has_draft(kind, raw, x, y, visible):
             if other.strip():
                 return True
     return False
+
+
+def focused_lines(raw, x, y, visible):
+    """Return the field ending at the cursor, without prompt padding."""
+    if not visible:
+        cursor = reverse_cursor(raw)
+        if cursor is None:
+            return None
+        x, y = cursor
+    rows = SGR.sub('', raw).removesuffix('\n').split('\n')
+    if not 0 <= y < len(rows):
+        return None
+    for start in range(y, -1, -1):
+        line = rows[start]
+        if start == y and x == 2 and re.match(r'^[›»][\u2800-\u28ff]', line):
+            line = line[0] + ' ' + line[2:]
+        if RULE.fullmatch(line):
+            break
+        match = PROMPT.match(line) or re.match(r' *[┃│] ', line)
+        if match:
+            marker = match.group().strip()
+            if marker in ('┃', '│'):
+                # OpenCode repeats the left edge on every line.
+                while start and rows[start-1].startswith(match.group()) and rows[start-1].strip() != marker:
+                    start -= 1
+            return marker, [r[match.end():] if r.startswith(match.group()) else r
+                            for r in rows[start:y+1]], x, rows[y]
+    return None
+
+
+def chat_enter(raw, x, y, visible):
+    """Only an actual chat draft needs a lasting publication barrier."""
+    field = focused_lines(raw, x, y, visible)
+    if field is None:
+        return False
+    marker, lines, _, _ = field
+    body = '\n'.join(lines).strip()
+    return bool(body and not body.startswith('/') and marker in ('›', '»', '❯', '>', '┃', '│'))
+
+
+def pasted_in_editor(before, after, text):
+    """Require a visible echo in the original editor. Never guess on a modal."""
+    old = focused_lines(*before)
+    new = focused_lines(*after)
+    raw, x, y, visible = after
+    if old is None:
+        # A plain line editor has no prompt. Check the entire new echo.
+        if not visible or not before[3] or before[1] or new is not None:
+            return False
+        lines = SGR.sub('', raw).split('\n')[before[2]:y+1]
+    else:
+        if new is None or old[0] != new[0]:
+            return False
+        _, lines, x, row = new
+        # The cursor must still be at the right edge of the draft.
+        if x < sum(width for _, width in glyphs(row.rstrip(' '))):
+            return False
+    # Native clients insert padding when wrapping, and tmux pads painted rows.
+    # Check all visible text, including punctuation, rather than a prefix.
+    actual = ''.join(line.strip() for line in lines)
+    expected = ''.join(line.strip() for line in text.split('\n'))
+    if actual == expected:
+        return True
+    # Extra physical rows may split a word or replace a wrapping space.
+    if len(lines) <= len(text.split('\n')):
+        return False
+    offset = 0
+    for line in lines:
+        while offset < len(expected) and expected[offset] == ' ':
+            offset += 1
+        piece = line.strip()
+        if not expected.startswith(piece, offset):
+            return False
+        offset += len(piece)
+    return offset == len(expected)
+
+
+def operation_grid(kind, raw, x, y, visible):
+    """Keep the full frame except for known animations near a focused editor.
+
+    This is only an input guard. State and visible content never come from
+    these filters. Keep the draft, focus and all unrelated cells in the guard.
+    """
+    if not visible or y <= 0:
+        return raw
+    rows = raw.removesuffix('\n').split('\n')
+    plain = [SGR.sub('', row) for row in rows]
+    if y >= len(rows) or not PROMPT.match(plain[y].ljust(x)) and not (
+            kind == 'codex' and re.match(r'^[›»][\u2800-\u28ff]', plain[y])):
+        return raw
+    grid = None
+
+    def decorated(n):
+        # SGR is stateful across physical rows. Check actual attributes,
+        # not a byte pattern (e.g. RGB colours can contain the number 7).
+        nonlocal grid
+        if grid is None:
+            grid = _grid(raw)
+        for style, bg in {fmt for _, _, fmt in grid[n]}:
+            attrs = {}
+            _update(attrs, style)
+            if bg or '7' in attrs:
+                return True
+        return False
+
+    if kind == 'codex':
+        if (x == 2 and y+1 < len(rows) and plain[y].startswith(('›', '»'))
+                and all(re.fullmatch(r'[ \u2800-\u28ff]*', plain[n]) for n in (y-1, y+1))
+                and not has_draft(kind, raw, x, y, visible)):
+            # Braille particles may cover prompt padding. Only normalize
+            # after the painted hint has been distinguished from a draft.
+            grid = _grid(raw)
+            for n in (y-1, y, y+1):
+                rows[n] = repr([(' ', width, fmt[1]) if '\u2800' <= ch <= '\u28ff' or ch == ' '
+                                else (ch, width, fmt) for ch, width, fmt in grid[n]])
+        for n in range(max(0, y-6), y):
+            match = re.fullmatch(r'• Working \((?:\d+[hm] )*\d+s • esc to interrupt\)(.*)', plain[n])
+            if match and not decorated(n):
+                rows[n] = '• Working (… • esc to interrupt)' + match[1].rstrip()
+    elif kind == 'opencode':
+        for n in range(y+1, len(rows)):
+            bar = re.match(r' *[⬝■]{8} (?=esc interrupt)', plain[n])
+            if bar and not decorated(n):
+                rows[n] = plain[n][bar.end():]
+                if re.match(r' *[\u2800-\u28ff] ', plain[0]):
+                    # The active tab has a moving background. Preserve the
+                    # tab text and location of its spinner.
+                    rows[0] = re.sub(r'[\u2800-\u28ff]', '•', plain[0], count=1)
+    elif kind == 'agy' and any('esc to cancel' in row for row in plain[y+1:]):
+        for n in range(max(0, y-5), y):
+            if re.fullmatch(r'[\u2800-\u28ff] [\w ]+(?:\.\.\.|…) *', plain[n]) and not decorated(n):
+                rows[n] = plain[n][1:]
+    elif kind == 'claude' and any('esc to interrupt' in row for row in plain[y+1:]):
+        for n in range(max(0, y-14), y):
+            line = plain[n].rstrip()
+            if re.fullmatch(r'[·✢✳✶✻✽*] [\w -]+…(?: \([\d\w ↑↓·,.]+\))?', line) and not decorated(n):
+                rows[n] = line[1:].split('…')[0]
+            elif (n+1 < y and plain[n+1].startswith('  ⎿  $ ')
+                  and re.match(r'^[⏺ ] ', line) and not decorated(n)):
+                rows[n] = re.sub(r' · (?:\d+m )?\d+s$', '', line[2:])
+            elif line.startswith('  ⎿  $ ') and not decorated(n):
+                rows[n] = re.sub(r' \((?:\d+m )?\d+s\)$', '', line)
+    return '\n'.join(rows)

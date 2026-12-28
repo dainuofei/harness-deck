@@ -275,7 +275,7 @@ class Switching(unittest.TestCase):
             self.assertTrue(all(x.args[0]=="send-keys" for x in tm.call_args_list))
         record=e.load("desk")
         self.assertGreater(record.pop("entered"),0)
-        self.assertEqual(record,item)
+        self.assertEqual(record,dict(item,screen_input=1))
 
     def test_paste_then_enter_never_reads_the_rendered_editor(self):
         for kind in e.KINDS:
@@ -285,7 +285,7 @@ class Switching(unittest.TestCase):
                  patch.object(e,"tm",side_effect=AssertionError),patch.object(e,"getpane",return_value=self.pane):
                 view=Pane(item,78,30)
                 view.write(b"/new\nnot a command",raw=False)
-                self.assertEqual(e.load("desk"),item)
+                self.assertEqual(e.load("desk"),dict(item,screen_input=1,human_input=1))
                 view.write(b"\r")
                 self.assertEqual(paste.call_count,2)
                 self.assertIn("entered",e.load("desk"))

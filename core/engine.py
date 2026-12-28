@@ -1,7 +1,8 @@
 """Private tmux server. Only native interactive CLIs are launched here."""
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
-from prompt import chat_command, claude_blank_cursor, codex_queue_hint, has_draft
+from preview import LINK, SGR
+from prompt import chat_enter, pasted_in_editor, operation_grid, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -29,8 +30,16 @@ def init():
     ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
 
 @contextlib.contextmanager
-def locked():
-    with (ROOT/"guard").open("a") as f:
+def locked(key=None):
+    """Lock one registration. Acquire the instance lock second for cross-ID work."""
+    if key is None:
+        path=ROOT/"guard"
+    else:
+        # Match case-insensitive registration aliases, including legacy records.
+        folder=workspace_dir()
+        folder.mkdir(mode=0o700,exist_ok=True,parents=True)
+        path=folder/("."+validate(key).lower()+".lock")
+    with path.open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
@@ -138,7 +147,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         raise Problem("请使用原生会话 ID")
     if model and (kind=="opencode" or model.startswith("-")):
         raise Problem("请在原生界面选择模型")
-    with locked():
+    with locked(key), locked():
         path,previous=registration(key,missing_ok=True)
         live=panes() if resume or replace_target else {}
         if replace_target is not None:
@@ -218,16 +227,30 @@ def capture(i,history=0,color=False,join=False):
     text=tm("capture-pane","-p",*opts,"-t","="+i["target"]+":")
     return text if color else text.rstrip("\n")
 
+class Screen(str):
+    """Plain physical text plus metadata captured in the same tmux queue."""
+    def __new__(cls, raw, meta):
+        obj=super().__new__(cls,"\n".join(row.rstrip(" ") for row in SGR.sub("",raw).split("\n")).rstrip("\n"))
+        obj.raw, obj.meta=raw,meta
+        return obj
+
+    def field(self):
+        x,y,visible=map(int,self.meta.split()[:3])
+        return self.raw,x,y,visible
+
+
 def screen_pair(i):
-    """One tmux round trip for the physical grid and its soft-wrapped lines."""
     target="="+i["target"]+":"
-    # Use the height from this snapshot, not a potentially stale list-panes.
-    data=tm("display-message","-p","-t",target,"#{pane_height}",";",
-            "capture-pane","-p","-t",target,";",
+    data=tm("display-message","-p","-t",target,
+            "#{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{pane_id} #{pane_width} "
+            "#{bracket_paste_flag} #{alternate_on} #{mouse_any_flag} #{keypad_cursor_flag}",";",
+            "capture-pane","-p","-e","-N","-t",target,";",
             "capture-pane","-p","-J","-t",target)
-    height,_,body=data.partition("\n")
+    header,_,body=data.partition("\n")
+    height,_,meta=header.partition(" ")
     rows=body.split("\n",int(height))
-    return "\n".join(rows[:-1]).rstrip("\n"),rows[-1].rstrip("\n")
+    raw=LINK.sub("", "\n".join(rows[:-1])+"\n")
+    return Screen(raw,meta+" "+height),rows[-1].rstrip("\n")
 
 def revision(s):
     return hashlib.blake2s(s.encode(),digest_size=6).hexdigest()
@@ -241,13 +264,16 @@ def check_destination(i, expected):
         raise Problem("会话已更换，请重新确认")
 
 def screen_revision(i, screen):
-    # Two distinct terminals can have byte-identical welcome screens.
-    # Scope display versions to the terminal, but leave prompt probes portable.
-    return revision(destination(i)+"\0"+screen)
+    # Preserve cursor and selection changes even when plain text is identical.
+    frame=screen
+    if isinstance(screen, Screen):
+        frame=(screen.meta,operation_grid(i.get("kind"),*screen.field()))
+    return revision(json.dumps([destination(i),i.get("native"),i.get("turn"),i.get("entered"),i.get("screen_input"),frame],
+                               ensure_ascii=False))
 
 def begin_turn(i):
     # Retire obsolete data from older installations only at a real boundary.
-    for key in ("entered","relay","deferred_forms","question_tool"):
+    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool"):
         i.pop(key,None)
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
@@ -331,7 +357,7 @@ def _refresh_identity(i,p,*,under_lock=False):
     if not under_lock:
         # Recheck the native observation under the write lock. Do not publish
         # a stale ID over a replacement, a rename or a later tab change.
-        with locked():
+        with locked(i["id"]):
             cur=load(i["id"])
             if cur["target"]!=i["target"]: return i
             latest=panes().get(cur["target"])
@@ -366,7 +392,7 @@ def refresh_session(i,p,*,under_lock=False):
     _,started=native.lifecycle(i,p)
     if not started or started<int(i["entered"]*1000): return i
     if not under_lock:
-        with locked():
+        with locked(i["id"]):
             cur=load(i["id"])
             if cur["target"]!=i["target"]: return i
             return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
@@ -397,7 +423,7 @@ def classify(i,p):
     # Enter can also dismiss a dialog or submit an empty field. It is a
     # short publication barrier, never itself evidence of a running turn.
     entered=i.get("entered")
-    if entered and p.get("publishing"):
+    if entered and (i.get("awaiting_input") or p.get("publishing")):
         return ("busy","submission") if now-entered<5 else ("unknown","none")
     if entered and now-entered<1.25 and (not started or started<int(entered*1000)):
         return "starting","submission"
@@ -419,7 +445,7 @@ def status(i,p):
     return classify(i,p)[0]
 
 def uncertain_turn(i,p):
-    return bool(i.get("turn") or i.get("busy_seen") or p.get("publishing")
+    return bool(i.get("turn") or i.get("awaiting_input") or i.get("busy_seen") or p.get("publishing")
                 or (p.get("unresolved") and i.get("native")))
 
 def input_candidate(i,p,state):
@@ -479,7 +505,7 @@ def editor(i):
     meta,_,raw=tm("display-message","-p","-t",target,"#{cursor_x} #{cursor_y} #{cursor_flag}",";",
                   "capture-pane","-p","-e","-N","-t",target).partition("\n")
     x,y,visible=map(int,meta.split())
-    return raw,x,y,visible
+    return LINK.sub("",raw),x,y,visible
 
 def observe_draft(i):
     """Unlike the send-side check, observation must never move the cursor."""
@@ -516,6 +542,12 @@ def record_submission(i,text,submitted):
     if command:
         switch_conversation(i,forked_at=submitted if command=="/fork" else None)
         return
+    if text.lstrip().startswith("/"):
+        # Local slash commands can open menus without creating any model turn.
+        # If a command actually submits, refresh_session observes the native event.
+        i["entered"]=submitted
+        save(i)
+        return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
     begin_turn(i)
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
@@ -527,24 +559,69 @@ def record_submission(i,text,submitted):
         if peers: i["probe_peers"]=sorted(peers)
     save(i)
 
+def invalidate_input(item, *, human=False):
+    """Invalidate prior reads even if input eventually restores an identical frame."""
+    current=load(item["id"])
+    if current["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
+    current["screen_input"]=current.get("screen_input",0)+1
+    if human: current["human_input"]=current["screen_input"]
+    save(current)
+    return current
+
+
 @contextlib.contextmanager
-def manual_submit(item):
+def manual_submit(item, *, chat=False):
     """Record only an input boundary. Never read or fingerprint the user's draft."""
     i=load(item["id"])
     if i["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
     entered=time.time()
     yield
-    i["entered"]=entered
+    if not i.get("awaiting_input"):
+        i["entered"]=entered
+    if chat: i["awaiting_input"]=True
     save(i)
 
+def verify_paste(i,original,field,text,queue):
+    """Check the live destination, focus and echo again before pressing Enter."""
+    import native
+    deadline=time.monotonic()+1.5
+    time.sleep(.24 if len(text)<2000 else .52)
+    while True:
+        current=load(i["id"])
+        p=getpane(current)
+        refresh_session(current,p,under_lock=True)
+        check_destination(current,destination(i))
+        if (any(p.get(k)!=original.get(k) for k in ("pane","pid","cols","rows","alternate"))
+                or not p["paste"] or (current.get("native") and p.get("unresolved"))
+                or any(i.get(k)!=current.get(k) for k in ("turn","entered","screen_input"))
+                or (i.get("native") and current.get("native")!=i["native"])):
+            raise Problem("原终端、焦点或任务已变")
+        state=status(current,p)
+        if (state in ("attention","error","ended") or (state=="busy" and not queue)
+                or (current["kind"]=="opencode" and native.opencode_pending(current,permission_first=True))):
+            raise Problem("客户端状态变化或正在等待交互")
+        after=editor(current)
+        if pasted_in_editor(field,after,text):
+            # Keep any freshly published native identity.
+            i.update(current)
+            if queue and i["kind"]=="codex":
+                if codex_queue_hint(after[0],after[2]): return "Tab"
+                if state=="busy": raise Problem("无法确认排队快捷键")
+            return "Enter"
+        if after!=field or time.monotonic()>=deadline:
+            raise Problem("无法核对当前输入框中的粘贴回显")
+        time.sleep(.06)
+
+
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
+    import native
     text=clean(text)
     initial=load(key)
     if target is None: target=destination(initial)
     link_pending(initial)
     end=time.monotonic()+timeout
     while True:
-        with locked():
+        with locked(key):
             i=load(key)
             # Public IDs are reusable. A startup wait must stay with the
             # terminal that was selected before the first sleep.
@@ -557,28 +634,28 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             state=status(i,p)
             before=screen_revision(i,s)
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
-            if state=="attention": raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
+            if state=="attention" or (i["kind"]=="opencode" and i.get("native")
+                                      and native.opencode_pending(i,permission_first=True)):
+                raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
+            if state=="error": raise Problem("请先查看客户端错误。未发送")
             if state!="starting" and p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.
+                field=s.field() if isinstance(s,Screen) else editor(i)
+                i=invalidate_input(i)
                 paste(i,text.encode())
-                time.sleep(.24 if len(text)<2000 else .52)
-                pane="="+i["target"]+":"
-                submit="Enter"
-                if queue and i["kind"]=="codex":
-                    # Enter steers a running turn. Check the live shortcut
-                    # after pasting, as the turn can finish during the paste.
-                    y,_,grid=tm("display-message","-p","-t",pane,"#{cursor_y}",";",
-                                "capture-pane","-p","-e","-N","-t",pane).partition("\n")
-                    if codex_queue_hint(grid,int(y)):
-                        submit="Tab"
-                # The client can timestamp the turn before tmux returns.
+                try:
+                    submit=verify_paste(i,p,field,text,queue)
+                except (Problem,OSError,ValueError,subprocess.SubprocessError) as exc:
+                    error=Problem(f"已粘贴，未提交。{exc}。请重新读屏，不要重复发送")
+                    error.details=dict(pasted=True,submitted=False)
+                    raise error from exc
                 submitted=time.time()
-                tm("send-keys","-c","","-t",pane,submit)
+                tm("send-keys","-c","","-t",p["pane"],submit)
                 i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,text,submitted)
                 return before
@@ -588,14 +665,18 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
 KEYS=("Space","Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
 def press(key,keys,expected=None):
     if not keys or any(x not in KEYS for x in keys): raise Problem("可用按键 "+" ".join(KEYS))
-    with locked():
+    with locked(key):
         i=load(key)
         p=getpane(i)
         refresh_session(i,p,under_lock=True)
         s,joined=screen_pair(i)
         if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
-        if status(i,p)=="attention" and any(x not in ("Escape","C-c") for x in keys):
-            raise Problem("确认界面需要用户处理")
+        if any(x not in ("Escape","C-c") for x in keys):
+            import native
+            if status(i,p)=="attention" or (i["kind"]=="opencode" and i.get("native")
+                                            and native.opencode_pending(i,permission_first=True)):
+                raise Problem("确认界面需要用户处理")
+        i=invalidate_input(i)
         command=("send-keys","-c","","-t","="+i["target"]+":")
         if "Enter" in keys and (i["kind"] in ("codex","opencode","agy") or
                                 i["kind"]=="claude" and p.get("paste")):
@@ -604,14 +685,15 @@ def press(key,keys,expected=None):
             if index:
                 tm(*command,*keys[:index])
                 time.sleep(.08)
-            with manual_submit(i):
+            chat=not index and isinstance(s,Screen) and chat_enter(*s.field()) and has_draft(i["kind"],*s.field())
+            with manual_submit(i,chat=chat):
                 tm(*command,*keys[index:])
         else:
             tm(*command,*keys)
 
-def remove(key, *, confirmed_target=None, exited_target=None):
+def remove(key, *, confirmed_target=None, exited_target=None, expected=None):
     """Check the displayed conversation or the exact exited terminal under the removal lock."""
-    with locked():
+    with locked(key):
         try: path,i=registration(key)
         except MissingSession:
             if exited_target is not None: return False
@@ -625,6 +707,9 @@ def remove(key, *, confirmed_target=None, exited_target=None):
             check_destination(i,confirmed_target)
             if p and not p["dead"]:
                 check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
+        if expected is not None:
+            if not p or screen_revision(i,screen_pair(i)[0])!=expected:
+                raise Problem("画面已变，请先重新读取。未关闭")
         if p: tm("kill-session","-t","="+i["target"])
         path.unlink()
         clear_reads(path.with_name(i["id"]+".json"))
@@ -662,7 +747,7 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if not delta: raise Problem("--reader 需与 --delta 一起使用")
         validate(reader)
     link_pending(load(key))
-    with locked():
+    with locked(key):
         file,i=registration(key)
         p=getpane(i,allow_dead=True)
         refresh_session(i,p,under_lock=True)
@@ -685,7 +770,7 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if lines>0: s="\n".join(rows[-lines:])
         return dict(id=key,**out,rev=rev,text=s)
 
-def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False):
+def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False,*,changed=False):
     """Return observed events, never claim task success from silence."""
     deadline=time.monotonic()+timeout
     seen={}
@@ -746,26 +831,35 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
                         seen.pop(k,None)
                         continue
+                baseline=after.get(k,"") if isinstance(after,dict) else after
+                rev=screen_revision(i,s)
+                if baseline.startswith("screen-") and p and not p["dead"]:
+                    import controls
+                    row=controls.read(k)
+                    if destination(load(k))!=expected:
+                        detached(k,"replaced")
+                        continue
+                    rev,state,source=row["rev"],row["state"],row["state_source"]
             except Problem:
                 # A manual quit may remove the terminal between two samples.
                 # Only report an end for a session this waiter actually saw.
                 if k not in original: raise
-                with locked():
+                with locked(k):
                     try: current=load(k)
                     except MissingSession: current=None
                 if current and destination(current)==destination(original[k]): raise
                 detached(k,"replaced" if current else "removed")
                 continue
-            rev=screen_revision(i,s)
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
             # tmux IO can itself take us past the deadline, even mid-poll.
             if timeout and now>deadline: continue
             reason=None
-            if state in ("ended","attention","error"): reason=state
+            if state=="ended" or (state in ("attention","error") and (not changed or rev!=baseline)): reason=state
             # Only this read-only filter accepts pre-upgrade screen versions.
-            elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in joined):
-                if until: reason="match"
+            elif (not baseline or (rev!=baseline and revision(s)!=baseline)) and (not until or until in joined):
+                if changed: reason="changed"
+                elif until: reason="match"
                 elif until_idle:
                     if state=="idle": reason="idle"
                 elif state not in ("busy","starting") and p.get("paste") and now-seen[k][1]>=idle:

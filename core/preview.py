@@ -6,6 +6,8 @@ import re
 import unicodedata
 
 RESET = '\033[0m'
+# capture-pane -e emits OSC 8 hyperlinks as well as SGR changes.
+LINK = re.compile(r'\x1b\]8;[^\x1b\x07]*(?:\x1b\\|\x07)')
 SGR = re.compile(r'\x1b\[([0-9;:]*)m')
 CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
 RULES = set(' ━─═╌│┌┐└┘╭╮╰╯┃▀╹')
@@ -109,7 +111,7 @@ def _grid(raw, *, kind=None):
     # Each entry is (glyph, cell width, (SGR, background)). Escape codes other
     # than SGR never reach the viewer. Retain painted spaces, including blank rows.
     rows, attrs, style = [], {}, DEFAULT
-    for line in raw.removesuffix('\n').split('\n'):
+    for line in LINK.sub('', raw).removesuffix('\n').split('\n'):
         cells = []
         for idx, part in enumerate(SGR.split(line)):
             if idx % 2:

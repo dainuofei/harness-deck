@@ -127,7 +127,7 @@ def perform(op, key, *, displayed_target=None):
                             "--bind=enter:accept-or-print-query,left:backward-char,right:forward-char"]).strip()
         if not title:
             return None
-        with e.locked():
+        with e.locked(key):
             i = e.load(key)
             e.check_destination(i, expected)
             pane = e.panes().get(i["target"])

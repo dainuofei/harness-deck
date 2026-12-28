@@ -452,7 +452,7 @@ def identify(i):
         except (OSError,Problem,ValueError,sqlite3.Error,TypeError,KeyError,AttributeError,OverflowError):
             ident=""
         if ident:
-            with locked():
+            with locked(i["id"]), locked():
                 cur=load(i["id"])
                 if cur["target"]!=i["target"]: return i
                 if cur.get("conversation")==i["conversation"] and not cur["native"]:
@@ -477,7 +477,7 @@ def identify(i):
     # Delayed index publication is fine if the event itself was on time.
     found=timely_ids(events,start)
     if not i["native"] and len(found)!=1: return i
-    with locked():
+    with locked(i["id"]), locked():
         cur=load(i["id"])
         if cur["target"]!=i["target"]: return i
         if cur.get("probe")!=i["probe"] or cur["native"]!=i["native"]: return cur
@@ -629,7 +629,8 @@ def codex_replies(path,r):
             state="idle"
         elif event=="error":
             state="error"
-    return "attention" if waiting and state=="busy" else state
+    r.questions=tuple(sorted(waiting)) if state=="busy" else ()
+    return "attention" if r.questions else state
 
 @lru_cache(maxsize=128)
 def _codex_state(path,version):
@@ -637,7 +638,7 @@ def _codex_state(path,version):
     # rollout invalidates this entry even when the tty stays silent.
     r=Replies()
     state=codex_replies(path,r)
-    return state,r.started
+    return state,r.started,r.turn_id,r.questions
 
 def opencode_requests(i, *, resource):
     """Only session metadata. All actual interaction stays in the tmux pane."""
@@ -722,7 +723,9 @@ def lifecycle(i,p):
                 row=db.execute("SELECT rollout_path FROM threads WHERE id=? AND cwd=?",(ident,cwd)).fetchone()
             if not row or not isinstance(row[0],str) or row[0].endswith(".zst"): return None,None
             info=Path(row[0]).stat()
-            state,started=_codex_state(row[0],(info.st_ino,info.st_size,info.st_mtime_ns))
+            state,started,turn,questions=_codex_state(row[0],(info.st_ino,info.st_size,info.st_mtime_ns))
+            p["codex_turn"]=turn
+            p["codex_questions"]=questions
             if started is None: return None,None
         else:
             with database(kind) as db:
@@ -851,7 +854,13 @@ def report(i,p,screen,state,limit,previous=False):
         note=str(exc)+"，已改读屏幕"
     except READ_ERRORS:
         note="原生记录不可用，已改读屏幕"
-    fresh=r.fresh(i)
+    # Enter may reach the tty before its native user event. Never promote
+    # the previous answer while that publication is outstanding.
+    pending=bool(i.get("entered") and (state=="starting" or i.get("awaiting_input")))
+    if p and p.get("unresolved") and i.get("native"):
+        r=Replies()
+        note="当前对话归属未确认，已忽略旧会话答复"
+    fresh=not pending and r.fresh(i)
     got=r.last if fresh else None
     phase=r.phase
     uncertain=False
@@ -860,6 +869,9 @@ def report(i,p,screen,state,limit,previous=False):
         source,text=got or ("none","")
         phase="previous" if got else "unknown"
         if not got: note="未找到可核对的上一轮原生答复"
+    elif pending:
+        source,text,phase="none","","pending"
+        note="已按回车，正在等待客户端确认输入"
     elif got:
         source,text=got
         if phase=="final" and state in ("busy","attention","error"):

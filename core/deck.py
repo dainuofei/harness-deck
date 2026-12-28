@@ -12,7 +12,7 @@ def parser():
     def cmd(name,desc,session=True):
         a=p.add_parser(name,help=desc)
         if session: a.add_argument("id")
-        if name in ("send","new"):
+        if name in ("send","new","paste"):
             a.add_argument("--keep-eol",action="store_true",help="保留管道输入的全部末尾换行")
         a.add_argument("--json",action="store_true")
         return a
@@ -42,7 +42,22 @@ def parser():
     a.add_argument("--reader",help="独立的 --delta 观察者名称")
     a.add_argument("--raw",action="store_true")
     a.add_argument("--screen",action="store_true",help="完整终端画面、样式、光标和单次操作版本")
-    a=cmd("paste","将一行文字粘贴到当前焦点，不按回车")
+    a=cmd("type","发送可打印字符，模拟直接输入，不包裹粘贴标记")
+    a.add_argument("text",nargs="?",default="-")
+    a.add_argument("--if-rev",required=True)
+    a=cmd("mouse","向支持鼠标的原生界面发送点击、拖动或滚轮，坐标从 0 开始")
+    a.add_argument("action",choices=("click","middle","right","drag","scroll-up","scroll-down"))
+    a.add_argument("x",type=int)
+    a.add_argument("y",type=int)
+    a.add_argument("--to",nargs=2,type=int,metavar=("X","Y"))
+    a.add_argument("--count",type=int,default=1)
+    a.add_argument("--if-rev",required=True)
+    a=cmd("resize","设置窗格列数和行数，或用 --auto 恢复跟随终端")
+    a.add_argument("size",nargs="*",type=int,metavar="N")
+    a.add_argument("--auto",action="store_true")
+    a.add_argument("--if-rev",required=True)
+    a=cmd("paste","粘贴文字到当前焦点，不按回车")
+    a.add_argument("--multiline",action="store_true",help="允许换行和制表符")
     a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
     a.add_argument("--if-rev",required=True,help="刚用 read --screen 读到的版本")
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
@@ -54,7 +69,7 @@ def parser():
         if op=="send":
             a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
-        if op=="key": a.add_argument("keys",nargs="+",choices=controls.KEYS,help="数字键需要 read --screen 版本")
+        if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等需 read --screen 版本")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
     a.add_argument("ids",nargs="+")
     a.add_argument("--timeout",type=float,default=90)
@@ -62,10 +77,12 @@ def parser():
     condition=a.add_mutually_exclusive_group()
     condition.add_argument("--until",default="",help="屏幕出现指定字面字符串")
     condition.add_argument("--until-idle",action="store_true",help="等待确认空闲，遇到确认、错误或退出也会返回")
-    a.add_argument("--after",default="",help="不同于该画面版本才返回")
+    condition.add_argument("--changed",action="store_true",help="任一画面发生变化时返回")
+    a.add_argument("--after",action="append",default=[],help="上次读取的版本，可逐窗指定 --after ID=REV")
     a.add_argument("--any",action="store_true",help="返回首次命中轮次的全部匹配项，同轮按参数顺序排列")
     a=cmd("close","结束并移除控制台会话，不删除原生历史")
     a.add_argument("--yes",action="store_true",required=True)
+    a.add_argument("--if-rev",help="只关闭普通 read 刚核对的会话")
     return r
 
 def message(text,keep_eol=False):
@@ -116,19 +133,28 @@ def execute(a):
             before=send(i["id"],msg,target=i["target"])
         except Problem as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
-            error.details=startup(i,False)
+            error.details=startup(i,False)|getattr(e,"details",{})
             raise error from e
         current=load(i["id"])
         if current["target"]!=i["target"]: raise Problem("首条消息已提交，原会话随后被更换")
         return dict(startup(current,True),before=before)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
-    if op=="paste":
-        return controls.act(a.id,a.if_rev,text=message(a.text))
+    if op in ("paste","type"):
+        return controls.act(a.id,a.if_rev,text=message(a.text,getattr(a,"keep_eol",False)),
+                            literal=op=="type",multiline=getattr(a,"multiline",False))
+    if op=="mouse":
+        return controls.act(a.id,a.if_rev,mouse=(a.action,a.x,a.y,a.to,a.count))
+    if op=="resize":
+        if (a.auto and a.size) or (not a.auto and len(a.size)!=2):
+            raise Problem("请指定列数和行数，或单独使用 --auto")
+        return controls.act(a.id,a.if_rev,size=a.size)
+    if op=="interrupt" and a.if_rev and a.if_rev.startswith("screen-"):
+        return controls.act(a.id,a.if_rev,keys=["Escape"])
     if op=="key" and a.if_rev and a.if_rev.startswith("screen-"):
         return controls.act(a.id,a.if_rev,keys=a.keys)
     if op=="key" and any(key not in KEYS for key in a.keys):
-        raise Problem("数字键需要 hd read --screen 返回的版本")
+        raise Problem("字面键和组合键需要 hd read --screen 返回的版本")
     if op=="read":
         if a.screen and (a.history or a.delta or a.reader or a.raw or a.lines!=24):
             raise Problem("--screen 只读取当前完整画面，不能与其他读取模式合用")
@@ -163,7 +189,18 @@ def execute(a):
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
-        result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any,a.until_idle)
+        after={}
+        for value in a.after:
+            name,sep,rev=value.partition("=")
+            if not sep and len(a.after)==1 and value and (not a.changed or len(keys)==1):
+                after=dict.fromkeys(keys,value)
+            elif not sep or name not in keys or name in after or not rev:
+                raise Problem("请为每个目标最多指定一次 --after ID=REV")
+            else:
+                after[name]=rev
+        if a.changed and set(after)!=set(keys):
+            raise Problem("--changed 需要每个窗口的 --after 版本")
+        result=wait(keys,a.timeout,a.idle,a.until,after,a.any,a.until_idle,changed=a.changed)
         detached={row["id"] for row in result if row.get("cause") in ("replaced","removed")}
         for k in keys:
             if k in detached: continue
@@ -171,7 +208,7 @@ def execute(a):
             except MissingSession: pass  # A viewer already cleaned up the exited pane.
         return result
     if op=="close":
-        remove(a.id)
+        remove(a.id,confirmed_target=destination(load(a.id)),expected=a.if_rev)
         return dict(closed=a.id)
     press(a.id,["Escape"] if op=="interrupt" else a.keys,a.if_rev)
     return dict(id=a.id,sent=True)

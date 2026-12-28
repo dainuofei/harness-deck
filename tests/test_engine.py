@@ -315,17 +315,18 @@ os.read(0, 1)
                 events=[]
                 real_tm=e.tm
                 def simulate(*args,**kwargs):
-                    if args[0]=="display-message" and "#{cursor_y}" in args:
+                    if args[0]=="display-message" and "#{cursor_x} #{cursor_y} #{cursor_flag}" in args and events:
                         events.append("check")
-                        return "0\n"+footer
+                        return "6 0 1\n"+footer
                     if args[0]=="send-keys":
                         events.append(args[-1])
                         return ""
                     return real_tm(*args,**kwargs)
-                with patch.object(e,"tm",simulate), patch.object(e,"paste",lambda i,b:events.append(b)):
+                field=e.Screen("› \n","2 0 1")
+                with patch.object(e,"tm",simulate), patch.object(e,"paste",lambda i,b:events.append(b)), \
+                        patch.object(e,"screen_pair",return_value=(field, field)):
                     e.send("desk","next",queue=queue)
-                check=["check"] if queue and kind=="codex" else []
-                self.assertEqual(events,[b"next",*check,key])
+                self.assertEqual(events,[b"next","check",key])
 
     def test_claude_spaces_at_home_restore_cursor_and_prevent_submission(self):
         item = dict(self.i, kind="claude")
@@ -362,7 +363,7 @@ os.read(0, 1)
         self.assertIn("Esc t\no interrupt",plain["text"])
         self.assertIn(text,raw["text"])
         self.assertEqual(e.wait(["desk"],timeout=0,until=text)[0]["event"],"match")
-        self.assertEqual(raw["rev"],e.screen_revision(self.i,e.capture(self.i)))
+        self.assertEqual(raw["rev"],e.screen_revision(self.i,e.screen_pair(self.i)[0]))
         self.assertEqual(plain["rev"],raw["rev"])
         result=deck.execute(deck.parser().parse_args(["result","desk"]))
         for row in (plain,raw,result,e.listing(True)[0]):
