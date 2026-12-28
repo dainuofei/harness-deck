@@ -770,6 +770,13 @@ def lifecycle(i,p):
     except READ_ERRORS:
         return None,None
 
+def claude_queued_prompt(j):
+    entry=j.get("attachment")
+    if (j.get("type")=="attachment" and isinstance(entry,dict) and entry.get("type")=="queued_command"
+            and entry.get("commandMode")=="prompt" and entry.get("humanTurn") is True):
+        return text_parts(entry.get("prompt")),milliseconds(entry.get("timestamp") or j.get("timestamp"))
+    return None,None
+
 def claude_replies(path,r):
     for j in jsonlines(path,4*1024*1024):
         if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
@@ -777,20 +784,21 @@ def claude_replies(path,r):
         # a human queued_command instead of a new user message. Enqueue,
         # cancellation and background task notifications are NOT deliveries.
         if j.get("type")=="attachment":
-            item=j.get("attachment")
-            if (isinstance(item,dict) and item.get("type")=="queued_command"
-                    and item.get("commandMode")=="prompt" and item.get("humanTurn") is True):
-                prompt=text_parts(item.get("prompt"))
-                stamp=milliseconds(item.get("timestamp") or j.get("timestamp"))
-                if prompt and stamp is not None:
-                    if r.phase!="final": r.last=None
-                    r.start(stamp,prompt)
+            prompt,stamp=claude_queued_prompt(j)
+            if prompt and stamp is not None:
+                if r.phase!="final": r.last=None
+                r.start(stamp,prompt)
             continue
         msg=j.get("message")
         if not isinstance(msg,dict): continue
         content=msg.get("content")
         text=text_parts(content)
         if j.get("type")=="user" and text:
+            # Local menu output and background command notifications are
+            # recorded as user rows, but do not start a new human turn.
+            if (j.get("rowSource")=="local" or j.get("promptSource")=="system"
+                    or j.get("turnOrigin")=="task_notification"):
+                continue
             r.start(j.get("timestamp"),text)
         elif j.get("type")=="assistant":
             if j.get("isApiErrorMessage"):
@@ -800,6 +808,48 @@ def claude_replies(path,r):
             phase="final" if msg.get("stop_reason") in ("end_turn","stop_sequence") and not tool else "progress"
             r.answer("assistant",text,phase)
             if tool: r.phase="progress"
+
+def busy_receipt(i,text):
+    """Look for this input after this submission, never an older identical line."""
+    kind,ident=i["kind"],i.get("native")
+    if not ident or not i.get("turn"): return None
+    since=i["turn"][1]
+    try:
+        if kind=="opencode":
+            with database(kind) as db:
+                args=(ident,i["cwd"],since,text)
+                if db.execute("""SELECT 1 FROM session_message m JOIN session_v2 s ON s.id=m.session_id
+                        WHERE m.session_id=? AND s.directory=? AND m.time_created>=?
+                        AND m.type='user' AND json_extract(m.data,'$.text')=? LIMIT 1""",args).fetchone():
+                    return "accepted"
+                row=db.execute("""SELECT m.delivery FROM session_inbox m JOIN session_v2 s ON s.id=m.session_id
+                        WHERE m.session_id=? AND s.directory=? AND m.time_created>=? AND m.type='user'
+                        AND json_extract(m.payload,'$.text')=? ORDER BY m.time_created DESC LIMIT 1""",args).fetchone()
+                if row and row[0]=="queue": return "queued"
+                if row and row[0]=="steer": return "steer_pending"
+        elif kind=="claude":
+            queued=False
+            path=project(i["cwd"])/(ident+".jsonl")
+            for j in jsonlines(path,256*1024):
+                if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
+                if (milliseconds(j.get("timestamp")) or 0)<since: continue
+                if j.get("type")=="queue-operation":
+                    if j.get("operation")=="enqueue" and j.get("content")==text: queued=True
+                    elif j.get("operation") in ("remove","dequeue"): queued=False
+                elif j.get("type")=="attachment":
+                    prompt,stamp=claude_queued_prompt(j)
+                    if prompt==text and stamp and stamp>=since: return "accepted"
+                elif (j.get("type")=="user" and j.get("turnOrigin")=="human"
+                      and isinstance(j.get("message"),dict)
+                      and text_parts(j.get("message",{}).get("content"))==text):
+                    return "accepted"
+            if queued: return "queued"
+        elif kind=="codex":
+            r=replies(i)
+            if r.started and r.started>=since and r.user_text==text: return "accepted"
+    except READ_ERRORS:
+        pass
+    return None
 
 def opencode_replies(db,ident,cwd,r):
     # Traverse backwards to the previous user turn, even if idle events follow.
@@ -868,7 +918,16 @@ def screen_answer(kind,s):
     lines=compact(s).splitlines()
     prefix={"agy":"> ","codex":"› ","claude":"❯ "}.get(kind)
     if kind=="agy":
-        while lines and (lines[-1].strip()==">" or lines[-1].startswith("? for shortcuts")): lines.pop()
+        if lines and lines[-1].startswith("? for shortcuts"):
+            lines.pop()
+            if lines and (lines[-1]==">" or lines[-1].startswith("> ")): lines.pop()
+        elif lines and lines[-1]==">": lines.pop()
+        # A dismissed slash menu is echoed after the last answer. Only
+        # remove the exact local command + matching client acknowledgement.
+        while len(lines)>=2:
+            menu=re.fullmatch(r"> (/(?:effort|model|context|resume))",lines[-2])
+            if not menu or lines[-1].strip()!="⎿  Exited "+menu[1]+" command": break
+            del lines[-2:]
     elif kind in ("codex","claude"):
         for k in range(len(lines)-1,-1,-1):
             if (lines[k].strip()==prefix.strip() or (kind=="codex" and

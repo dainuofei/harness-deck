@@ -640,11 +640,35 @@ def queue_hint(kind,text):
             "agy":"(alt+m to send immediately)"}[kind] in text
 
 
-def confirm_busy_input(i,p,text,intent,delivery):
+def queue_preview(kind,shown,text,already):
+    """Require a queue-specific echo, not a matching string in the transcript."""
+    if kind=="codex":
+        _,sep,tail=shown.rpartition("• Queued follow-up inputs")
+        rows,_,_=tail.partition("⇧← edit last queued message")
+        if sep and rows!=tail and any(s.strip()=="↳ "+text for s in rows.splitlines()): return "queue_line"
+    elif kind=="opencode":
+        if any(re.fullmatch(r"[┃│]?\s*\d+ queued · "+re.escape(text),s.strip()) for s in shown.splitlines()):
+            return "queue_line"
+    elif kind=="claude":
+        if queue_hint(kind,shown) and any(s.strip().replace("\xa0"," ")=="❯ "+text for s in shown.splitlines()):
+            return "queue_line"
+    elif kind=="agy":
+        rows=re.findall(r"(?m)^\s*▸ (?:/plan )?(.+?) \(alt\+m to send immediately\)\s*$",shown)
+        if text in rows: return "queue_line"
+        # The full paste was verified before Enter. Only a new, single
+        # native queue row can corroborate a clipped preview afterwards.
+        if not already and len(rows)==1:
+            preview=re.fullmatch(r"(.{16,})(?:\.\.\.|…)",rows[0])
+            if preview and text.startswith(preview[1]): return "queue_preview"
+    return None
+
+
+def confirm_busy_input(i,p,text,intent,delivery,already):
     """Only promote a verified, newly queued line in the same native editor."""
+    import native
     kind=i["kind"]
-    if intent=="steer" and kind in ("codex","opencode"): return
-    if intent=="steer": delivery["delivery"]="queued_or_consumed"
+    promote=intent=="steer" and kind in ("claude","agy")
+    if promote: delivery["delivery"]="queued_or_consumed"
     deadline=time.monotonic()+.65
     while time.monotonic()<deadline:
         time.sleep(.07)
@@ -652,18 +676,31 @@ def confirm_busy_input(i,p,text,intent,delivery):
         pane=getpane(current)
         refresh_session(current,pane,under_lock=True)
         if (destination(current)!=destination(i) or pane["pane"]!=p["pane"]
-                or current.get("turn")!=i.get("turn") or status(current,pane)!="busy"):
+                or current.get("turn")!=i.get("turn") or pane.get("unresolved")):
             return
+        proof=native.busy_receipt(current,text)
+        if proof in ("accepted","steer_pending") or (proof=="queued" and intent=="queue"):
+            delivery.update(delivery=proof,evidence="native")
+            return
+        if status(current,pane)!="busy": return
+        if intent=="steer" and kind=="opencode": continue
         _,shown=screen_pair(current)
-        if kind=="codex": confirmed="⇧← edit last queued message" in shown
-        elif kind=="opencode": confirmed=bool(re.search(r"\b\d+ queued · ",shown))
-        else: confirmed=queue_hint(kind,shown)
-        if not confirmed or text not in shown: continue
-        if intent=="queue": delivery["delivery"]="queued"
-        elif not draft(current):
-            promote="C-x C-s" if kind=="claude" else "M-m"
-            tm("send-keys","-c","","-t",p["pane"],*promote.split())
-            delivery.update(keys="Enter "+promote,delivery="steer_requested")
+        if intent=="steer" and kind=="codex":
+            _,sep,tail=shown.rpartition("• Messages to be submitted after next tool call")
+            if sep and any(s.strip()=="↳ "+text for s in tail.splitlines()):
+                delivery.update(delivery="steer_pending",evidence="queue_line")
+                return
+            continue
+        evidence=queue_preview(kind,shown,text,already)
+        if not evidence: continue
+        if intent=="queue": delivery.update(delivery="queued",evidence=evidence)
+        elif kind=="claude" and proof!="queued":
+            # Claude can paint a queue before flushing the JSONL entry.
+            continue
+        elif not already and not draft(current) and queue_hint(kind,shown):
+            chord="C-x C-s" if kind=="claude" else "M-m"
+            tm("send-keys","-c","","-t",p["pane"],*chord.split())
+            delivery.update(keys="Enter "+chord,delivery="steer_requested",evidence=evidence)
         return
 
 
@@ -723,7 +760,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.
                 field=s.field() if isinstance(s,Screen) else editor(i)
-                if active and intent=="steer" and i["kind"] in ("claude","agy") and queue_hint(i["kind"],joined):
+                already=active and i["kind"] in ("claude","agy") and queue_hint(i["kind"],joined)
+                if already and intent=="steer":
                     raise Problem("已有排队消息，不能确保只提前发送本条")
                 i=invalidate_input(i)
                 paste(i,text.encode())
@@ -741,7 +779,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,text,submitted)
                 if active:
-                    try: confirm_busy_input(i,p,text,intent,delivery)
+                    try: confirm_busy_input(i,p,text,intent,delivery,already)
                     except (Problem,OSError,ValueError,subprocess.SubprocessError):
                         delivery.update(delivery="unknown",note="提交后回读失败，请核对现场，勿重复提交")
                 return before

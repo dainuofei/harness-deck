@@ -229,6 +229,8 @@ class Activity(unittest.TestCase):
               dict(timestamp=2000,type="assistant",message=dict(content="old",stop_reason="end_turn")),
               dict(timestamp=3010,type="queue-operation",operation="enqueue",content="adjust")]
         path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        self.assertEqual(native.busy_receipt(self.i,"adjust"),"queued")
+        self.assertIsNone(native.busy_receipt(dict(self.i,turn=[None,3011]),"adjust"))
         frame=dict(id="desk",_item=self.i,kind="claude",_paint="a",state="idle",scope="turn",
                    rev="screen-a",view="terminal",draft=True,text="❯ next")
         self.assertEqual(pilot.event(frame,0,"lead")["event"],"idle")
@@ -238,9 +240,12 @@ class Activity(unittest.TestCase):
                              humanTurn=True,commandMode="prompt",prompt="adjust")),
                         dict(timestamp=3030,type="assistant",message=dict(content="new",stop_reason="end_turn")),
                         dict(timestamp=3040,type="attachment",attachment=dict(type="queued_command",
-                             commandMode="task-notification",prompt="background"))]:
+                             commandMode="task-notification",prompt="background")),
+                        dict(timestamp=3100,type="user",rowSource="local",message=dict(content="cancelled")),
+                        dict(timestamp=3200,type="user",promptSource="system",message=dict(content="background"))]:
                 f.write(json.dumps(row)+"\n")
         result=pilot.event(frame,0,"lead")
+        self.assertEqual(native.busy_receipt(self.i,"adjust"),"accepted")
         self.assertEqual((result["event"],result["text"],result["draft"]),("final","new",True))
         self.assertIsNone(pilot.event(dict(frame,draft=False),0,"lead"))
         self.assertEqual(self.report(previous=True)["text"],"old")
@@ -255,3 +260,5 @@ class Activity(unittest.TestCase):
         self.assertFalse(result["final"] or result["ambiguous"] or result["truncated"])
         self.assertTrue(self.report(screen,limit=7)["truncated"])
         self.assertTrue(self.report("unknown")["ambiguous"])
+        menus="> now\nanswer\n> /model\n  ⎿  Exited /model command\n> draft\n? for shortcuts"
+        self.assertEqual(self.report(menus)["text"],"answer")
