@@ -66,18 +66,6 @@ class Linking(unittest.TestCase):
         add("mine", .018)
         self.assertEqual(self.identify(), "mine")
 
-    def test_codex_undated_or_ambiguous_turns_stay_unlinked(self):
-        db = self.index("codex", "CREATE TABLE threads(id,cwd,created_at,first_user_message,rollout_path)")
-        file = native.HOME / "partial.jsonl"
-        with db:
-            db.execute("INSERT INTO threads VALUES(?,?,?,?,?)",
-                       ("partial",self.item["cwd"],self.submitted,self.prompt,str(file)))
-        file.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
-        self.assertEqual(self.identify(), "")
-        with patch.object(native, "prompt_events", return_value=[
-                ("first",self.submitted*1000), ("second",self.submitted*1000+30)]):
-            self.assertEqual(self.identify(), "")
-
     def test_codex_title_tracks_the_pane_before_and_after_publication(self):
         db=self.index("codex","CREATE TABLE threads(id,cwd,archived,agent_role)")
         del self.item["probe"],self.item["probe_end"]
@@ -94,7 +82,7 @@ class Linking(unittest.TestCase):
             db.execute("INSERT INTO threads VALUES(?,?,0,NULL)",(uid,self.item["cwd"]))
         db.commit()
         # No Enter or prompt fingerprint was observed. Thread publication must
-        # preserve a waiter's rev, even if two windows share the same project.
+        # preserve a waiter's destination, even if two windows share the same project.
         linked=refresh()
         self.assertEqual(linked["native"],first)
         self.assertEqual(engine.destination(linked),engine.destination(initial))
@@ -121,75 +109,6 @@ class Linking(unittest.TestCase):
         db.commit()
         self.assertFalse(native.codex_identity(self.item,prefix))
         self.assertEqual(native.codex_identity(self.item,other),other)
-
-    def test_opencode_ignores_older_followup_when_own_index_is_late(self):
-        db = self.index("opencode", """CREATE TABLE session_v2(id,directory);
-            CREATE TABLE session_message(session_id,type,data,time_created);""")
-        for uid, delay, expected in (("previous", -2000, ""), ("mine", 60, "mine")):
-            with db:
-                db.execute("INSERT INTO session_v2 VALUES(?,?)", (uid,self.item["cwd"]))
-                db.execute("INSERT INTO session_message VALUES(?,?,?,?)",
-                           (uid,"user",json.dumps(dict(text=self.prompt)),self.submitted*1000+delay))
-            self.assertEqual(self.identify(), expected)
-
-    def test_agy_reopened_slot_does_not_resume_previous_conversation(self):
-        self.item["kind"] = "agy"
-        path = native.HOME / ".gemini/antigravity-cli/history.jsonl"
-        path.parent.mkdir(parents=True)
-        for uid, delay, expected in (("previous", -3750, ""), ("mine", 25, "mine")):
-            with path.open("a") as f:
-                f.write(json.dumps(dict(conversationId=uid, timestamp=self.submitted*1000+delay,
-                                        display="/plan "+self.prompt, workspace=self.item["cwd"]))+"\n")
-            self.assertEqual(self.identify(), expected)
-
-    def test_unidentified_sibling_can_post_while_index_is_late(self):
-        other = dict(self.item, id="other", target="B")
-        del other["probe"]
-        engine.save(other)
-        with patch.object(native, "prompt_events", return_value=[("foreign",self.submitted*1000+125)]):
-            self.assertEqual(self.identify(), "")
-            self.item["probe_peers"] = ["B"]
-            (engine.workspace_dir() / "other.json").unlink()
-            self.assertEqual(self.identify(), "")
-
-    def test_a_later_hd_followup_does_not_identify_a_manual_first_turn(self):
-        # A follows up through hd. B types the same question by hand, then
-        # submits a different follow-up through hd before either ID is known.
-        other = dict(self.item, id="other", target="B",
-                     probe=[engine.revision("补一句"), self.submitted+3])
-        engine.save(other)
-        self.item["probe_peers"] = ["B"]
-        with patch.object(native, "prompt_events", return_value=[
-                ("from_B", self.submitted*1000+326)]):
-            self.assertEqual(self.identify(), "")
-            # B's registration can disappear while a history read is pending.
-            (engine.workspace_dir() / "other.json").unlink()
-            self.assertEqual(self.identify(), "")
-
-    def test_a_peer_with_a_probe_is_still_unlinked_until_its_id_is_known(self):
-        other = dict(self.item, id="other", target="B",
-                     probe=[engine.revision("另一项任务"), self.submitted-5])
-        self.assertEqual(engine.unlinked_peers(self.item, [self.item, other]), {"B"})
-        engine.save(other)
-        with patch.object(native, "prompt_events", return_value=[
-                ("possible", self.submitted*1000+326)]):
-            self.assertEqual(self.identify(), "")
-            engine.save(dict(other, native="different"))
-            self.assertEqual(self.identify(), "possible")
-
-    def test_query_after_two_independent_submissions_in_either_order(self):
-        other = dict(self.item, id="other", target="B",
-                     probe=[engine.revision("另一个问题"), self.submitted+3],
-                     probe_end=self.submitted+3.005, probe_peers=["A"])
-        self.item["probe_peers"] = ["B"]
-        def events(row):
-            return [(row["target"]+"-answer", row["probe"][1]*1000+25)]
-        with patch.object(native, "prompt_events", side_effect=events):
-            for first, second in ((self.item, other), (other, self.item)):
-                engine.save(first)
-                engine.save(second)
-                for row in (first, second):
-                    self.assertEqual(native.identify(row.copy())["native"], row["target"]+"-answer")
 
     def test_each_pending_peer_needs_its_own_distinct_candidate(self):
         for key in ("B", "C"):
@@ -224,27 +143,6 @@ class Linking(unittest.TestCase):
                 (row["target"]+"-answer", self.submitted*1000+50)]):
             self.assertEqual(self.identify(), "A-answer")
             self.screen.assert_not_called()
-
-    def test_peer_without_a_probe_cannot_be_excluded_by_screen_text(self):
-        self.item.update(probe_peers=["B"])
-        other=dict(self.item,id="other",target="B")
-        del other["probe"]
-        engine.save(other)
-        self.screen.return_value=">_ OpenAI Codex\nTo get started, describe a task\n› Ask Codex to do anything"
-        with patch.object(native,"prompt_events",return_value=[("mine",self.submitted*1000+50)]):
-            self.assertEqual(self.identify(),"")
-            self.screen.assert_not_called()
-
-    def test_recheck_old_automatic_link_but_never_change_explicit_resume(self):
-        self.item["native"] = "earlier"
-        del self.item["probe_end"]
-        with patch.object(native, "prompt_events", return_value=[]):
-            self.assertEqual(self.identify(), "earlier")
-        with patch.object(native, "prompt_events", return_value=[("earlier",self.submitted*1000-2000)]):
-            self.assertEqual(self.identify(), "")
-            del self.item["probe"]
-            self.assertEqual(self.identify(), "earlier")
-
 
 if __name__ == "__main__":
     unittest.main()

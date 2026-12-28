@@ -1,5 +1,5 @@
 """Offline operator contracts. Never touch existing registrations or user links."""
-import io, json, os, subprocess, sys, tempfile, time, unittest, uuid
+import io, os, subprocess, sys, tempfile, unittest, uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,14 +37,12 @@ class Control(unittest.TestCase):
         self.assertEqual((sym.read_text(),marker.read_text()),("mine","previous"))
         self.assertFalse(os.path.lexists(home/".local/bin/hd"))
 
-    def test_pipe_keeps_extra_newlines_and_rejects_over_size(self):
+    def test_task_input_preserves_line_endings_and_rejects_empty_or_oversize(self):
         for raw,keep,body in [("a\r\n",False,"a"),("a\n\n",False,"a\n"),("a\n\n",True,"a\n\n")]:
             with patch.object(sys,"stdin",io.StringIO(raw)):
                 self.assertEqual(deck.message("-",keep),body)
         with patch.object(sys,"stdin",io.StringIO("a"*100000+"\n\n")),self.assertRaises(e.Problem):
             e.clean(deck.message("-"))
-
-    def test_explicit_empty_task_rejected_before_launch(self):
         with patch.object(deck,"create") as create:
             for msg in ("","  ","-"):
                 with patch.object(sys,"stdin",io.StringIO("")), self.assertRaises(e.Problem):
@@ -53,7 +51,7 @@ class Control(unittest.TestCase):
 
     def test_created_is_independent_of_readiness_and_submission(self):
         with patch.object(deck,"create",return_value=self.i),patch.object(deck,"panes",return_value={"desk":self.p}), \
-             patch.object(deck,"capture",return_value="› "),patch.object(deck,"observe_draft",return_value=False):
+             patch.object(deck,"observe_draft",return_value=False):
             new=deck.parser().parse_args(["new","codex"])
             self.assertTrue(deck.execute(new)["ready"])
             self.p["dead"]=True
@@ -62,8 +60,7 @@ class Control(unittest.TestCase):
             self.p["dead"]=False
             new.task="hello"
             self.p.update(alternate=True,visible=False)
-            with patch.object(deck,"capture",return_value="Please log in to start"), \
-                 patch.object(deck,"send",side_effect=e.Problem("blocked")),self.assertRaises(e.Problem) as caught:
+            with patch.object(deck,"send",side_effect=e.Problem("blocked")),self.assertRaises(e.Problem) as caught:
                 deck.execute(new)
             self.assertEqual(caught.exception.details["state"],"attention")
             with patch.object(deck,"send",return_value="v1"):
@@ -83,8 +80,7 @@ class Control(unittest.TestCase):
         e.switch_conversation(self.i)
         self.assertFalse(list(e.workspace_dir().glob("*.last*")))
 
-    def test_draft_can_hide_busy_without_a_completion(self):
-        self.assertEqual(self.read("Esc to interrupt")["generation"],"unknown")
+    def test_draft_keeps_an_unconfirmed_turn_unavailable(self):
         with patch("native.lifecycle",return_value=("busy",100)):
             self.assertEqual(self.read("arbitrary")["generation"],"busy")
         row=self.read("› draft",draft=True)

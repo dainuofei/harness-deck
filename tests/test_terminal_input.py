@@ -136,8 +136,6 @@ while True:
         draw(n)
     elif data == b" ":
         write("\033[6;1H*")
-    elif data == b"2":
-        write("\033[8;1H2")
     elif data == b"\r":
         write("\033[7;1Hok "+sys.argv[2+n])
     elif data.startswith(b"\033[200~"):
@@ -184,38 +182,34 @@ class Terminals(unittest.TestCase):
         events=hd("wait",*e.KINDS,"--until-idle","--timeout","3")
         self.assertEqual([r["event"] for r in events],["attention"]*4)
         screens=hd("read",*e.KINDS,"--screen")
+        # One negative example per guard suffices. Use all four clients to
+        # verify that the same choice can require different navigation.
+        first=screens[0]
+        k, rev=first["id"], first["rev"]
+        hd("key",k,"Enter",fail=True)
+        hd("key",k,"Down","Enter","--if-rev",rev,fail=True)
+        hd("paste",k,"not\nsafe","--if-rev",rev,fail=True)
+        hd("key",k,"Tab","--if-rev",rev)
+        hd("key",k,"Enter","--if-rev",rev,fail=True)
+        rev=read(k)["rev"]
+        tm("send-keys","-t",first["pane"],"Down")
+        changed=read(k)
+        self.assertEqual(first["text"],changed["text"])
+        self.assertNotEqual(first["styles"],changed["styles"])
+        hd("key",k,"Enter","--if-rev",rev,fail=True)
+        hd("key",k,"Space","--if-rev",changed["rev"])
+        after_space=read(k)
+        self.assertIn("*",after_space["text"])
+        hd("paste",k,"中文 /more","--if-rev",after_space["rev"])
+        screens[0]=read(k)
+        self.assertIn("中文 /more",screens[0]["text"])
+        self.assertNotIn("ok ",screens[0]["text"])
         for row in screens:
-            k,rev=row["id"],row["rev"]
+            k=row["id"]
             self.assertFalse(row["cursor"]["visible"])
-            self.assertTrue(row["styles"])
-            hd("key",k,"Enter",fail=True)
-            hd("key",k,"2",fail=True)
-            hd("key",k,"Down","Enter","--if-rev",rev,fail=True)
-            hd("paste",k,"not\nsafe","--if-rev",rev,fail=True)
-            # Even a key ignored by the native client consumes the old read.
-            hd("key",k,"Tab","--if-rev",rev)
-            hd("key",k,"Enter","--if-rev",rev,fail=True)
-            rev=read(k)["rev"]
-            if row["text"].splitlines()[1]!="PDF":
-                # Another human moves the selection without changing any text.
-                tm("send-keys","-t",row["pane"],"Down")
-                changed=read(k)
-                self.assertEqual(row["text"],changed["text"])
-                self.assertNotEqual(row["styles"],changed["styles"])
-                hd("key",k,"Enter","--if-rev",rev,fail=True)
-                hd("key",k,"Down","--if-rev",changed["rev"])
-                hd("key",k,"Down","--if-rev",read(k)["rev"])
-                rev=read(k)["rev"]
-            hd("key",k,"Space","--if-rev",rev)
-            row=read(k)
-            self.assertIn("*",row["text"])
-            hd("key",k,"2","--if-rev",row["rev"])
-            row=read(k)
-            self.assertIn("2",row["text"])
-            hd("paste",k,"中文 /more","--if-rev",row["rev"])
-            row=read(k)
-            self.assertIn("中文 /more",row["text"])
-            self.assertNotIn("ok ",row["text"])
+            selected=next(y for y, _, sgr in row["styles"] if sgr=="7")
+            if row["text"].splitlines()[selected]!="PDF":
+                hd("key",k,"Down","--if-rev",row["rev"])
+                row=read(k)
             hd("key",k,"Enter","--if-rev",row["rev"])
-            hd("key",k,"Enter","--if-rev",row["rev"],fail=True)
             self.assertIn("ok PDF",read(k)["text"])

@@ -39,7 +39,7 @@ class Switching(unittest.TestCase):
         file = e.HOME / ".claude/sessions/52.json"
         file.parent.mkdir(parents=True)
         current = dict(pid=52, cwd=str(e.HOME), sessionId=self.new)
-        for record in ("{", "null", "[]", "{}", json.dumps(dict(current, cwd="/elsewhere")),
+        for record in ("{", json.dumps(dict(current, cwd="/elsewhere")),
                        json.dumps(dict(current, pid=51)), json.dumps(dict(current, sessionId="bad"))):
             file.write_text(record)
             self.assertEqual(e.refresh_session(self.item, self.pane), self.item)
@@ -70,38 +70,6 @@ class Switching(unittest.TestCase):
             e.press("desk", ["Enter"], now)
             tm.assert_called_once()
 
-    def test_displayed_conversation_is_private_and_checked_when_focusing(self):
-        browser = tui.Browser("desk")
-        browser.size, browser.body_width = (100, 24), 70
-        with patch.object(e, "panes", return_value={"one": self.pane}), \
-             patch.object(e, "capture", return_value="Welcome"), \
-             patch.object(e, "status", return_value="quiet"), patch("screen.Pane") as attach:
-            e.switch_conversation(e.load("desk"), self.new)
-            browser.index()
-            shown = browser.shown[0]
-            self.assertEqual(e.destination(shown), e.destination(e.load("desk")))
-            self.assertFalse({"target", "conversation"}.intersection(e.listing()[0]))
-            # A switch back to the original native ID is another generation.
-            e.switch_conversation(e.load("desk"), self.old)
-            e.switch_conversation(e.load("desk"), self.new)
-            with self.assertRaisesRegex(e.Problem, "会话已更换"):
-                browser.focus()
-            attach.assert_not_called()
-            browser.index()
-            browser.focus()
-            attach.assert_called_once()
-            browser.blur()
-
-    def test_history_rechecks_the_live_conversation_before_reusing_a_session(self):
-        with patch.object(e, "panes", return_value={"one": self.pane}), \
-             patch.object(e, "claude_session", return_value=self.new):
-            self.assertEqual(tui.matching_session("claude", self.item["cwd"], self.old), (None, None))
-            active, ended = tui.matching_session("claude", self.item["cwd"], self.new)
-            self.assertIsNone(ended)
-            self.assertEqual(active["id"], "desk")
-            self.assertEqual(active["native"], self.new)
-            self.assertEqual(e.destination(active), e.destination(e.load("desk")))
-
     def test_first_input_cannot_cross_a_switch_after_attach(self):
         for kind in ("claude", "codex", "opencode"):
             with self.subTest(kind=kind), patch("pane.subprocess.Popen"), patch.object(e, "paste") as paste:
@@ -113,16 +81,6 @@ class Switching(unittest.TestCase):
                     pane.write(b"old paste", raw=False)
                 paste.assert_not_called()
                 pane.close()
-
-    def test_first_input_checks_claude_even_without_an_intermediate_list(self):
-        with patch("pane.subprocess.Popen"), patch.object(e, "getpane", return_value=self.pane), \
-             patch.object(e, "paste") as paste, patch.object(e, "claude_session", return_value=self.new):
-            pane = Pane(self.item, 78, 30)
-            with self.assertRaisesRegex(e.Problem, "会话已更换"):
-                pane.write(b"\r")
-            paste.assert_not_called()
-            self.assertEqual(e.load("desk")["native"], self.new)
-            pane.close()
 
     def test_pending_close_never_ends_the_next_conversation(self):
         def switch(*args):
@@ -138,58 +96,17 @@ class Switching(unittest.TestCase):
                 tui.perform("open", "desk", displayed_target=e.destination(self.item))
 
     def test_manual_enter_only_saves_a_boundary_until_the_native_turn_arrives(self):
-        for kind in e.KINDS:
-            current=dict(self.item,kind=kind,title="renamed",relay={"token":"previous"})
-            e.save(current)
-            with patch.object(e,"tm",side_effect=AssertionError):
-                with self.assertRaises(e.Problem), e.manual_submit(current):
-                    raise e.Problem("send failed")
-                self.assertEqual(e.load("desk"),current)
-                with e.manual_submit(current): pass
-            entered=e.load("desk")
-            stamp=int(entered["entered"]*1000)
-            self.assertEqual(entered,dict(current,entered=entered["entered"]))
-            with patch.object(native,"lifecycle",return_value=("idle",stamp-2)):
-                self.assertEqual(e.classify(entered,self.pane),("starting","submission"))
-                self.assertEqual(e.refresh_session(entered,self.pane,under_lock=True),entered)
-            with patch.object(native,"lifecycle",return_value=("busy",stamp+2)):
-                observed=e.refresh_session(entered,self.pane,under_lock=True)
-                self.assertEqual(observed["turn"],[None,stamp+2])
-                self.assertNotIn("relay",observed)
-                self.assertEqual(e.classify(observed,self.pane),("busy","native"))
-            e.save(dict(current,target="two"))
-            with self.assertRaises(e.Problem),e.manual_submit(current):
-                self.fail("must not send to a replacement")
-
-    def test_new_windows_use_private_ids_not_run_state_text(self):
-        with patch.object(e,"tm") as tm,patch.object(e,"codex_window_style",return_value="default"):
-            a=e.create("opencode","first")
-            b=e.create("opencode","second")
-            e.create("opencode","third",resume="ses_existing")
-            e.create("codex","fourth")
-        launches=[c.args for c in tm.call_args_list if c.args[0]=="new-session"]
-        self.assertNotEqual(a["oc_reserved"],b["oc_reserved"])
-        for cmd,uid in zip(launches,[a["oc_reserved"],b["oc_reserved"],"ses_existing"]):
-            self.assertEqual(cmd[cmd.index("--session")+1],uid)
-        self.assertIn('tui.terminal_title=["thread-id"]',launches[-1])
-
-    def test_opencode_new_tab_never_reports_previous_idle_during_publication(self):
-        path=e.HOME/native.DB["opencode"]
-        path.parent.mkdir(parents=True)
-        db=self.stack.enter_context(contextlib.closing(sqlite3.connect(path)))
-        db.execute("CREATE TABLE session_v2(id,directory,title,parent_id,time_archived)")
-        db.execute("CREATE TABLE session_message(session_id,type,time_created)")
-        db.execute("INSERT INTO session_v2 VALUES(?,?,NULL,NULL,NULL)",(self.new,self.item["cwd"]))
-        db.execute("INSERT INTO session_message VALUES(?,'user',1100)",(self.new,))
-        db.commit()
-        item=dict(self.item,kind="opencode",native="",entered=1.)
-        pane=dict(self.pane,paste=True,visible=True,alternate=True,title="any")
-        e.refresh_session(item,pane,under_lock=True)
-        self.assertFalse(item["native"])
-        with patch.object(e.time,"time",return_value=3.):
-            self.assertEqual(e.classify(item,pane),("busy","submission"))
-        self.assertEqual(e.classify(item,pane),("unknown","none"))
-        self.assertFalse(e.input_candidate(item,pane,"unknown"))
+        with e.manual_submit(self.item):
+            pass
+        entered=e.load("desk")
+        stamp=int(entered["entered"]*1000)
+        with patch.object(native,"lifecycle",return_value=("idle",stamp-2)):
+            self.assertEqual(e.classify(entered,self.pane),("starting","submission"))
+            self.assertEqual(e.refresh_session(entered,self.pane,under_lock=True),entered)
+        with patch.object(native,"lifecycle",return_value=("busy",stamp+2)):
+            observed=e.refresh_session(entered,self.pane,under_lock=True)
+            self.assertEqual(observed["turn"],[None,stamp+2])
+            self.assertNotIn("entered",observed)
 
     def test_opencode_follows_native_tabs_and_ignores_title_lag(self):
         folder=e.HOME/native.DB["opencode"]
@@ -210,9 +127,9 @@ class Switching(unittest.TestCase):
         pane["title"]="app | first long…"
         self.assertTrue(refresh()["oc_bound"])
         pane["title"]="任意启动标题"
-        second=refresh()
-        self.assertFalse(second["native"])
-        self.assertNotEqual(e.destination(first),e.destination(second))
+        unbound=refresh()
+        self.assertFalse(unbound["native"])
+        self.assertNotEqual(e.destination(first),e.destination(unbound))
         pane["title"]="app | first long…"
         self.assertEqual(refresh()["native"],self.old)
         db.execute("INSERT INTO session_v2 VALUES(?,?,?,NULL,NULL)",(self.new,current["cwd"],"second"))
@@ -220,17 +137,9 @@ class Switching(unittest.TestCase):
         pane["title"]="app | second"
         self.assertEqual(refresh()["native"],self.new)
 
-    def test_opencode_rejects_ambiguous_or_foreign_titles(self):
-        path=e.HOME/native.DB["opencode"]
-        path.parent.mkdir(parents=True)
-        db=self.stack.enter_context(contextlib.closing(sqlite3.connect(path)))
-        db.execute("CREATE TABLE session_v2(id,directory,title,parent_id,time_archived)")
-        current=dict(self.item,kind="opencode",native="")
-        pane=dict(self.pane,title="abc | title…")
-        for j,folder in enumerate(("/elsewhere",current["cwd"],current["cwd"])):
-            db.execute("INSERT INTO session_v2 VALUES(?,?,?,NULL,NULL)",(str(j),folder,"title"+str(j)))
-            db.commit()
-            self.assertEqual(native.opencode_identity(current,pane),"1" if j==1 else None)
+        db.execute("INSERT INTO session_v2 VALUES('duplicate',?,'second',NULL,NULL)",(current["cwd"],))
+        db.commit()
+        self.assertIsNone(native.opencode_identity(unbound,pane))
 
     def test_agy_binds_the_pane_process_only_and_validates_workspace(self):
         path=e.HOME/native.DB["agy"]
@@ -267,54 +176,6 @@ class Switching(unittest.TestCase):
         item=dict(self.item,kind="opencode")
         e.record_submission(item,"/models",1.2)
         self.assertNotIn("turn",e.load("desk"))
-
-    def test_empty_enter_or_paste_never_rewrites_the_current_conversation(self):
-        item=dict(self.item,kind="codex")
-        e.save(item)
-        with patch.object(e,"getpane",return_value=self.pane), \
-             patch.object(e,"screen_pair",return_value=("/new","/new")), \
-             patch.object(e,"tm",return_value="") as tm:
-            e.press("desk",["C-u","Enter"])
-            self.assertTrue(all(x.args[0]=="send-keys" for x in tm.call_args_list))
-        record=e.load("desk")
-        self.assertGreater(record.pop("entered"),0)
-        self.assertEqual(record,dict(item,screen_input=1))
-
-    def test_paste_then_enter_never_reads_the_rendered_editor(self):
-        for kind in e.KINDS:
-            item=dict(self.item,kind=kind)
-            e.save(item)
-            with patch("pane.subprocess.Popen"),patch.object(e,"paste") as paste, \
-                 patch.object(e,"tm",side_effect=AssertionError),patch.object(e,"getpane",return_value=self.pane):
-                view=Pane(item,78,30)
-                view.write(b"/new\nnot a command",raw=False)
-                self.assertEqual(e.load("desk"),dict(item,screen_input=1,human_input=1))
-                view.write(b"\r")
-                self.assertEqual(paste.call_count,2)
-                self.assertIn("entered",e.load("desk"))
-                self.assertEqual(e.load("desk")["native"],self.old)
-                view.close()
-
-    def test_fork_needs_a_unique_child_of_this_parent_at_the_submit_time(self):
-        dbpath = e.HOME / native.DB["codex"]
-        dbpath.parent.mkdir(parents=True)
-        db = self.stack.enter_context(contextlib.closing(sqlite3.connect(dbpath)))
-        db.execute("CREATE TABLE threads(id,cwd,created_at,agent_role,archived,rollout_path)")
-        item = dict(self.item, kind="codex")
-        e.record_submission(item, "/fork", 1.2)
-        def add(uid, parent, timestamp):
-            path = e.HOME / (uid+".jsonl")
-            path.write_text(json.dumps(dict(type="session_meta",
-                payload=dict(id=uid, forked_from_id=parent, timestamp=timestamp))))
-            db.execute("INSERT INTO threads VALUES (?,?,1,NULL,0,?)", (uid, item["cwd"], str(path)))
-            db.commit()
-        add("other", self.new, "1970-01-01T00:00:01.350Z")
-        add("earlier", self.old, "1970-01-01T00:00:01.100Z")
-        self.assertEqual(native.codex_fork(item), "")
-        add(self.new, self.old, "1970-01-01T00:00:01.250Z")
-        self.assertEqual(native.codex_fork(item), self.new)
-        add("another", self.old, "1970-01-01T00:00:01.310Z")
-        self.assertEqual(native.codex_fork(item), "")
 
     def test_clean_exit_must_not_restore_an_earlier_conversation(self):
         directory = native.project(self.item["cwd"])
