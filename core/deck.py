@@ -3,6 +3,7 @@ import argparse, sys, sqlite3
 from engine import *
 import native
 import controls
+import pilot
 
 COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
 
@@ -42,24 +43,34 @@ def parser():
     a.add_argument("--reader",help="独立的 --delta 观察者名称")
     a.add_argument("--raw",action="store_true")
     a.add_argument("--screen",action="store_true",help="完整终端画面、样式、光标和单次操作版本")
+    a=cmd("inspect","查看焦点、问题、选项和最近答复，省略 ID 时列出当前项目",False)
+    a.add_argument("ids",nargs="*",metavar="ID")
+    a=cmd("choose","按编号或唯一名称选择，可传多个多选项")
+    a.add_argument("values",nargs="+")
+    a.add_argument("--mark",action="store_true",help="只定位或勾选，不提交")
+    a.add_argument("--if-rev")
+    a=cmd("answer","填写普通提问的自由文本，或回复空闲对话")
+    a.add_argument("text",nargs="?",default="-")
+    a.add_argument("--if-rev")
+    cmd("back","退出一层原生界面").add_argument("--if-rev")
     a=cmd("type","发送可打印字符，模拟直接输入，不包裹粘贴标记")
     a.add_argument("text",nargs="?",default="-")
-    a.add_argument("--if-rev",required=True)
+    a.add_argument("--if-rev")
     a=cmd("mouse","向支持鼠标的原生界面发送点击、拖动或滚轮，坐标从 0 开始")
     a.add_argument("action",choices=("click","middle","right","drag","scroll-up","scroll-down"))
     a.add_argument("x",type=int)
     a.add_argument("y",type=int)
     a.add_argument("--to",nargs=2,type=int,metavar=("X","Y"))
     a.add_argument("--count",type=int,default=1)
-    a.add_argument("--if-rev",required=True)
+    a.add_argument("--if-rev")
     a=cmd("resize","设置窗格列数和行数，或用 --auto 恢复跟随终端")
     a.add_argument("size",nargs="*",type=int,metavar="N")
     a.add_argument("--auto",action="store_true")
-    a.add_argument("--if-rev",required=True)
+    a.add_argument("--if-rev")
     a=cmd("paste","粘贴文字到当前焦点，不按回车")
     a.add_argument("--multiline",action="store_true",help="允许换行和制表符")
     a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
-    a.add_argument("--if-rev",required=True,help="刚用 read --screen 读到的版本")
+    a.add_argument("--if-rev",help="刚用 read --screen 读到的版本")
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
     a.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
@@ -69,9 +80,12 @@ def parser():
         if op=="send":
             a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
-        if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等需 read --screen 版本")
+        if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
-    a.add_argument("ids",nargs="+")
+    a.add_argument("ids",nargs="*")
+    a.add_argument("--events",action="store_true",help="只返回新事件，省略 ID 时 --any 默认启用")
+    a.add_argument("--reader",help="事件观察者名，后续交互请设同名 HDECK_READER")
+    a.add_argument("--stall",type=float,default=120,help="忙碌或未知时画面未变化的秒数，0 关闭提示")
     a.add_argument("--timeout",type=float,default=90)
     a.add_argument("--idle",type=float,default=3)
     condition=a.add_mutually_exclusive_group()
@@ -140,19 +154,26 @@ def execute(a):
         return dict(startup(current,True),before=before)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
+    if op=="inspect":
+        if len(a.ids)==1: return pilot.inspect(a.ids[0])
+        keys=list(dict.fromkeys(a.ids)) or [i["id"] for i in items()]
+        return pilot.many(keys,lambda k:pilot.inspect(k,False))
+    if op=="choose": return pilot.choose(a.id,a.values,a.if_rev,mark=a.mark)
+    if op=="answer": return pilot.choose(a.id,[message(a.text)],a.if_rev,write=True)
+    if op=="back": return pilot.back(a.id,a.if_rev)
     if op in ("paste","type"):
-        return controls.act(a.id,a.if_rev,text=message(a.text,getattr(a,"keep_eol",False)),
+        return pilot.operate(a.id,a.if_rev,text=message(a.text,getattr(a,"keep_eol",False)),
                             literal=op=="type",multiline=getattr(a,"multiline",False))
     if op=="mouse":
-        return controls.act(a.id,a.if_rev,mouse=(a.action,a.x,a.y,a.to,a.count))
+        return pilot.operate(a.id,a.if_rev,mouse=(a.action,a.x,a.y,a.to,a.count))
     if op=="resize":
         if (a.auto and a.size) or (not a.auto and len(a.size)!=2):
             raise Problem("请指定列数和行数，或单独使用 --auto")
-        return controls.act(a.id,a.if_rev,size=a.size)
-    if op=="interrupt" and a.if_rev and a.if_rev.startswith("screen-"):
-        return controls.act(a.id,a.if_rev,keys=["Escape"])
-    if op=="key" and a.if_rev and a.if_rev.startswith("screen-"):
-        return controls.act(a.id,a.if_rev,keys=a.keys)
+        return pilot.operate(a.id,a.if_rev,size=a.size)
+    if op=="interrupt" and (not a.if_rev or a.if_rev.startswith("screen-")):
+        return pilot.interrupt(a.id,a.if_rev)
+    if op=="key" and (not a.if_rev or a.if_rev.startswith("screen-")):
+        return pilot.operate(a.id,a.if_rev,keys=a.keys)
     if op=="key" and any(key not in KEYS for key in a.keys):
         raise Problem("字面键和组合键需要 hd read --screen 返回的版本")
     if op=="read":
@@ -189,6 +210,12 @@ def execute(a):
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
+        if a.events or not keys:
+            if (not keys and not (a.any or a.events)) or a.changed or a.after or a.until_idle or a.until:
+                raise Problem("项目事件使用 wait --any 或 wait [ID…] --events，其他等待条件需指定 ID")
+            if a.stall<0 or not __import__("math").isfinite(a.stall): raise Problem("请指定非负有限秒数")
+            return pilot.wait(keys,a.timeout,a.stall,pilot.reader(a.reader))
+        if a.reader: raise Problem("--reader 仅用于 --events")
         after={}
         for value in a.after:
             name,sep,rev=value.partition("=")
@@ -220,6 +247,16 @@ def display(op,rows):
         print(rows["id"],rows["kind"],rows["state"],rows["title"] if rows["title"]!=rows["id"] else "",rows["cwd"],sep="\t")
     elif op=="history":
         print(rows["id"],time.strftime("%m-%d %H:%M",time.localtime(rows["updated"])),rows["title"],sep="\t")
+    elif "view" in rows:
+        head=[str(rows[k]) for k in ("id","kind","event","state","view","feedback","issue") if rows.get(k)]
+        if rows.get("draft"): head.append("有草稿")
+        if rows.get("selected"): head.append("选中 "+str(rows["selected"]))
+        if rows.get("next"): head.append("→ "+rows["next"])
+        print(" · ".join(dict.fromkeys(head)))
+        if rows.get("status"): print(" / ".join(rows["status"]))
+        if rows.get("text"): print(rows["text"])
+        if rows.get("queued"):
+            for j,v in enumerate(rows["options"],1): print(j,v)
     elif "text" in rows:
         head=[str(rows[k]) for k in ("id","state","source","rev") if k in rows]
         head.extend(f"{k}={v}" for k,v in rows.items()
@@ -253,9 +290,11 @@ if __name__=="__main__":
         if args.json: print(json.dumps(ret,ensure_ascii=False,separators=(",",":")))
         else: display(args.op,ret)
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
-        if args.op=="read" and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
+        if args.op in ("read","inspect") and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
     except COMMAND_ERRORS as e:
         if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**getattr(e,"details",{})),ensure_ascii=False))
-        else: print("hd:",e,file=sys.stderr)
+        else:
+            print("hd:",e,file=sys.stderr)
+            if "view" in getattr(e,"details",{}): display(args.op,e.details)
         sys.exit(2)
     except KeyboardInterrupt: sys.exit(130)

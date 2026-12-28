@@ -187,6 +187,9 @@ class Terminals(unittest.TestCase):
         first=screens[0]
         k, rev=first["id"], first["rev"]
         hd("key",k,"Enter",fail=True)
+        batch=hd("wait","--any","--timeout","0")
+        self.assertEqual({r["id"] for r in batch},set(e.KINDS))
+        self.assertTrue(all(r["event"]=="attention" for r in batch))
         hd("key",k,"Down","Enter","--if-rev",rev,fail=True)
         hd("paste",k,"not\nsafe","--if-rev",rev,fail=True)
         hd("key",k,"Tab","--if-rev",rev)
@@ -196,6 +199,7 @@ class Terminals(unittest.TestCase):
         changed=read(k)
         self.assertEqual(first["text"],changed["text"])
         self.assertNotEqual(first["styles"],changed["styles"])
+        hd("key",k,"Enter",fail=True)  # another operator changed the highlight
         hd("key",k,"Enter","--if-rev",rev,fail=True)
         hd("key",k,"Space","--if-rev",changed["rev"])
         after_space=read(k)

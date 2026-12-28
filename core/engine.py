@@ -637,6 +637,9 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             s,joined=screen_pair(i)
             state=status(i,p)
             before=screen_revision(i,s)
+            if expected and expected.startswith("screen-"):
+                import controls
+                before=controls._snapshot(key,i)[1]["rev"]
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if state=="attention" or (i["kind"]=="opencode" and i.get("native")
                                       and native.opencode_pending(i,permission_first=True)):

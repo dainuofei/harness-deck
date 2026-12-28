@@ -124,7 +124,7 @@ def _scope(item):
     return e.revision(json.dumps([e.destination(item), item.get("native"), item.get("turn"), item.get("human_input")]))
 
 
-def _snapshot(key, initial):
+def _snapshot(key, initial, *, details=False):
     item = e.load(key)
     pane = e.getpane(item)
     item = e.refresh_session(item, pane, under_lock=True)
@@ -152,6 +152,11 @@ def _snapshot(key, initial):
     rev = "screen-" + e.revision(json.dumps(stamp, ensure_ascii=False))
     info.update(id=key, kind=item["kind"], rev=rev, scope=scope, state=state,
                 state_source=source, request=request[0] if request else None)
+    if details:
+        # A key consumes a revision even if it was ignored. Feedback must
+        # compare actual terminal cells independently of that input counter.
+        info.update(_paint=e.revision(repr((position,grid,info["rows"],info["cols"]))),
+                    _turn=pane.get("codex_turn"),_item=item)
     return item, info, raw
 
 
