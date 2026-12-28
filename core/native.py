@@ -583,6 +583,17 @@ def codex_events(path):
                         events.append(dict(type="response_item",payload=call))
                     continue
                 if row.get("type")!="event_msg": continue
+                if kind=="item_completed":
+                    item=payload.get("item")
+                    if not isinstance(item,dict): continue
+                    # Async prompts publish a question-bearing message. The
+                    # function output only acknowledges queuing that message.
+                    if item.get("type")=="UserMessage" or (
+                            item.get("type")=="AgentMessage" and item.get("questions")):
+                        boundary=dict(type=item["type"],id=item.get("id"),
+                                      questions=bool(item.get("questions")))
+                        events.append(dict(type="event_msg",payload=dict(type=kind,item=boundary)))
+                    continue
                 if kind in ("task_started","user_message"): found=True
                 elif kind not in ("task_complete","turn_aborted","error"): continue
                 events.append(row)
@@ -597,6 +608,7 @@ def codex_replies(path,r):
     # are independent, particularly after an interrupt.
     state=None
     waiting=set()
+    queued=set()
     for j in codex_events(path):
         if not isinstance(j,dict): continue
         if j.get("type")=="response_item":
@@ -610,7 +622,18 @@ def codex_replies(path,r):
         p=j.get("payload")
         if not isinstance(p,dict): continue
         event=p.get("type")
-        if event in ("task_started","user_message"): waiting.clear()
+        if event in ("task_started","user_message"):
+            waiting.clear()
+            queued.clear()
+        if event=="item_completed":
+            item=p.get("item")
+            if not isinstance(item,dict): continue
+            if item.get("type")=="UserMessage":
+                queued.clear()
+            elif (item.get("type")=="AgentMessage" and item.get("questions")
+                  and isinstance(item.get("id"),str)):
+                queued.add(item["id"])
+            continue
         if event=="task_started":
             r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
             state="busy"
@@ -629,7 +652,7 @@ def codex_replies(path,r):
             state="idle"
         elif event=="error":
             state="error"
-    r.questions=tuple(sorted(waiting)) if state=="busy" else ()
+    r.questions=tuple(sorted(waiting | queued)) if state=="busy" else ()
     return "attention" if r.questions else state
 
 @lru_cache(maxsize=128)

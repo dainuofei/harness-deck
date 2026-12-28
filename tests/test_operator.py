@@ -94,7 +94,7 @@ class Operator(unittest.TestCase):
         return self.hd(op,"desk",*args,"--if-rev",self.screen()["rev"],rc=rc)
 
     def event(self, kind, **kw):
-        category = "event_msg" if kind.startswith("task") else "response_item"
+        category = "response_item" if kind.startswith("function_") else "event_msg"
         with self.log.open("a") as events:
             print(json.dumps(dict(timestamp=int(time.time()*1000)-10000, type=category,
                                   payload=dict(type=kind,**kw))),file=events)
@@ -134,6 +134,20 @@ class Operator(unittest.TestCase):
         self.assertNotEqual(first["scope"],second["scope"])
         self.hd("key","desk","Enter","--if-rev",first["rev"],rc=2)
         self.assertNotIn("ENTER received",self.screen()["text"])
+
+    def test_async_question_survives_queue_ack_until_native_input(self):
+        self.event("task_started",turn_id="one")
+        self.event("function_call",name="request_user_input_async",call_id="q")
+        self.event("item_completed",item=dict(type="AgentMessage",id="q",questions=[{}]))
+        self.event("function_call_output",call_id="q",output='{"accepted":true}')
+        self.add(linked=True)
+        event,=self.hd("wait","desk","--until-idle","--timeout","0")
+        self.assertEqual(event["event"],"attention")
+        question=self.screen()
+        self.assertEqual(question["request"],"form")
+        self.event("item_completed",item=dict(type="UserMessage",id="reply"))
+        self.assertEqual(self.screen()["state"],"busy")
+        self.hd("key","desk","Enter","--if-rev",question["rev"],rc=2)
 
     def test_independent_versions_and_style_only_changes(self):
         self.add()
@@ -204,6 +218,20 @@ class Operator(unittest.TestCase):
 
 
 class Frames(unittest.TestCase):
+    def test_async_countdown_ignores_only_time_next_to_answer_hint(self):
+        def guard(line, hint="⇧← to answer"):
+            return operation_grid("codex",f"  ? {line}\n    {hint}\n» ",2,2,True)
+        self.assertEqual(guard("1 question · 11s"),guard("1 question"))
+        self.assertNotEqual(guard("1 question · 11s"),guard("2 questions · 11s"))
+        self.assertNotEqual(guard("1 question · 11s","text"),guard("1 question","text"))
+
+    def test_hidden_cursor_tracks_timer_but_selection_must_still_match(self):
+        def rev(x, seconds, answer):
+            raw=f"• Working (1m {seconds}s • esc to interrupt)\n\033[7m{answer}\033[0m\n"
+            return e.screen_revision(dict(kind="codex",target="a"),e.Screen(raw,f"{x} 0 0 %0 80"))
+        self.assertEqual(rev(1,21,"CSV"),rev(16,22,"CSV"))
+        self.assertNotEqual(rev(1,21,"CSV"),rev(16,22,"JSON"))
+
     def test_only_decorations_can_drift(self):
         def guard(kind, row, editor="› ", footer=""):
             return operation_grid(kind,row+"\n"+editor+"\n─────\n"+footer,len(editor),1,True)

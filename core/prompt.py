@@ -282,17 +282,17 @@ def pasted_in_editor(before, after, text):
 
 
 def operation_grid(kind, raw, x, y, visible):
-    """Keep the full frame except for known animations near a focused editor.
+    """Keep the full frame except for known status animations.
 
     This is only an input guard. State and visible content never come from
     these filters. Keep the draft, focus and all unrelated cells in the guard.
     """
-    if not visible or y <= 0:
-        return raw
     rows = raw.removesuffix('\n').split('\n')
     plain = [SGR.sub('', row) for row in rows]
-    if y >= len(rows) or not PROMPT.match(plain[y].ljust(x)) and not (
-            kind == 'codex' and re.match(r'^[›»][\u2800-\u28ff]', plain[y])):
+    focused = (visible and 0 <= y < len(rows) and
+               (PROMPT.match(plain[y].ljust(x)) or
+                kind == 'codex' and re.match(r'^[›»][\u2800-\u28ff]', plain[y])))
+    if not focused and kind != 'codex':
         return raw
     grid = None
 
@@ -310,7 +310,7 @@ def operation_grid(kind, raw, x, y, visible):
         return False
 
     if kind == 'codex':
-        if (x == 2 and y+1 < len(rows) and plain[y].startswith(('›', '»'))
+        if (focused and x == 2 and 0 < y < len(rows)-1 and plain[y].startswith(('›', '»'))
                 and all(re.fullmatch(r'[ \u2800-\u28ff]*', plain[n]) for n in (y-1, y+1))
                 and not has_draft(kind, raw, x, y, visible)):
             # Braille particles may cover prompt padding. Only normalize
@@ -319,10 +319,17 @@ def operation_grid(kind, raw, x, y, visible):
             for n in (y-1, y, y+1):
                 rows[n] = repr([(' ', width, fmt[1]) if '\u2800' <= ch <= '\u28ff' or ch == ' '
                                 else (ch, width, fmt) for ch, width, fmt in grid[n]])
-        for n in range(max(0, y-6), y):
+        # A queued asynchronous question moves the cursor onto the timer
+        # and hides it. Keep the selection rows strict in both layouts.
+        stop = y if focused else len(rows)
+        for n in range(max(0, stop-20), stop):
             match = re.fullmatch(r'• Working \((?:\d+[hm] )*\d+s • esc to interrupt\)(.*)', plain[n])
             if match and not decorated(n):
                 rows[n] = '• Working (… • esc to interrupt)' + match[1].rstrip()
+            elif n+1 < stop and plain[n+1].strip() == '⇧← to answer':
+                pending = re.fullmatch(r'( *\? \d+ questions?)(?: · (?:\d+m )?\d+s)? *', plain[n])
+                if pending and not decorated(n):
+                    rows[n] = pending[1]
     elif kind == 'opencode':
         for n in range(y+1, len(rows)):
             bar = re.match(r' *[⬝■]{8} (?=esc interrupt)', plain[n])
@@ -347,3 +354,12 @@ def operation_grid(kind, raw, x, y, visible):
             elif line.startswith('  ⎿  $ ') and not decorated(n):
                 rows[n] = re.sub(r' \((?:\d+m )?\d+s\)$', '', line)
     return '\n'.join(rows)
+
+
+def operation_cursor(kind, grid, x, y, visible):
+    """A hidden hardware cursor on the animated timer tracks paint, not focus."""
+    if kind == 'codex' and not visible:
+        lines = grid.split('\n')
+        if 0 <= y < len(lines) and lines[y].startswith('• Working (… • esc to interrupt)'):
+            x = None
+    return x, y, bool(visible)

@@ -146,7 +146,9 @@ def _snapshot(key, initial):
         scope = e.revision(json.dumps([scope, pane.get("codex_turn"), request]))
     cursor = info["cursor"]
     grid = e.operation_grid(item["kind"], raw, cursor["x"], cursor["y"], cursor["visible"])
-    stamp = [scope, item.get("entered"), item.get("screen_input"), info, state, source, request, grid]
+    position = e.operation_cursor(item["kind"], grid, cursor["x"], cursor["y"], cursor["visible"])
+    stamp = [scope, item.get("entered"), item.get("screen_input"), dict(info, cursor=position),
+             state, source, request, grid]
     rev = "screen-" + e.revision(json.dumps(stamp, ensure_ascii=False))
     info.update(id=key, kind=item["kind"], rev=rev, scope=scope, state=state,
                 state_source=source, request=request[0] if request else None)

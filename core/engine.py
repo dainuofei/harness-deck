@@ -2,7 +2,7 @@
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 from preview import LINK, SGR
-from prompt import chat_enter, pasted_in_editor, operation_grid, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
+from prompt import chat_enter, pasted_in_editor, operation_grid, operation_cursor, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -267,7 +267,10 @@ def screen_revision(i, screen):
     # Preserve cursor and selection changes even when plain text is identical.
     frame=screen
     if isinstance(screen, Screen):
-        frame=(screen.meta,operation_grid(i.get("kind"),*screen.field()))
+        raw,x,y,visible=screen.field()
+        grid=operation_grid(i.get("kind"),raw,x,y,visible)
+        cursor=operation_cursor(i.get("kind"),grid,x,y,visible)
+        frame=(cursor,screen.meta.split()[3:],grid)
     return revision(json.dumps([destination(i),i.get("native"),i.get("turn"),i.get("entered"),i.get("screen_input"),frame],
                                ensure_ascii=False))
 
@@ -581,7 +584,7 @@ def manual_submit(item, *, chat=False):
     if chat: i["awaiting_input"]=True
     save(i)
 
-def verify_paste(i,original,field,text,queue):
+def verify_paste(i,original,field,text,queue,prior_state):
     """Check the live destination, focus and echo again before pressing Enter."""
     import native
     deadline=time.monotonic()+1.5
@@ -597,7 +600,8 @@ def verify_paste(i,original,field,text,queue):
                 or (i.get("native") and current.get("native")!=i["native"])):
             raise Problem("原终端、焦点或任务已变")
         state=status(current,p)
-        if (state in ("attention","error","ended") or (state=="busy" and not queue)
+        if (state in ("attention","ended") or (state=="error" and prior_state!="error")
+                or (state=="busy" and not queue)
                 or (current["kind"]=="opencode" and native.opencode_pending(current,permission_first=True))):
             raise Problem("客户端状态变化或正在等待交互")
         after=editor(current)
@@ -640,7 +644,6 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
-            if state=="error": raise Problem("请先查看客户端错误。未发送")
             if state!="starting" and p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
@@ -649,7 +652,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 i=invalidate_input(i)
                 paste(i,text.encode())
                 try:
-                    submit=verify_paste(i,p,field,text,queue)
+                    submit=verify_paste(i,p,field,text,queue,state)
                 except (Problem,OSError,ValueError,subprocess.SubprocessError) as exc:
                     error=Problem(f"已粘贴，未提交。{exc}。请重新读屏，不要重复发送")
                     error.details=dict(pasted=True,submitted=False)
