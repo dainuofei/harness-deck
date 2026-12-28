@@ -144,22 +144,40 @@ def simple(t):
     if not isinstance(t,str): return ""
     return " ".join(t.split())[:88]
 
+def claude_title(path,cwd):
+    """Require a project match even when the log starts with a custom title."""
+    matched=False
+    prompt=custom=""
+    with path.open("rb") as f:
+        for line in f:
+            # Renames are appended anywhere in a log. Avoid decoding large
+            # tool and assistant payloads once we have a fallback prompt.
+            if b'custom-title' not in line and (prompt or b'"user"' not in line):
+                continue
+            try: row=json.loads(line)
+            except ValueError: continue
+            if not isinstance(row,dict): continue
+            if row.get("type")=="custom-title":
+                custom=simple(row.get("customTitle"))
+            elif row.get("type")=="user" and row.get("cwd")==cwd:
+                matched=True
+                msg=row.get("message")
+                if not prompt and not row.get("isMeta") and isinstance(msg,dict):
+                    prompt=simple(text_parts(msg.get("content")))
+    return (custom or prompt or "Claude Code") if matched else ""
+
 def history(kind,cwd,n=15):
     rows=[]
     if kind=="claude":
-        files=sorted(project(cwd).glob("*.jsonl"),key=lambda f:-f.stat().st_mtime)
-        for f in files[:n*2]:
-            title=custom=""
-            for ix,j in enumerate(jsonlines(f)):
-                if ix>100: break
-                if not isinstance(j,dict): continue
-                if j.get("type")=="custom-title":
-                    custom=simple(j.get("customTitle"))
-                if j.get("type")=="user" and j.get("cwd")==cwd:
-                    prompt="" if j.get("isMeta") else simple(j["message"].get("content",""))
-                    title=custom or prompt or "Claude Code"
-                    break
-            if title: rows.append((f.stem,title,int(f.stat().st_mtime)))
+        # Multiple paths can normalize to the same Claude project directory.
+        files=[]
+        for f in project(cwd).glob("*.jsonl"):
+            try: files.append((f.stat().st_mtime,f))
+            except FileNotFoundError: continue
+        for updated,f in sorted(files,reverse=True):
+            try: title=claude_title(f,cwd)
+            except FileNotFoundError: continue
+            if title: rows.append((f.stem,title,int(updated)))
             if len(rows)>=n: break
     elif (HOME/DB[kind]).is_file():
         with database(kind) as c:
@@ -371,7 +389,9 @@ def identify(i):
 
 def text_parts(blocks):
     if isinstance(blocks,str): return blocks
-    return "\n".join(b.get("text","") for b in blocks if b.get("type") in ("text","output_text"))
+    if not isinstance(blocks,list): return ""
+    return "\n".join(b["text"] for b in blocks if isinstance(b,dict)
+                     and b.get("type") in ("text","output_text") and isinstance(b.get("text"),str))
 
 def result(i):
     """Only return assistant text, never raw traces, tool arguments or reasoning."""

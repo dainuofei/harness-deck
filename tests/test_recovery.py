@@ -37,6 +37,26 @@ class Recovery(unittest.TestCase):
         db.executescript(schema)
         return db
 
+    def test_claude_filters_before_limit_and_reads_renames_after_first_turn(self):
+        directory = native.project(self.cwd)
+        directory.mkdir(parents=True)
+        other = self.cwd.replace(" ", "_")
+        self.assertEqual(directory, native.project(other))
+        path = directory / "mine.jsonl"
+        def user(cwd, content, **opts):
+            return json.dumps(dict(type="user", cwd=cwd, message=dict(content=content), **opts)) + "\n"
+        path.write_text(user(self.cwd, "meta", isMeta=True) +
+                        user(self.cwd, [{"type": "text", "text": "周报"}]))
+        for n in range(5):
+            (directory / f"foreign{n}.jsonl").write_text(user(other, "other") if n else "")
+        os.utime(path, (1, 1))
+        self.assertEqual(native.history("claude", self.cwd, 1), [dict(id="mine", title="周报", updated=1)])
+        with path.open("a") as f:
+            f.write('{"type":"custom-title","customTitle":"旧名"}\n')
+            f.write('{"type":"assistant"}\n' * 150)
+            f.write('{"type":"custom-title","customTitle":"新名"}\n{"type":')
+        self.assertEqual(native.history("claude", self.cwd, 1)[0]["title"], "新名")
+
     def item(self, kind, ident):
         return dict(kind=kind, native=ident, cwd=self.cwd, id="desk", title="original",
                     target="old", model="", state="ended")
