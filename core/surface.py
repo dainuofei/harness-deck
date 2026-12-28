@@ -16,11 +16,12 @@ APPROVAL = re.compile(
     r"yes,? (?:allow|proceed|and don.t ask)|approve\b|grant permission|"
     r"sign in (?:with|to)|log in (?:with|to)|enter (?:your )?(?:password|api key|verification code)|"
     r"是否(?:信任|允许|授权|确认执行)|允许本次|始终允许|确认执行|输入(?:密码|验证码))")
+RETRY = re.compile(r"^⚠ (?:Retrying in [^·]{1,20}|Retry due) · attempt (\d{1,6}) ·",re.I)
 FAILURES = (
     ("rate_limit", r"rate.?limit|too many requests|\b429\b|请求过于频繁"),
     ("quota", r"quota|insufficient (?:credit|balance)|billing limit|额度不足"),
     ("context", r"context (?:window|length|limit)|prompt (?:is )?too long|上下文.*(?:超|满)"),
-    ("network", r"connection (?:failed|closed|reset|refused)|timed? ?out|network error|disconnected|网络错误"),
+    ("network", r"connection (?:failed|closed|reset|refused)|ECONNRESET|ETIMEDOUT|timed? ?out|network error|disconnected|网络错误"),
     ("provider", r"api error|provider error|server error|\b5\d\d\b"),
 )
 
@@ -54,11 +55,14 @@ def startup_panel(kind, text, cursor_visible):
 def problem(text, state):
     """Text can explain an error, but never establish a successful turn or permit retry."""
     for s in reversed(visible(text.splitlines())[-10:]):
-        if state != "error" and not re.match(r"(?i)^(?:[✗✖⚠⎿!●•×]\s*)?(?:error\b|api error|failed\b|reconnecting|retrying|unexpected status|network error|rate limit|connection (?:failed|reset)|context (?:window|limit).*(?:full|exceed))",s):
+        retry=RETRY.match(s)
+        if retry and state!="busy": continue
+        if not retry and state != "error" and not re.match(r"(?i)^(?:[✗✖⚠⎿!●•×]\s*)?(?:error\b|api error|failed\b|reconnecting|retrying|unexpected status|network error|rate limit|connection (?:failed|reset)|context (?:window|limit).*(?:full|exceed))",s):
             continue
         for name, pattern in FAILURES:
             if re.search(pattern, s, re.I):
                 return name, s[:200]
+        if retry: return "provider",s[:200]
     return ("error", "") if state == "error" else (None, "")
 
 

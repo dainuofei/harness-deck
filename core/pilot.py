@@ -145,6 +145,8 @@ def digest(r, detail=True):
         if not out["status"]: del out["status"]
     reason,note=surface.problem(r["text"],r["state"])
     if reason: out["issue"]=reason
+    if r["kind"]=="opencode" and r["view"]=="terminal" and (retry:=surface.RETRY.match(note)):
+        out.update(retry_attempt=int(retry[1]),next="客户端正在自动重试，继续 wait，勿重发")
     if r["state"]=="idle" and r["view"]=="terminal" and not r.get("unresolved"):
         with contextlib.suppress(*ERRORS):
             limit=650 if detail else 160
@@ -193,7 +195,7 @@ def digest(r, detail=True):
     if not detail:
         for k in ("state_source","options","multi","first","selected","scope"):
             out.pop(k,None)
-        if not out.get("restored") and not out.get("paused_tasks"): out.pop("next",None)
+        if not any(out.get(k) for k in ("restored","paused_tasks","retry_attempt")): out.pop("next",None)
     return out
 
 

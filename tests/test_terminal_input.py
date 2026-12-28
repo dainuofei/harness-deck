@@ -66,6 +66,10 @@ class Signals(unittest.TestCase):
         self.assertEqual(frame["styles"][0],[0,10,"7"])
 
     def test_opencode_probes_only_current_session_and_never_replies(self):
+        due="⚠ Retry due · attempt 3 · Service temporarily busy"
+        self.assertEqual(surface.problem(due,"busy"),("provider",due))
+        self.assertEqual(surface.problem(due,"idle"),(None,""))
+        self.assertEqual(surface.problem("⚠ Retrying in 6s · attempt 4 · ECONNRESET","busy")[0],"network")
         item = dict(kind="opencode", native="ses_one", cwd="/")
         def result(sid):
             data = json.dumps({"data":[dict(sessionID=sid,id="id")]})

@@ -240,7 +240,7 @@ hd 识别到原生对话切换后会清空旧基线。增量快照可能含对�
 
 - `question`、`menu`、`attention`、`approval` 分别提示提问、菜单、其他交互和需要用户的确认。
 - `final` 有本轮原生最终答复。`idle` 只确认空闲，`aborted` 是已识别的中断。`human` 表示有人通过 hd 在窗口输入。如果同一次检查也有答复，先通知人工输入，继续等待可单独收取答复。直接从外部 tmux 输入只能按实际画面变化识别。
-- `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
+- `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。OpenCode 出现 `retry_attempt` 表示客户端正在自动重试，保留队列继续等待。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
 - `ended`、`removed`、`replaced`、`unavailable` 需核对目标或历史。`timeout` 退出码为 3。
 
 一个窗口在同一批里可以有多个事件，例如前项 `final` 和后项 `question`。Antigravity 在下一项运行时可以发出上一项的 `observed` 事件，窗口空闲时则用 `idle` 搭配 `phase=observed`。已收到 `idle` 的窗口可能稍后收到补齐的 `final`，预填下一轮草稿也不妨碍收取本轮结果。
