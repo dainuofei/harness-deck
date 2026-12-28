@@ -1,4 +1,4 @@
-"""A tmux control client for one focused terminal in the session browser."""
+"""A tmux control client per visible interactive terminal."""
 import contextlib
 import os
 import re
@@ -62,6 +62,31 @@ def input_start(raw, x, y, visible):
     return visible and x == 0 and not any(PROMPT.match(line) for line in rows[:y])
 
 
+def read_frames(panes):
+    """Capture matching cursor metadata and physical rows in one tmux round trip."""
+    args = []
+    for pane in panes:
+        target = pane.target + ':'
+        args.extend(('display-message', '-p', '-t', target,
+                     '#{pane_height} #{pane_dead} #{cursor_x} #{cursor_y} '
+                     '#{cursor_flag} #{keypad_cursor_flag} #{mouse_any_flag}',
+                     ';', 'capture-pane', '-p', '-e', '-N', '-t', target, ';'))
+    # The height comes from the same tmux command queue. Never split on a
+    # sentinel that a program inside the terminal could print.
+    data = e.tm(*args[:-1])
+    frames = {}
+    for pane in panes:
+        meta, _, data = data.partition('\n')
+        height, dead, x, y, visible, appkeys, mouse = map(int, meta.split())
+        rows = data.split('\n', height)
+        if len(rows) != height + 1:
+            raise e.Problem('终端画面不完整')
+        data = rows.pop()
+        if not dead:
+            frames[pane] = (x, y, visible, appkeys, mouse, '\n'.join(rows) + '\n')
+    return frames
+
+
 class Pane:
     def __init__(self, item, columns, rows):
         self.item = item
@@ -101,22 +126,21 @@ class Pane:
         # output directly into the user's terminal.
         return bool(os.read(self.fileno(), 65536))
 
-    def _read(self):
-        target = self.target + ':'
-        meta, _, raw = e.tm(
-            'display-message', '-p', '-t', target,
-            '#{pane_dead} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag} #{mouse_any_flag}',
-            ';', 'capture-pane', '-p', '-e', '-N', '-t', target).partition('\n')
-        dead, x, y, visible, appkeys, mouse = map(int, meta.split())
-        if dead:
+    def _read(self, frame=None):
+        single = frame is None
+        if single:
+            frame = read_frames([self]).get(self)
+        if frame is None:
             raise e.Problem('会话已结束')
+        x, y, visible, appkeys, mouse, raw = frame
         self.appkeys, self.mouse = bool(appkeys), bool(mouse)
-        self.at_start = input_start(raw, x, y, visible)
+        # Left is always native in a grid. Only the single view needs a probe.
+        self.at_start = single and input_start(raw, x, y, visible)
         self.position = (x, y, visible, self.at_start)
         return x, y, visible, raw
 
-    def snapshot(self, columns, rows):
-        x, y, visible, raw = self._read()
+    def snapshot(self, columns, rows, frame=None):
+        x, y, visible, raw = self._read(frame)
         self.left, self.top = max(0, x - columns + 1), max(0, y - rows + 1)
         self.cursor = (x - self.left, y - self.top) if visible else None
         return live_lines(raw, columns, rows, self.left, self.top)
@@ -149,7 +173,7 @@ class Pane:
                 break
             time.sleep(.025)
 
-    def write(self, data, *, raw=True, click=None):
+    def write(self, data, *, raw=True, click=None, guard=False):
         if self.appkeys and raw and data in (b'\x1b[A', b'\x1b[B', b'\x1b[C', b'\x1b[D'):
             data = b'\x1bO' + data[-1:]
         # Serialize just this write with hd send's paste + Enter. Focus never
@@ -162,11 +186,11 @@ class Pane:
         with e.locked():
             # A second view can switch conversations after attach, before
             # the input already queued for this selection reaches the tty.
-            if self.first_input:
+            if self.first_input or guard:
                 current = e.load(self.item['id'])
                 expected = e.destination(self.item)
                 e.check_destination(current, expected)
-                if current['kind'] == 'claude':
+                if self.first_input and current['kind'] == 'claude':
                     current = e.refresh_session(current, e.getpane(current), under_lock=True)
                     e.check_destination(current, expected)
                 self.first_input = False
@@ -174,6 +198,12 @@ class Pane:
                 e.paste(self.item, data, raw=raw)
                 if new_tab:
                     self.confirm_new_tab()
+            if guard and (observe or new_tab):
+                # Follow a conversation switch made by this input while we
+                # still hold the write lock. Never adopt a different terminal.
+                current = e.load(self.item['id'])
+                if current['target'] == self.item['target']:
+                    self.item = current
             if not raw and self.item['kind'] in ('codex', 'opencode', 'agy'):
                 # A bracketed paste and Enter can arrive in the same read.
                 # Keep only a short-lived fingerprint, never the draft.

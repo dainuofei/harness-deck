@@ -217,6 +217,8 @@ def _fit_height(rows, height):
 def _render(cells, columns, base):
     parts, active, used = [], '', 0
     for text, n, (style, _) in cells:
+        if used + n > columns:
+            break  # Another viewer may have resized this PTY beyond our right edge.
         if style != active:
             parts.append('\033[0;' + style + 'm' if style else RESET)
             active = style

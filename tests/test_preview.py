@@ -54,6 +54,7 @@ class PreviewTest(unittest.TestCase):
         raw = 'header\n\033[31m  一二三\n  \n\033[0m   > abc\n'
         self.assertEqual(plain(live_lines(raw, 8, 4)), ['header', '  一二三', '  ', '   > abc'])
         self.assertEqual(plain(live_lines(raw, 5, 3, left=3, top=1)), [' 二三', '', '> abc'])
+        self.assertEqual(plain(live_lines('ab中文\n123456', 3, 2)), ['ab', '123'])
 
     def test_painted_grid_at_multiple_sizes(self):
         # tmux carries SGR state across lines. The logo and box use different
