@@ -357,6 +357,70 @@ class TestScreen(unittest.TestCase):
         browser.event("esc")
         self.assertIn("h history", "\n".join(self.render(browser)))
 
+    def test_home_end_variants_and_small_launcher(self):
+        for pair in (b"\033[H\033[F", b"\033[1~\033[4~"):
+            self.assertEqual(list(Input().feed(pair)), ["home", "end"])
+            self.assertEqual(b"".join(Input(lambda: True).feed(pair)), pair)
+        b = Browser(picker="new")
+        b.index()
+        self.render(b, 34, 8)
+        b.event("end")
+        self.assertIsNone(b.event("right"))
+        self.assertIn("46 x 8", "".join(self.render(b, 34, 8)))
+        self.render(b, 46, 8)
+        self.assertEqual((b.selected,b.event("right")), ("+agy","open"))
+
+    @patch("screen.subprocess.run")
+    def test_drag_across_pages_preserves_output_and_never_writes_to_pane(self, run):
+        b = self.session_browser()
+        b.lines = ["line %02d" % i for i in range(60)]
+        self.render(b)
+        b.pane = Mock(mouse=True, item=b.shown[0])
+        b.event((0,35,34,b"M"))
+        for _ in range(5):
+            b.event((64,29,4,b"M"))
+        b.lines = ["new output"]
+        b.pane.cursor = None
+        b.pane.at_start = True
+        self.assertIn("line 14", self.render(b)[3])
+        b.event((0,29,4,b"m"))
+        self.assertEqual(run.call_args.kwargs["input"].decode().splitlines(),
+                         ["line %02d" % i for i in range(14,60)])
+        self.assertEqual(b.scroll, 0)
+        b.pane.write.assert_not_called()
+        b.event((0,35,34,b"M"))
+        b.event((64,29,4,b"M"))
+        b.event(b"\033")
+        b.event((0,29,4,b"m"))
+        run.assert_called_once()
+        b.pane.write.assert_not_called()
+
+    def test_scroll_uses_real_tmux_history_and_tracks_live_bottom(self):
+        e.init()
+        target = "hd-" + uuid.uuid4().hex
+        item = dict(id="backlog", target=target, kind="codex", title="log", native="", model="",
+                    cwd=str(e.ROOT), created=time.time()-5)
+        cmd = "import time; print(''.join(f'row-{n:03d}\\n' for n in range(180)),end='',flush=True); time.sleep(12)"
+        e.tm("new-session","-d","-s",target,"-x","80","-y","12",sys.executable,"-c",cmd)
+        e.save(item)
+        self.addCleanup(e.remove,"backlog")
+        self.assertEqual(e.wait(["backlog"],timeout=3,until="row-179")[0]["event"],"match")
+        b = Browser("backlog")
+        b.index()
+        self.render(b, 118, 15)
+        self.assertLessEqual(len(b.lines),12)
+        b.event("pgup")
+        shown = self.render(b, 118, 15)
+        self.assertIn("row-159",shown[3])
+        b.lines = ["later output"]
+        self.assertEqual(shown[3], self.render(b,118,15)[3])
+        for _ in range(20):
+            b.event("pgup")
+        self.assertIn("row-000",self.render(b,118,15)[3])
+        for _ in range(20):
+            b.event("pgdn")
+        self.assertIn("later output",self.render(b,118,15)[3])
+
     def test_columns(self):
         self.assertEqual(clip("任务Alpha", 6), "任务A…")
         lines = view_lines("  a\n\n\033[31m一二三\033[0m\n──────────\n  b", 5)

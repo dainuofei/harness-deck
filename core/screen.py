@@ -28,6 +28,7 @@ EXIT_WINDOW = 5.0
 EXIT_KEYS = (b'\x03', b'\x04', b'\033[99;5u', b'\033[100;5u', b'\033[27;5;99~', b'\033[27;5;100~')
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
+        b'\x1b[1~': 'home', b'\x1b[4~': 'end',
         b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
         b'\x1b[H': 'home', b'\x1b[F': 'end', b'\r': 'right', b'\n': 'right',
         b'\x03': 'ctrl-c', b'\x1b[99;5u': 'ctrl-c', b'\x1b[27;5;99~': 'ctrl-c',
@@ -192,7 +193,7 @@ class Browser:
         self.entries = []
         self.shown = []
         self.first = 0
-        self.scroll = 0
+        self.follow()
         self.frame = []
         self.cache = None
         self.recovery_reason = ''
@@ -241,6 +242,11 @@ class Browser:
                 entries = e.listing(True, targets=True)
                 if not entries:
                     self.query = None
+        if self.frozen is not None and not any(
+                i['id'] == self.selected and e.destination(i) == self.frozen_target for i in entries):
+            self.follow()
+            self.cache = None
+            self.next_frame = 0
         self.empty = not entries
         self.entries = entries or [dict(id='+' + k, title=NAMES[k], kind=k, cwd=os.getcwd(),
                                        state='new') for k in NAMES]
@@ -286,17 +292,87 @@ class Browser:
         e.check_destination(current, e.destination(item))
         self.pane = Pane(current, self.body_width, self.size[1] - 3)
         self.click = (0, -1)
-        self.scroll = self.next_frame = self.quit_until = 0
+        self.follow()
+        self.next_frame = self.quit_until = 0
         self.notice = ''
 
     def blur(self):
         self.exit_prefix = b''
-        self.drag = None
+        self.follow()
         self.copied_until = 0
         if self.pane:
             self.pane.close()
             self.pane = self.cache = None
             self.next_frame = self.next_index = 0
+
+    def follow(self):
+        self.drag = self.frozen = self.frozen_target = None
+        self.history_end = 0
+        self.history_anchor = None
+        self.scroll = 0
+
+    def freeze(self):
+        # Lines are replaced, not edited, by the renderer. Keep a private
+        # sequence for prepending history, independent of live redraws.
+        if self.frozen is None:
+            self.frozen = self.lines.copy()
+            self.frozen_target = e.destination(self.shown[self.pos])
+
+            try:
+                item = self.displayed_item()
+                target = '=' + item['target'] + ':'
+                self.history_end = int(e.tm('display-message', '-p', '-t', target, '#{history_size}'))
+                if self.shown[self.pos]['state'] == 'ended':
+                    self.history_end = max(0, self.history_end - e.EXIT_HISTORY)
+            except (e.Problem, OSError, ValueError):
+                self.history_end = 0
+
+    def earlier(self):
+        # Read one older page without including the live grid. Anchor to
+        # the captured history index so appended rows do not shift the page.
+        if not self.history_end:
+            return False
+        try:
+            item = self.displayed_item()
+            e.check_destination(item, self.frozen_target)
+            target = '=' + item['target'] + ':'
+            count = min(self.history_end, max(64, self.size[1]))
+            overlap = int(self.history_anchor is not None)
+            for _ in range(3):
+                size = int(e.tm('display-message', '-p', '-t', target, '#{history_size}'))
+                offset = size - self.history_end
+                if offset < overlap:
+                    break
+                current, _, raw = e.tm('display-message', '-p', '-t', target, '#{history_size}', ';',
+                                       'capture-pane', '-p', '-e', '-N', '-S', str(-offset-count),
+                                       '-E', str(-offset-1+overlap), '-t', target).partition('\n')
+                if int(current) != size:
+                    continue
+                chunk = raw.removesuffix('\n').split('\n')
+                if len(chunk) != count + overlap:
+                    break
+                if overlap and SGR.sub('', chunk.pop()) != self.history_anchor:
+                    break  # The buffer has rolled over. Never splice unrelated text.
+                self.history_anchor = SGR.sub('', chunk[0])
+                self.history_end -= count
+                self.frozen[:0] = view_lines('\n'.join(chunk)+'\n', self.body_width)
+                return True
+        except (e.Problem, OSError, ValueError):
+            pass
+        self.notice = 'History changed'
+        return False
+
+    def scroll_by(self, amount):
+        if self.empty or not self.selected:
+            return
+        self.freeze()
+        height = self.size[1] - 3
+        want = self.scroll + amount
+        while want > 0 and want + height > len(self.frozen) and self.earlier():
+            pass
+        self.scroll = max(0, min(len(self.frozen) - height, want))
+        if not self.scroll and not self.drag:
+            self.follow()
 
     def sample(self):
         if self.pane:
@@ -436,6 +512,8 @@ class Browser:
             k = i['kind']
             if time.monotonic() < self.copied_until:
                 hint_key = 'Copied'
+            elif self.scroll:
+                hint_key = '↑ History'
             elif self.pane:
                 hint_key = '← List' if self.pane.at_start else r'Ctrl+\ List'
             elif self.recovery_reason:
@@ -446,14 +524,19 @@ class Browser:
             path = clip(shortpath(i['cwd']), self.body_width - len(head) - len(hint_key) - 5)
             right[1] = (paint(hint_key, ACCENT if self.pane else 249, bool(self.pane)) +
                         paint('   ' + head, PALETTE[k], True) + paint('  ' + path, 244))
-            # Keep the exact rows under the mouse stable while new output arrives.
-            if not self.drag:
-                self.scroll = max(0, min(len(self.lines) - height, self.scroll))
-                finish = len(self.lines) - self.scroll
-                self.visible = self.lines[max(0, finish - height):finish]
+            source = self.frozen if self.frozen is not None else self.lines
+            finish = len(source) - self.scroll
+            self.visible = source[max(0, finish - height):finish]
             lines = self.visible
-            if self.drag and self.drag[1] is not None:
-                lines, _ = select_lines(lines, self.body_width, *self.drag)
+            if self.drag and self.drag[1] is not None and lines:
+                # Selection coordinates are relative to the document bottom.
+                # Highlight only the viewport, even for a long selection.
+                (top, x), (bottom, y) = sorted(self.drag)
+                offset = len(lines) + self.scroll
+                start = (top + offset, x) if top + offset >= 0 else (0, 0)
+                end = (bottom + offset, y) if bottom + offset < len(lines) else (len(lines)-1, self.body_width-1)
+                if start <= end:
+                    lines, _ = select_lines(lines, self.body_width, start, end)
             for y, line in enumerate(lines, 3):
                 right[y] = line
             if i['state'] == 'ended' and not lines:
@@ -466,7 +549,9 @@ class Browser:
     def draw(self):
         cols, rows = os.get_terminal_size()
         if self.size != (cols, rows):
-            self.drag = None
+            self.follow()
+            if self.notice.startswith('Resize to '):
+                self.notice = ''
             self.visible = []
             self.size = cols, rows
             self.frame = []
@@ -491,7 +576,7 @@ class Browser:
             footer = paint('/ ', ACCENT) + clip(self.query, limit) + paint('▏', ACCENT)
         self.too_small = cols < (LAUNCH_WIDTH + 4 if self.empty else 46) or rows < 8
         if self.too_small:
-            message = hint if pending else '  Resize terminal'
+            message = hint if pending else '  Resize terminal to 46 x 8'
             frame = [paint(clip(message, cols), 245) if y == min(1, rows - 1) else '' for y in range(rows)]
         elif self.empty:
             frame = self.launcher_frame(footer)
@@ -516,7 +601,9 @@ class Browser:
         self.frame = frame
 
     def copy(self, start, end):
-        _, text = select_lines(self.visible, self.body_width, start, end)
+        source = self.frozen
+        _, text = select_lines(source, self.body_width, (len(source)+start[0], start[1]),
+                               (len(source)+end[0], end[1]))
         if not text.strip():
             return
         try:
@@ -537,22 +624,35 @@ class Browser:
             else:
                 self.pane.write(data)
 
+    def point(self, point):
+        height = min(self.size[1] - 3, len(self.frozen))
+        return point[0] - height - self.scroll, point[1]
+
     def mouse(self, button, x, y, action):
         if self.too_small:
             return
         self.quit_until = 0
         row, col = y - 4, x - self.side - 4
         point = (max(0, min(row, self.size[1] - 4)), max(0, min(col, self.body_width - 1)))
+        if self.drag and button in (64, 65):
+            if action == b'M':
+                self.scroll_by(3 if button == 64 else -3)
+                self.drag = self.drag[0], self.point(point)
+            return
         if button & 32:  # Button motion, including drags that leave the pane.
             if self.drag and (button & 3) == 0:
-                self.drag = self.drag[0], point
+                self.drag = self.drag[0], self.point(point)
             return
         if self.drag and action == b'm' and (button & 3) == 0:
             start, moved = self.drag
             self.drag = None
-            if moved is not None or point != start:
-                self.copy(start, point)
+            end = self.point(point)
+            if moved is not None or end != start:
+                self.copy(start, end)
+                if self.pane or not self.scroll:
+                    self.follow()
                 return
+            self.follow()
             if not self.pane:
                 return 'open'
             # Only a click goes through to the native app. Send both halves
@@ -563,7 +663,8 @@ class Browser:
             return
         self.drag = None
         if button == 0 and not self.empty and self.selected and x > self.side + 1 and row >= 0:
-            self.drag = point, None
+            self.freeze()
+            self.drag = self.point(point), None
             return
         if self.pane:
             if x > self.side:
@@ -578,7 +679,7 @@ class Browser:
             return
         if button in (64, 65):
             if not self.empty and x > self.side:
-                self.scroll += 3 if button == 64 else -3
+                self.scroll_by(3 if button == 64 else -3)
             else:
                 self.choose(self.pos + (-1 if button == 64 else 1))
         elif button == 0:
@@ -602,12 +703,21 @@ class Browser:
                     return 'open'
 
     def event(self, key):
+        op = self.handle(key)
+        if op in ('open', 'new', 'history', 'actions') and self.size and (self.size[0] < 46 or self.size[1] < 8):
+            self.notice = 'Resize to 46 x 8 to continue'
+            return
+        return op
+
+    def handle(self, key):
         self.notice = ''
         self.copied_until = 0
         if isinstance(key, tuple):
             return self.mouse(*key)
         if self.drag:
             self.drag = None
+            if self.pane or not self.scroll:
+                self.follow()
             if key in ('esc', b'\033'):
                 return
         if self.picker and (key == 'ctrl-c' or self.query is None and key in ('esc', 'left')):
@@ -632,7 +742,7 @@ class Browser:
         elif key in ('home', 'end'):
             self.choose(0 if key == 'home' else -1)
         elif key in ('pgup', 'pgdn'):
-            self.scroll += (self.size[1] - 5) * (1 if key == 'pgup' else -1)
+            self.scroll_by((self.size[1] - 5) * (1 if key == 'pgup' else -1))
         elif key == 'right' and self.selected:
             return 'open'
         elif self.query is not None:
