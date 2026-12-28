@@ -253,6 +253,11 @@ class Activity(unittest.TestCase):
                         dict(timestamp=3100,type="user",rowSource="local",message=dict(content="cancelled")),
                         dict(timestamp=3200,type="user",promptSource="system",message=dict(content="background"))]:
                 f.write(json.dumps(row)+"\n")
+        self.i.update(screen_input=1,human_input=1)
+        e.save(self.i)
+        notice=pilot.event(frame,0,"lead")
+        self.assertEqual((notice["event"],notice["final"]),("human",False))
+        self.assertNotIn("new",notice["text"])
         result=pilot.event(frame,0,"lead")
         self.assertEqual(native.busy_receipt(self.i,"adjust"),"accepted")
         self.assertEqual((result["event"],result["text"],result["draft"]),("final","new",True))

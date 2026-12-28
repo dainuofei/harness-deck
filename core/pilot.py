@@ -507,6 +507,12 @@ def event(r, stall, name, *, immediate=False):
                 rec["finished"]=turn
         if cause or rec!=past:
             save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
+    if cause=="human":
+        # Input and completion can arrive in the same poll. Keep the answer
+        # pending for its own event; never deliver it as part of this notice.
+        notice={k:r[k] for k in ("id","kind","state","state_source","scope","rev","view","draft") if k in r}
+        if e.task_id(i): notice["task"]=e.task_id(i)
+        return dict(notice,event=cause,final=False,next="inspect "+key,text="检测到人工输入，请核对当前窗口")
     if cause:
         return dict(report or digest(r),event=cause)
 
