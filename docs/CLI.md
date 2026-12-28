@@ -13,8 +13,8 @@
 ```sh
 hd new codex install --task '只读核对 README 里的安装步骤，找出缺少的依赖。' --json
 hd new codex keys --task '只读对照源码，查一下 README 里的快捷键。' --json
-hd read install keys -n 16 --json
-hd wait install keys --any --until-idle --timeout 30 --json
+hd inspect --json
+hd wait --any --timeout 30 --json
 ```
 
 如果 `keys` 先停下来，可能看到这样的返回值。`rev` 是当时的画面版本，每次以实际输出为准。
@@ -25,10 +25,10 @@ hd wait install keys --any --until-idle --timeout 30 --json
 
 ```sh
 hd result keys --json
-hd wait install --until-idle --timeout 30 --json
+hd wait --any --timeout 30 --json
 ```
 
-**下次只等还没处理的会话。** 如果继续把已经空闲的 `keys` 传给 `--any`，它可能立刻再次返回。遇到 `attention`、`error` 或 `timeout`，先用 `hd read ID` 看画面，再决定该等、该处理提示，还是该检查输出文件。
+项目事件会自动去重，可继续 `wait --any`。只关心两个窗口用 `hd wait install keys --events`。旧式条件等待 `hd wait install keys --any --until-idle` 会重复报告已经空闲的窗口。
 
 ## 命令速查
 
@@ -43,7 +43,9 @@ hd wait install --until-idle --timeout 30 --json
 | 等待一个或多个会话 | [`hd wait`](#等待事件) |
 | 读取本轮回复或回看上轮 | [`hd result`](#核对回复) |
 | 发消息、按键或中断 | [`hd send`、`hd key`、`hd interrupt`](#发送和打断) |
-| 看焦点、高亮和原生问题 | [`hd read --screen`](#主控问答) |
+| 项目概况、原生问答、菜单 | [`hd inspect`、`choose`、`answer`、`menu`、`back`](#主控问答) |
+| 运行中补充、排队、暂存 | [`hd steer`、`queue`、`draft`](#发送和打断) |
+| 失败重试、恢复已退出窗口 | [`hd retry`、`reopen`](#发送和打断) |
 | 操作原生终端 | [`hd key`、`type`、`paste`、`mouse`、`resize`](#操作原生终端) |
 | 结束会话并移除登记 | [`hd close ID --yes`](#结束会话) |
 
@@ -75,18 +77,35 @@ hd history codex --cwd "$PWD" -n 12 --json
 printf '%s\n' '只读核对安装步骤。' | hd new codex setup --task - --json
 ```
 
-`hd new … --task -` 和 `hd send ID -` 从标准输入读正文，默认去掉末尾一个 LF 或 CRLF。加 `--keep-eol` 保留全部尾换行。CRLF 和 CR 都会转成 LF。最终正文最多 100000 个 UTF-8 字节。显式空任务、全空白或含不允许的终端控制字符会被拒绝。
+`hd new … --task -` 和 `hd send ID -` 从标准输入读正文，默认去掉末尾一个 LF 或 CRLF。加 `--keep-eol` 保留全部尾换行。CRLF 和 CR 都会转成 LF。内联正文最多 100000 个 UTF-8 字节。空白消息和终端控制字符不能直接输入。
+
+### 传文件和长任务
+
+```sh
+hd new codex check --task '按样例检查说明' --file '样例 1.json' --file ./界面.png
+hd send check --via-file - < task.md
+```
+
+`new`、`send`、`steer`、`queue`、`draft` 都支持重复的 `--file`。按主控工作目录核对文件，发送绝对路径。图片也一样，是否能读由客户端、模型及目录权限决定。不会复制或上传附件。
+
+超过两行，或连同路径超过 480 字节（OpenCode 为 196）的正文默认写进 `/tmp/hdeck-*/task.txt`。路径列表过长时另写 `files.json`。返回值的 `message_file` 和 `file_list` 给出位置。目录仅当前用户可访问，等会话用完后自行清理。`--via-file` 强制写文件，`--inline` 强制直接粘贴。原生客户端可能折叠长粘贴，无法核对时 hd 会停在草稿。
 
 ## 主控问答
 
-用 `$harness-deck` 派任务，四种客户端都照常使用自己的提问界面。主控在原窗口读题、作答、检查结果。与其余任务无关的问题可以留在原窗口等你决定。一次询问合并多个窗口的共同决定，收到答复后按各自界面里的选项含义分别操作。
-
 ```sh
-hd wait fix check --any --until-idle --timeout 10 --json
-hd read fix check --screen --json
+hd inspect --json                     # 项目概况
+hd wait --any --timeout 30 --json     # 已带题目和选项
+hd inspect fix --json                 # 一个窗口的详细现场
+hd choose fix JSON                    # 按选项名称，或按显示编号
+hd choose check 北京 成都              # 多选题一次给全
+hd answer review 杭州                  # 自定义答案
 ```
 
-`attention` 提醒主控查看现场。Codex 的同步提问按调用 ID 跟踪，异步提问按带问题的原生消息跟踪。看到 `⇧← to answer` 时先用 `S-Left` 展开，再核对选项。Claude Code 提供会话等待状态，OpenCode 可以查询当前会话的待处理表单和权限请求，Antigravity 提供等待步骤标记。部分弹窗只有终端模式或光标发生变化。遇到超时、状态不明、普通回复里有提问时也要核对现场。hd 不根据屏幕文案猜选项或自动按键。
+例子中的选择针对不同问题。先核对 `question`、`options`、`selected` 和 `checked`。`choose` 会按当前高亮移动，逐步核对题目和选项。`--mark` 只定位或勾选。Codex 的待答题会自动展开。`answer` 可填写普通单选题的自定义项，也可回复已回到空闲聊天框的问题。多页表单逐题处理，返回汇总页时核对后再 `hd key ID Enter`。题目、任务、焦点或人工输入变化时重新 `inspect`，别照抄旧编号。
+
+`hd menu ID model` 打开模型选择，`effort` 定位推理强度，`mode` 定位计划模式或代理选择，`new` 定位本窗口新对话，`sessions` 和 `resume` 查原生历史，`commands` 查命令，`context` 和 `status` 查客户端信息。会直接切换计划模式或清空对话的命令默认只定位，显式 `--apply` 才提交。`hd back ID` 退一层。客户端没有对应项时停下。Claude 显示仅本会话快捷键时 `choose` 优先使用它。其他客户端可能保存默认值，查看时只导航、退出。
+
+先看 `inspect` 的 `view` 和 `next`。识别不足时用 `hd read ID --screen --json` 查看完整终端文字。登录、凭据、授权和危险操作确认交给用户。菜单识别依赖原生界面，即使没有识别出审批也要核对实际含义。
 
 `--screen` 只读当前完整窗格，保留物理行。它不读取历史或写增量快照。每个结果包含以下信息。
 
@@ -99,18 +118,11 @@ hd read fix check --screen --json
 | `request` | Codex 或 OpenCode 已识别的 `form`，或 OpenCode 的 `permission`。空值仅表示没有取得这个信号 |
 | `bracketed`、`mouse` | 客户端当前是否启用括号粘贴、原生鼠标事件 |
 
-例如，确认需要下移一项时，把刚读到的版本代入 `rev`，执行以下命令。
-
-```sh
-hd key fix Down --if-rev "$rev"
-hd read fix --screen --json
-```
-
-多选可用 `Space`，界面支持数字快捷键时可传 `0` 到 `9`。每次操作后重读，核对选项或当前文本框，再用新版本单独按 `Enter`。操作成功仅说明已经投递，仍要核对界面是否继续。登录、密码和授权留给用户。hd 会拦截已识别的 OpenCode 权限请求，其他界面的含义由主控判断。
-
 ## 操作原生终端
 
-下面每行是独立示例。先用 `hd read fix --screen --json` 看清焦点，把刚读到的 `rev` 填入 `$rev`。每次操作都会消耗版本，即使画面没变。比如快捷键是 Ctrl+X 后接 m，先按 `C-x`，确认仍处在同一个菜单，再用新版本按 `m`。
+`hd key fix Down` 等单步操作自动取版本、投递、短暂等待重绘并返回新现场。`feedback=redrawn` 说明看到了变化，`unchanged` 表示没有看到变化，`interrupted` 表示操作期间目标或输入发生变化，`unknown` 表示回读失败。都不证明模型已经完成。单次只发送一个键，避免连续操作落在新弹窗上。
+
+以下示例使用可选的严格保护。`$rev` 取自 `inspect` 或 `read --screen` 的 `screen-` 版本，一次输入后失效。省略 `--if-rev` 时，工具会在操作时复核现场，对话框先 `inspect`。
 
 | 示例 | 动作 |
 | --- | --- |
@@ -187,6 +199,16 @@ hd 识别到原生对话切换后会清空旧基线。增量快照可能含对�
 
 ## 等待事件
 
+`hd wait --any` 观察当前项目，返回首次命中的整批事件。`hd wait fix check --events` 限定窗口。首次调用可能读到已完成任务。每个观察者只收到一次同一变化，`inspect` 不消费事件。多个主控分别设置 `HDECK_READER`，默认 `lead`。`--reader` 只覆盖本次事件读取。
+
+- `question`、`menu`、`attention`、`approval` 分别提示提问、菜单、其他交互和需要用户的确认。
+- `final` 有本轮原生最终答复。`idle` 只确认空闲，`aborted` 是已识别的中断。`human` 表示有人通过 hd 在窗口输入。直接从外部 tmux 输入只能按实际画面变化识别。
+- `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
+- `ended`、`removed`、`replaced`、`unavailable` 需核对目标或历史。`timeout` 退出码为 3。
+
+下面是旧式条件等待。显式提供窗口且省略 `--events` 时使用，适合等待某行文字或核对界面变化。
+
+
 ```sh
 hd wait install keys --any --until-idle --timeout 30 --json
 hd wait review --until 'Tests passed' --timeout 60 --json
@@ -234,7 +256,20 @@ hd result review --previous --json
 
 ## 发送和打断
 
-人和脚本共享同一个输入框。发送前先运行 `hd read review --json`，核对目标、正文、`ready` 和 `draft`，把这次读到的 `rev` 传给 `--if-rev`。例如，假设这次返回的版本是 `28afa30e7a11`。
+人和脚本共享同一个输入框。`send` 在空闲时提交。`draft` 核对回显后停在输入框。`steer` 和 `queue` 要求已确认正在生成。
+
+| 客户端 | `steer` 补充当前工作 | `queue` 原生排队 |
+| --- | --- | --- |
+| Codex | Enter | 有排队提示时按 Tab |
+| Claude Code | Enter 后核对本条排队提示，再按 Ctrl+X Ctrl+S | Enter |
+| OpenCode | Enter | Ctrl+X Enter |
+| Antigravity | Enter 后核对本条排队提示，再按 Alt+M | Enter |
+
+`delivery=queued` 表示已在界面核对排队提示。`queue_requested` 和 `steer_requested` 表示发出对应按键。`queued_or_consumed` 表示已按回车但无法确认能单独提前发送。原生队列可能在工具运行中处理消息。依赖前一任务结果时先核实产物。
+
+`hd retry ID` 仅在已观察现场、原生失败状态和当前任务指纹可核对时重发。先确认重复执行不会产生副作用。`hd reopen ID` 只恢复已经退出且能核对历史的会话，无法还原未送出的草稿。
+
+需要严格绑定旧观察时，先运行 `hd read review --json`，核对目标、正文、`ready` 和 `draft`，把本次 `rev` 传给 `--if-rev`。例如，假设这次返回的版本是 `28afa30e7a11`。
 
 ```sh
 hd send review '只复查刚才提到的第二步。' --if-rev 28afa30e7a11 --json
@@ -244,10 +279,10 @@ hd send review '只复查刚才提到的第二步。' --if-rev 28afa30e7a11 --js
 
 - **追问**　`hd send` 默认拒绝向正在生成、已发现草稿或需要人工确认的会话发送。已观察到本轮任务但无法确认停止时，也会暂停发送。
 - **提交**　`send` 和 `new --task` 在粘贴后复查目标、状态、焦点和输入回显。遇到弹窗、长文被折叠或回显难以辨认时，可能返回 `pasted=true, submitted=false`。保留现场，重新读屏，确认无误后单独按键。不要重复粘贴。
-- **排队**　`--queue` 允许在生成时追加输入。Codex 粘贴后显示 `tab to queue` 时用 Tab 排队，仍忙且无法确认快捷键时停在草稿。已空闲或其他客户端用 Enter，行为取决于原生界面。
+- **兼容写法**　`send --queue` 允许在生成时追加输入。Codex 粘贴后显示 `tab to queue` 时用 Tab 排队，仍忙且无法确认快捷键时停在草稿。已空闲或其他客户端用 Enter，行为取决于原生界面。
 - **斜杠命令**　`/models` 等本地命令可以打开菜单。hd 等待原生消息确认新轮次。关闭菜单后可以回到原对话。`/new` 等切换对话的命令仍按客户端规则处理。
-- **按键**　`hd key ID Up` 等命令支持 `--if-rev`。可用按键见 `hd key --help`。等待交互时普通按键只允许 `Escape` 和 `C-c`。原生答疑要用[完整画面版本](#主控问答)逐键操作。
-- **中断**　`hd interrupt ID` 支持 `--if-rev`，只发一次 Escape。部分客户端需要再次确认，先看界面再决定下一步。
+- **按键**　`hd key ID Up` 等命令支持 `--if-rev`。可用按键见 `hd key --help`。普通 `read` 的旧式版本不适合答题，请用 `inspect` 或 `read --screen`。
+- **中断**　`hd interrupt ID` 支持 `--if-rev`，使用 Escape 中断。OpenCode 同一任务仍明确提示二次中断时会再按一次。返回后检查客户端是否已停止，后台进程可能仍在运行。
 
 ## 结束会话
 
