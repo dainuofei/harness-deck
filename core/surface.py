@@ -123,6 +123,13 @@ def overlay(info,lines):
     searching=info["cursor"]["visible"]
     styles={(row,col):style for row,col,style in info["styles"]}
     if not searching:
+        # The read-only status dialog is centered, with the underlying chat
+        # visible on both sides. Its title starts one cell left of a picker.
+        left=info.get("cols",0)//2-30
+        for j,line in enumerate(lines):
+            if ("Status" in line and all((j,left+offset) in styles for offset in (0,3,54,60))
+                    and re.search(r"\bStatus +esc\b",line)):
+                return dict(view="menu",question="Status")
         x=info.get("cols",0)//2-26
         y=next((j for j,line in enumerate(lines) if "Select variant" in line and (j,x) in styles),-1)
     if not 0<=y<len(lines) or x<3: return None
@@ -183,6 +190,9 @@ def panel(info):
     attention = info["state"]=="attention"
     if info["request"]=="permission" or (attention and any(APPROVAL.match(s) for s in tail)):
         return dict(view="approval")
+    if (kind=="claude" and not info["cursor"]["visible"] and "←/→ to switch" in foot
+            and "esc to close" in foot and any(re.match(r"Settings +Status +Config +Usage\b",s) for s in clean)):
+        return dict(view="menu",question="Settings")
     if ("esc close" in foot and not info["cursor"]["visible"]
             and (kind=="agy" and "└ Context Usage" in clean or kind=="codex" and "usage settings" in foot)):
         return dict(view="menu",question="Context")
@@ -299,7 +309,7 @@ def context(info):
     """Extract only a native usage readout. Percent can mean remaining or used."""
     pattern={
         "codex":r"Context window:\s*(?:\[[█░ ]+\]\s*)?([0-9.]+% left[^\n]*)",
-        "opencode":r"([\d.]+[kKmM]? \([\d.]+%\))\s+ctrl\+p commands",
+        "opencode":r"([\d.]+[kKmM]? \([\d.]+%\))(?: +· +[\d.]+% cache)? +ctrl\+p commands",
         "claude":r"([\d.]+[kKmM]?/[\d.]+[kKmM]? tokens \([\d.]+%\))",
         "agy":r"([\d.]+[kKmM]?/[\d.]+[kKmM]? tokens \([\d.]+%\))",
     }

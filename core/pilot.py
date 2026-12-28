@@ -660,7 +660,14 @@ def menu(key,topic,expected=None,*,apply=False):
     if topic=="commands" and kind=="opencode":
         return feedback(r,controls.act(key,r["rev"],keys=["C-p"]))
     if kind=="opencode" and topic=="context":
-        return response(r,context=surface.context(r) or "unknown")
+        return response(r,context=surface.context(r) or "unknown",feedback="read",text="")
+    if kind=="agy" and topic=="status":
+        # /statusline toggles a preference. Inspect the existing footer only.
+        lines=surface.visible(r["text"].splitlines())
+        footer=lines[-1] if lines else ""
+        match=re.fullmatch(r"\? for shortcuts\s+(.+)",footer)
+        if not match: stop(r,"未看到原生状态栏，未更改设置")
+        return response(r,status=[match[1]],feedback="read",text="")
     slug="" if topic=="commands" else MENUS[kind].get(topic)
     if slug is None: stop(r,"该客户端没有对应的已核实菜单，请用 commands")
     typed,change=act(r,text="/"+slug,literal=True)
