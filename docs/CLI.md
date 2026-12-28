@@ -43,7 +43,8 @@ hd wait install --until-idle --timeout 30 --json
 | 等待一个或多个会话 | [`hd wait`](#等待事件) |
 | 读取本轮回复或回看上轮 | [`hd result`](#核对回复) |
 | 发消息、按键或中断 | [`hd send`、`hd key`、`hd interrupt`](#发送和打断) |
-| 在原生界面答疑 | [`hd read --screen`、`hd key`、`hd paste`](#主控问答) |
+| 看焦点、高亮和原生问题 | [`hd read --screen`](#主控问答) |
+| 操作原生终端 | [`hd key`、`type`、`paste`、`mouse`、`resize`](#操作原生终端) |
 | 结束会话并移除登记 | [`hd close ID --yes`](#结束会话) |
 
 ## 创建和恢复
@@ -85,7 +86,7 @@ hd wait fix check --any --until-idle --timeout 10 --json
 hd read fix check --screen --json
 ```
 
-`attention` 提醒主控查看现场。Codex 在原生记录中发布 `request_user_input` 调用时，hd 按调用 ID 跟踪它是否已返回。Claude Code 提供会话等待状态，OpenCode 可以查询当前会话的待处理表单和权限请求，Antigravity 提供等待步骤标记。部分弹窗只有终端模式或光标发生变化。遇到超时、状态不明、普通回复里有提问时也要核对现场。hd 不根据屏幕文案猜选项或自动按键。
+`attention` 提醒主控查看现场。Codex 的同步提问按调用 ID 跟踪，异步提问按带问题的原生消息跟踪。看到 `⇧← to answer` 时先用 `S-Left` 展开，再核对选项。Claude Code 提供会话等待状态，OpenCode 可以查询当前会话的待处理表单和权限请求，Antigravity 提供等待步骤标记。部分弹窗只有终端模式或光标发生变化。遇到超时、状态不明、普通回复里有提问时也要核对现场。hd 不根据屏幕文案猜选项或自动按键。
 
 `--screen` 只读当前完整窗格，保留物理行。它不读取历史或写增量快照。每个结果包含以下信息。
 
@@ -93,9 +94,10 @@ hd read fix check --screen --json
 | --- | --- |
 | `text`、`styles` | 画面正文和每行的样式变化。`[行, 列, SGR]` 从零开始，以终端单元格计数。每行从默认样式开始，空串恢复默认样式。用颜色、反显和正文一起判断选中项 |
 | `cursor`、`cols`、`rows` | 光标位置、是否可见和窗格尺寸。左上角坐标是 `(0,0)` |
-| `scope` | 窗口、已关联的原生对话、任务和已确认的 OpenCode 请求。用户答复后重读比对，再核对具体问题 |
-| `rev` | 这次完整画面的操作版本。文本、样式、光标、任务、请求或状态变动都能使其失效 |
-| `request` | OpenCode 能确认的 `form` 或 `permission`。空值仅表示没有取得这个信号 |
+| `scope` | 窗口、已关联的原生对话、任务、hd 里人的输入和已确认的 Codex 或 OpenCode 请求。用户答复后重读比对，再核对具体问题 |
+| `rev` | 单次操作版本。保护目标、输入框、样式、高亮、光标、请求和状态。忽略部分已识别的计时和动画，返回的画面仍保留这些细节 |
+| `request` | Codex 或 OpenCode 已识别的 `form`，或 OpenCode 的 `permission`。空值仅表示没有取得这个信号 |
+| `bracketed`、`mouse` | 客户端当前是否启用括号粘贴、原生鼠标事件 |
 
 例如，确认需要下移一项时，把刚读到的版本代入 `rev`，执行以下命令。
 
@@ -104,9 +106,22 @@ hd key fix Down --if-rev "$rev"
 hd read fix --screen --json
 ```
 
-每次只发一个键，再读屏检查焦点、选项或下一题。多选可用 `Space`，界面支持数字快捷键时可传 `0` 到 `9`。明确是空白文本框时，可用 `hd paste fix '答复内容' --if-rev "$rev"` 粘贴一行文字。它要求终端已开启括号粘贴，拒绝换行和制表符，不自动提交。重读并确认无误后，才用新版本单独按 `Enter`。操作成功仅说明已经投递，仍要核对界面是否继续。
+多选可用 `Space`，界面支持数字快捷键时可传 `0` 到 `9`。每次操作后重读，核对选项或当前文本框，再用新版本单独按 `Enter`。操作成功仅说明已经投递，仍要核对界面是否继续。登录、密码和授权留给用户。hd 会拦截已识别的 OpenCode 权限请求，其他界面的含义由主控判断。
 
-`--screen` 的版本仅用于 `key` 和 `paste`，每个版本最多用一次。画面变化、用户接手、原任务更换、交互含义不清时停下核对。登录、密码和授权留给用户。hd 会拦截已识别的 OpenCode 权限请求，其他界面的含义由主控判断。主控停止后 hd 不会自己作答。
+## 操作原生终端
+
+下面每行是独立示例。先用 `hd read fix --screen --json` 看清焦点，把刚读到的 `rev` 填入 `$rev`。每次操作都会消耗版本，即使画面没变。比如快捷键是 Ctrl+X 后接 m，先按 `C-x`，确认仍处在同一个菜单，再用新版本按 `m`。
+
+| 示例 | 动作 |
+| --- | --- |
+| `hd key fix '?' --if-rev "$rev"` | 真实字符键，可能触发帮助。也可用 `C-p`、`M-,`、`S-Left`、`F1` 到 `F24` 等，具体响应取决于客户端和终端键盘协议 |
+| `hd type fix 'abc' --if-rev "$rev"` | 直接输入可打印字符，可触发快捷键。输入正文优先用 `paste` |
+| `hd paste fix '答复内容' --if-rev "$rev"` | 需要 `bracketed=true`。默认单行，粘贴后停下，不按回车 |
+| `hd paste fix - --multiline --if-rev "$rev" < draft.txt` | 输入多行草稿，允许制表符。加 `--keep-eol` 保留管道末尾换行 |
+| `hd mouse fix click 12 4 --if-rev "$rev"` | 需要 `mouse=true`。按终端单元格从零数列和行。另有 `middle` 和 `right` |
+| `hd mouse fix drag 3 4 --to 9 7 --if-rev "$rev"` | 交给原生界面处理拖动。与 hd 外层拖选复制的作用不同 |
+| `hd mouse fix scroll-down 55 18 --count 2 --if-rev "$rev"` | 在指定位置向下滚两次，可换 `scroll-up`。不支持鼠标时用键盘或 `read --history` |
+| `hd resize fix 122 38 --if-rev "$rev"` | 固定列数和行数。重新读屏后可用 `hd resize fix --auto --if-rev "$rev"` 恢复自动调整 |
 
 ## 读取终端
 
@@ -187,7 +202,15 @@ hd wait review --idle 3 --timeout 15 --json
 | 不指定上面两项 | `quiet` | 客户端未显示忙碌或启动中，终端已启用粘贴且画面保持稳定。`--idle` 默认 3 秒 |
 | 所有模式 | `attention`、`error`、`ended`、`timeout` | 分别检查交互提示、错误、退出或超时 |
 
-`--until` 和 `--until-idle` 不能同时使用。`--after` 可以传入 `send` 返回的 `before`，要求观察到不同的画面版本才报告满足条件。交互、报错和退出仍会提前报告。旧版 `before` 仍可用于 `wait --after`，发消息时请重新取 `rev`。
+`--until`、`--until-idle` 和 `--changed` 三选一。`--after` 可以传入 `send` 返回的 `before`，要求观察到不同的画面版本才报告满足条件。交互、报错和退出仍会提前报告。
+
+只关心变化时，用每个窗口自己的 `rev` 等下一次操作版本变化，普通读屏和 `--screen` 都可用。`--changed` 需要每窗一个基线。单窗可以直接传 `--after "$rev"`。
+
+```sh
+hd wait fix check --any --changed --after "fix=$fix_rev" --after "check=$check_rev" --timeout 10 --json
+```
+
+命中后会返回 `changed`，或新的 `attention`、`error`、`ended`。同一版的旧空闲和旧提问不会重复唤醒。输入也会改变版本，收到事件后要读屏核对。
 
 默认等所有指定会话。`--any` 会返回首次命中的那轮采样中**所有命中项**，同轮按参数顺序排列，无法据此判断谁实际先完成。默认超时 90 秒。`--timeout 0` 对每个目标立即检查一次。正数超时只接受期限内观测到的事件。
 
@@ -220,13 +243,15 @@ hd send review '只复查刚才提到的第二步。' --if-rev 28afa30e7a11 --js
 画面变化、原终端被替换或识别到对话切换时，旧版本会被拒绝。重新读屏判断，避免直接重发。`draft=true` 或无法确认草稿状态时先别输入。Claude Code 的纯空格草稿有时看起来和空框一样，遇到这种情况，发送前可能用 End 探测，发现空格后用 Home 还原并停止发送。
 
 - **追问**　`hd send` 默认拒绝向正在生成、已发现草稿或需要人工确认的会话发送。已观察到本轮任务但无法确认停止时，也会暂停发送。
-- **排队**　`--queue` 允许在生成时追加输入，仍检查草稿和确认提示。Codex 粘贴后显示 `tab to queue` 时会用 Tab 排到下一轮。其他情况用 Enter，具体行为取决于客户端。
+- **提交**　`send` 和 `new --task` 在粘贴后复查目标、状态、焦点和输入回显。遇到弹窗、长文被折叠或回显难以辨认时，可能返回 `pasted=true, submitted=false`。保留现场，重新读屏，确认无误后单独按键。不要重复粘贴。
+- **排队**　`--queue` 允许在生成时追加输入。Codex 粘贴后显示 `tab to queue` 时用 Tab 排队，仍忙且无法确认快捷键时停在草稿。已空闲或其他客户端用 Enter，行为取决于原生界面。
+- **斜杠命令**　`/models` 等本地命令可以打开菜单。hd 等待原生消息确认新轮次。关闭菜单后可以回到原对话。`/new` 等切换对话的命令仍按客户端规则处理。
 - **按键**　`hd key ID Up` 等命令支持 `--if-rev`。可用按键见 `hd key --help`。等待交互时普通按键只允许 `Escape` 和 `C-c`。原生答疑要用[完整画面版本](#主控问答)逐键操作。
 - **中断**　`hd interrupt ID` 支持 `--if-rev`，只发一次 Escape。部分客户端需要再次确认，先看界面再决定下一步。
 
 ## 结束会话
 
-`hd close ID --yes` 会结束当前目录中这个 ID 所指的会话，断开所有视图并丢弃未提交的草稿。它保留已保存的原生历史。只想关掉界面时，回到左侧列表，连按两次 `Ctrl+C` 即可。
+`hd close ID --yes --if-rev "$rev"` 使用普通 `read` 的版本核对目标，结束会话、断开所有视图并丢弃未提交的草稿。省略 `--if-rev` 时只针对执行命令时这个 ID 所指的会话。已保存的原生历史会保留。只想关掉界面时，回到左侧列表，连按两次 `Ctrl+C` 即可。
 
 ## 退出码
 

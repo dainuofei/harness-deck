@@ -45,11 +45,21 @@ hd result review --json  # 假设 review 先回话
 - **读屏**　`ready` 只描述输入框。`generation=unknown` 且 `busy_seen=true` 时，生成提示可能被遮住。`hd read fix --delta --reader lead` 可看增量，有删除或截断时去掉增量参数补读。
 - **核对回复**　画面安静或输入回显都不能证明任务完成。看 `result` 的 `phase` 区分 `pending`、`progress` 和 `final`。`source=screen` 可能混入旧答，必要时用 `hd read review --history 200 -n 80` 补看。`--previous` 只用于回看上轮。
 
-人和 AI 共用输入框。发消息、按键或打断前，重读目标会话，发送或打断用常规读屏版本，操作原生表单用 `--screen` 版本，配合 `--if-rev`。聊天框有草稿或草稿状态不明时先别输入。画面变化、用户下了新指令或版本不符时，重新判断，别清空草稿或自动重发。
+人和 AI 共用输入框。发消息或打断前用普通 `read`，操作原生界面用 `read --screen`，配合 `--if-rev`。聊天框已有他人草稿或草稿状态不明时先别输入。画面变化、用户下了新指令或版本不符时，重新判断，别清空草稿或自动重发。
 
 ```sh
 hd read fix --json  # 核对后取这次的 rev
 hd send fix '两次复现时都在生成中切换了会话。' --if-rev "$rev"
 ```
 
-`hd close` 会断开该会话的所有窗口，未提交的草稿会丢失。其他操作见 `hd --help` 和 `hd <命令> --help`。
+`send` 在粘贴后复查回显和焦点。若返回 `pasted=true, submitted=false`，先读屏核对已经输入的文字，别再粘一次。关闭会话用 `hd close ID --yes --if-rev "$rev"`，取普通读屏版本，未提交的草稿会丢失。
+
+## 像人一样用终端
+
+看原生界面提示决定按什么。以下操作都加 `--if-rev "$rev"`，每次只做一个动作，再用 `hd read ID --screen --json` 取新版本。
+
+- `hd key ID '?'` 会触发字符快捷键。也可用 `C-p`、`M-,`、`S-Left`、`F3` 等。前缀键分开按。比如 Codex 显示 `⇧← to answer` 时按 `S-Left` 展开问题，重读后再选。
+- `hd type ID 'abc'` 直接输入可打印字符，可能触发快捷键。正文用 `hd paste ID '文字'`，多行草稿加 `--multiline`。按 `Enter` 前确认焦点和内容。操作斜杠菜单后看界面是否已经回到聊天框。
+- `mouse=true` 时可用 `hd mouse ID click X Y` 或 `hd mouse ID scroll-down X Y --count 2`，列和行从零开始。必要时用 `hd resize ID 122 38` 调整尺寸，结束后用 `hd resize ID --auto` 恢复。
+
+只等发生变化的窗口时，保存各自的版本，用 `hd wait fix review --any --changed --after "fix=$a" --after "review=$b" --timeout 10 --json`。命中后重读对应窗口。其他操作见 `hd <命令> --help`。
