@@ -101,6 +101,7 @@ def digest(r, detail=True):
         "styles","text","cursor","pane","bracketed","mouse","sgr_mouse","appkeys","alternate","unresolved","cols","rows")}
     i=r["_item"]
     lines=surface.visible(r["text"].splitlines())
+    if e.task_id(i): out["task"]=e.task_id(i)
     if r.get("unresolved"): out["unresolved"]=True
     if r.get("view")=="approval":
         out["next"]="需要用户在原生窗口处理"
@@ -128,8 +129,10 @@ def digest(r, detail=True):
                        truncated=reply["truncated"],ambiguous=reply["ambiguous"])
             # A draft belongs to the editor, not to the completed turn.
             # Native replies can be delivered without touching the editor.
-            if reply["final"] or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
+            if reply["final"] or reply["phase"]=="observed" or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
                 note=reply["text"]
+                if reply["truncated"] and out.get("task"):
+                    out["next"]=f"result {r['id']} --task {out['task']} -n 0"
                 if detail and r["draft"]:
                     out["editor"]="\n".join(lines[-5:])[-400:]
     if r.get("options"):
@@ -289,12 +292,17 @@ def stop(r,reason,**details):
 def choice(r, value):
     options=r.get("options",[])
     first=r.get("first",1)
-    if value.isdecimal():
-        n=int(value)
-        if first<=n<first+len(options): return n
-    else:
-        found=[j for j,s in enumerate(options,first) if value.casefold() in (s.casefold(),surface.option_label(s).casefold())]
-        if len(found)==1: return found[0]
+    # A numeric label (e.g. "200") need not be a row number. If both
+    # interpretations are possible, never submit a different row by guess.
+    label=value.removeprefix("=")
+    found=[j for j,s in enumerate(options,first) if label.casefold() in (s.casefold(),surface.option_label(s).casefold())]
+    index=value.removeprefix("#")
+    if index.isdecimal() and len(index)<=5:
+        n=int(index)
+        if first<=n<first+len(options):
+            if value.startswith("#") or not found or found==[n]: return n
+            stop(r,"数字与选项文字冲突，请用 #编号 或 =选项文字")
+    if len(found)==1: return found[0]
     stop(r,"没有唯一匹配的选项 "+value)
 
 
@@ -479,7 +487,7 @@ def event(r, stall, name, *, immediate=False):
         return dict(report or digest(r),event=cause)
 
 
-def wait(keys,timeout,stall,name=None):
+def wait(keys,timeout,stall,name=None,task=None):
     deadline=time.monotonic()+timeout
     targets={}
     for k in keys:
@@ -498,6 +506,8 @@ def wait(keys,timeout,stall,name=None):
                 r=capture(k)
             if e.destination(r["_item"])!=targets[k]:
                 return dict(id=k,event="replaced")
+            if task and e.task_id(r["_item"])!=task:
+                return dict(id=k,event="replaced",cause="task",task=task,current_task=e.task_id(r["_item"]))
             return event(r,stall,name,immediate=timeout==0)
         except e.MissingSession:
             return dict(id=k,event="removed")

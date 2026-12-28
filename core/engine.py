@@ -260,6 +260,21 @@ def destination(i):
     # /clear and /new can replace a conversation without replacing its tty.
     return i["target"]+("."+i["conversation"] if i.get("conversation") else "")
 
+def task_id(i, turn=None):
+    """Stable across native ID publication and menu navigation."""
+    turn=turn or i.get("turn")
+    if turn and turn[0]:
+        return revision(json.dumps([destination(i),turn]))
+    return None
+
+def task_window(i,task):
+    """Only retain submission fingerprints and boundaries, never prompt or answer bodies."""
+    turns=i.get("recent_turns",[])+[i.get("turn")]
+    for prior,following in zip(turns,turns[1:]):
+        if prior[0] and following and task_id(i,prior)==task:
+            return prior[0],prior[1],following[1]
+    raise Problem("任务不属于当前对话或已超出最近的记录范围，未返回其他轮答复")
+
 def check_destination(i, expected):
     if destination(i)!=expected:
         raise Problem("会话已更换，请重新确认")
@@ -276,6 +291,8 @@ def screen_revision(i, screen):
                                ensure_ascii=False))
 
 def begin_turn(i):
+    if i.get("turn"):
+        i["recent_turns"]=(i.get("recent_turns",[])+[i["turn"]])[-16:]
     # Retire obsolete data from older installations only at a real boundary.
     for key in ("entered","awaiting_input","relay","deferred_forms","question_tool"):
         i.pop(key,None)
@@ -283,6 +300,7 @@ def begin_turn(i):
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
     """Start a new input generation under locked(), preserving the pane and label."""
     begin_turn(i)
+    i.pop("recent_turns",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
     i.pop("codex_previous",None)
@@ -786,6 +804,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 delivery["submitted"]=True
                 i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,text,submitted)
+                if not text.lstrip().startswith("/") and task_id(i): delivery["task"]=task_id(i)
                 if active:
                     try: confirm_busy_input(i,p,text,intent,delivery,already)
                     except (Problem,OSError,ValueError,subprocess.SubprocessError):

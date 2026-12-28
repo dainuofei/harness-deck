@@ -37,9 +37,16 @@ class Signals(unittest.TestCase):
             check("response_item", "attention", type="function_call", name="request_user_input", call_id="c")
             check("event_msg", "idle", type="turn_aborted", turn_id="one")
             check("event_msg", "busy", type="task_started", turn_id="two")
-            check("event_msg", "attention", type="item_completed", item=dict(type="AgentMessage",id="q",questions=[{}]))
+            check("event_msg", "busy", type="user_message", message="format")
+            check("event_msg", "attention", type="item_completed", item=dict(type="AgentMessage",id="q",questions=[{},{}]))
             check("response_item", "attention", type="function_call_output", call_id="q")
-            check("event_msg", "busy", type="item_completed", item=dict(type="UserMessage",id="reply"))
+            for index,expected in enumerate(("attention","busy")):
+                reply=json.dumps([dict(questionItemId=json.dumps(["request_user_input_async","q",index]))])
+                text="<send_user_message_question_reply>"+reply+"</send_user_message_question_reply>"
+                check("event_msg",expected,type="item_completed",item=dict(type="UserMessage",content=text))
+            result=native.Replies()
+            native.codex_replies(path,result)
+            self.assertEqual(result.user_text,"format")
 
     def test_timer_drift_preserves_selection_but_not_a_different_question(self):
         def version(x, t, answer):

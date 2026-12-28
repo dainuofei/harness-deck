@@ -82,7 +82,10 @@ def parser():
     a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
     a.add_argument("--if-rev",help="刚用 read --screen 读到的版本")
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
-    a.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
+    turn=a.add_mutually_exclusive_group()
+    turn.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
+    turn.add_argument("--task",help="按发送返回的任务编号核对原生答复")
+    a.add_argument("--via-file",action="store_true",help="将可核对的答复写到 /tmp 私有目录，仅返回文件路径和元数据")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
     cmd("reopen","按已保存的原生历史恢复退出的窗口")
     cmd("retry","重发确认失败的原生任务").add_argument("--if-rev")
@@ -97,6 +100,7 @@ def parser():
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
         if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
+    a.add_argument("--task",help="只等一个窗口的指定任务，任务被替换时立即返回")
     a.add_argument("ids",nargs="*")
     a.add_argument("--events",action="store_true",help="只返回新事件，省略 ID 时 --any 默认启用")
     a.add_argument("--reader",help="事件观察者名，后续交互请设同名 HDECK_READER")
@@ -160,7 +164,7 @@ def execute(a):
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         if msg is None: return startup(i,False)
         try:
-            before=send(i["id"],msg,target=i["target"],launch=True)
+            before=send(i["id"],msg,target=i["target"],launch=True,delivery=meta)
         except Problem as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
             error.details=startup(i,False)|meta|getattr(e,"details",{})
@@ -208,16 +212,27 @@ def execute(a):
             except COMMAND_ERRORS as exc: out.append(dict(id=key,error=str(exc)))
         return out
     if op=="result":
+        if a.chars<0: raise Problem("答复长度不能为负数，0 表示全部")
         i=native.identify(load(a.id))
         p=panes().get(i["target"])
         i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
         state,source=classify(i,p)
-        out=native.report(i,p,joined,state,a.chars,a.previous)
+        task=task_id(i)
+        window=task_window(i,a.task) if a.task is not None and a.task!=task else None
+        out=native.report(i,p,joined,state,0 if a.via_file else a.chars,a.previous,window=window)
         current=load(a.id)
         check_destination(current,destination(i))
         if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
             raise Problem("读取期间有新消息，请重新查看本轮答复")
+        if not a.previous and (a.task or task): out["task"]=a.task or task
+        if window: out["historical"]=True
+        if a.task and out["source"]=="screen" and out["phase"]!="observed":
+            out.update(text="",source="none",ambiguous=True,truncated=False,note="未核对到指定任务的答复")
+        if a.via_file:
+            if not out["text"] or out["ambiguous"] or out["phase"] not in ("previous","final","observed"):
+                raise Problem("没有可核对的答复，未写文件")
+            out["result_file"]=messages.stage("result.txt",out.pop("text"))
         return dict(id=a.id,state=state,state_source=source,rev=screen_revision(i,s),**out)
     if op=="reopen": return startup(pilot.reopen(a.id),False)
     if op=="retry": return pilot.retry(a.id,a.if_rev)
@@ -230,11 +245,13 @@ def execute(a):
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
-        if a.events or not keys:
+        if a.task is not None and (len(keys)!=1 or not a.task):
+            raise Problem("--task 需要一个窗口和发送时返回的任务编号")
+        if a.events or not keys or a.task:
             if (not keys and not (a.any or a.events)) or a.changed or a.after or a.until_idle or a.until:
                 raise Problem("项目事件使用 wait --any 或 wait [ID…] --events，其他等待条件需指定 ID")
             if a.stall<0 or not __import__("math").isfinite(a.stall): raise Problem("请指定非负有限秒数")
-            return pilot.wait(keys,a.timeout,a.stall,pilot.reader(a.reader))
+            return pilot.wait(keys,a.timeout,a.stall,pilot.reader(a.reader),task=a.task)
         if a.reader: raise Problem("--reader 仅用于 --events")
         after={}
         for value in a.after:

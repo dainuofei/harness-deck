@@ -203,6 +203,15 @@ class Activity(unittest.TestCase):
             self.assertEqual(self.report()["text"],"New")
             self.assertEqual(self.report(previous=True)["text"],"Old")
             self.assertFalse(self.report(state="busy")["final"])
+        prior=e.task_id(self.i)
+        e.record_submission(self.i,"继续",5)
+        self.append(5020,"user_message",message="继续")
+        self.append(5100,"task_complete",last_agent_message="Latest")
+        self.assertNotEqual(e.task_id(self.i),prior)
+        window=e.task_window(self.i,prior)
+        self.assertEqual(native.report(self.i,None,"","idle",0,window=window)["text"],"New")
+        e.switch_conversation(self.i)
+        with self.assertRaises(e.Problem): e.task_window(self.i,prior)
 
     def test_claude_tool_progress_is_not_a_final_answer(self):
         self.i.update(kind="claude",native="uid")
@@ -262,3 +271,9 @@ class Activity(unittest.TestCase):
         self.assertTrue(self.report("unknown")["ambiguous"])
         menus="> now\nanswer\n> /model\n  ⎿  Exited /model command\n> draft\n? for shortcuts"
         self.assertEqual(self.report(menus)["text"],"answer")
+        path=e.HOME/".gemini/antigravity-cli/history.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(workspace=self.i["cwd"],conversationId="live",timestamp=3050,display="/plan now"))+"\n")
+        self.i.update(native="live",turn=[e.revision("now"),3000])
+        answer=self.report("> /plan now\n\n? Format\n> CSV\n▸ Thought for 1s\n\n  Done\n>\n? for shortcuts")
+        self.assertEqual((answer["phase"],answer["final"],answer["text"]),("observed",False,"Done"))

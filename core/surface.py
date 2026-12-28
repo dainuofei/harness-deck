@@ -65,10 +65,12 @@ def option_label(s):
 
 
 def selected_by_style(info, rows):
-    # OpenCode paints the active label with the same accent as the left border.
+    # Older OpenCode uses the border colour. In 2.6 the active number
+    # and its label share an accent while inactive numbers are dimmer.
     if info["kind"] != "opencode":
         return None
     active = []
+    paired = []
     for n, number in rows:
         styles = [(x,s) for y,x,s in info["styles"] if y == n]
         line = info["text"].split("\n")[n]
@@ -79,6 +81,11 @@ def selected_by_style(info, rows):
         start = line.find(str(number)+".")
         if border and start >= 0 and by_x.get(start) == border:
             active.append(number)
+        option=OPTION.match(line)
+        if (option and start>=0 and info.get("request")=="form" and by_x.get(start)
+                and by_x[start]==by_x.get(option.start(3))):
+            paired.append(number)
+    if not active and len(rows)>1 and len(paired)==1: return paired[0]
     return active[0] if len(active)==1 else None
 
 

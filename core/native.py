@@ -528,14 +528,22 @@ def milliseconds(stamp):
     except (ValueError,OverflowError,OSError): return None
 
 class Replies:
-    """Keep only the current public answer and its immediate predecessor."""
-    def __init__(self):
+    """Keep the current public reply, its predecessor and an optional exact lookup."""
+    def __init__(self,window=None):
         self.last=self.previous=None
         self.started=self.prompt=self.turn_id=self.user_text=None
         self.phase="unknown"
+        self.window=window
+        self.matches=[]
+
+    def match(self):
+        if self.window and self.last and self.phase=="final" and self.started is not None:
+            fingerprint,start,end=self.window
+            if self.prompt==fingerprint and start<=self.started<end: self.matches.append(self.last)
 
     def start(self,stamp,prompt=None,turn_id=None):
-        if self.last: self.previous=self.last
+        self.match()
+        if self.last and self.phase=="final": self.previous=self.last
         self.last=None
         self.phase="pending"
         self.started=milliseconds(stamp)
@@ -553,9 +561,9 @@ class Replies:
         if not i.get("turn"): return True
         fingerprint,stamp=i["turn"]
         if self.started is None or self.started<stamp: return False
-        return not fingerprint or not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
+        return not fingerprint or not self.prompt or self.prompt==fingerprint
 
-def codex_events(path):
+def codex_events(path,since=None):
     """Read complete records back to the current turn, even across large tool outputs."""
     plain=Path(path)
     if plain.suffix==".zst" or not has_data(plain):
@@ -595,12 +603,15 @@ def codex_events(path):
                     # function output only acknowledges queuing that message.
                     if item.get("type")=="UserMessage" or (
                             item.get("type")=="AgentMessage" and item.get("questions")):
+                        questions=item.get("questions")
                         boundary=dict(type=item["type"],id=item.get("id"),
-                                      questions=bool(item.get("questions")))
+                                      questions=len(questions) if isinstance(questions,list) else int(bool(questions)))
                         if item["type"]=="UserMessage": boundary["content"]=item.get("content")
                         events.append(dict(type="event_msg",timestamp=row.get("timestamp"),payload=dict(type=kind,item=boundary)))
                     continue
-                if kind in ("task_started","user_message"): found=True
+                if kind in ("task_started","user_message"):
+                    if since is None or (milliseconds(row.get("timestamp")) or float("inf"))<=since:
+                        found=True
                 elif kind not in ("task_complete","turn_aborted","error"): continue
                 events.append(row)
             blocks.append(events)
@@ -609,13 +620,30 @@ def codex_events(path):
     for events in reversed(blocks):
         yield from events
 
+def codex_question_reply(text,queued):
+    """Only an answer referencing the actual pending call continues its turn."""
+    match=re.fullmatch(r"<send_user_message_question_reply>\s*(.+?)\s*</send_user_message_question_reply>",text,re.S)
+    if not match or not queued: return False
+    try:
+        answers=json.loads(match[1])
+        if not isinstance(answers,list) or not answers: return False
+        answered=set()
+        for a in answers:
+            tool,call,index=json.loads(a["questionItemId"])
+            if tool!="request_user_input_async" or (call,index) not in queued: return False
+            answered.add((call,index))
+        queued.difference_update(answered)
+        return True
+    except (ValueError,KeyError,TypeError,IndexError):
+        return False
+
 def codex_replies(path,r):
     # A completed turn can be empty. Its lifecycle and its public answer
     # are independent, particularly after an interrupt.
     state=None
     waiting=set()
     queued=set()
-    for j in codex_events(path):
+    for j in codex_events(path,r.window[1] if r.window else None):
         if not isinstance(j,dict): continue
         if j.get("type")=="response_item":
             call=j.get("payload")
@@ -635,14 +663,18 @@ def codex_replies(path,r):
             item=p.get("item")
             if not isinstance(item,dict): continue
             if item.get("type")=="UserMessage":
+                text=text_parts(item.get("content"))
+                if codex_question_reply(text,queued): continue
                 queued.clear()
                 # Codex can steer within a turn without a second task_started.
                 # Keep the turn ID while dating the newly published input.
                 if state=="busy" and j.get("timestamp") and item.get("content"):
-                    r.start(j["timestamp"],text_parts(item["content"]),r.turn_id)
+                    r.start(j["timestamp"],text,r.turn_id)
             elif (item.get("type")=="AgentMessage" and item.get("questions")
                   and isinstance(item.get("id"),str)):
-                queued.add(item["id"])
+                questions=item["questions"]
+                count=len(questions) if isinstance(questions,list) else int(questions)
+                queued.update((item["id"],j) for j in range(count))
             continue
         if event=="task_started":
             r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
@@ -662,7 +694,7 @@ def codex_replies(path,r):
             state="idle"
         elif event=="error":
             state="error"
-    r.questions=tuple(sorted(waiting | queued)) if state=="busy" else ()
+    r.questions=tuple(sorted(waiting | {call for call,_ in queued})) if state=="busy" else ()
     return "attention" if r.questions else state
 
 @lru_cache(maxsize=128)
@@ -782,7 +814,7 @@ def claude_queued_prompt(j):
     return None,None
 
 def claude_replies(path,r):
-    for j in jsonlines(path,4*1024*1024):
+    for j in jsonlines(path,0 if r.window else 4*1024*1024):
         if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
         # Claude can absorb a prompt in a running turn. It then publishes
         # a human queued_command instead of a new user message. Enqueue,
@@ -866,7 +898,9 @@ def opencode_replies(db,ident,cwd,r):
             JOIN session_v2 s ON s.id=m.session_id WHERE m.session_id=? AND s.directory=?
             AND m.type IN ('user','assistant','idle','error') ORDER BY m.seq DESC""",(ident,cwd)):
         rows.append((kind,stamp,data,mid))
-        if kind=="user" and sum(row[0]=="user" for row in rows)==2: break
+        if kind=="user":
+            if r.window and stamp<r.window[1]: break
+            if not r.window and sum(row[0]=="user" for row in rows)==2: break
     for kind,stamp,data,mid in reversed(rows):
         if kind=="idle":
             event=json.loads(data) if data else {}
@@ -893,8 +927,8 @@ def opencode_replies(db,ident,cwd,r):
         elif kind=="error":
             r.phase="error"
 
-def replies(i):
-    r=Replies()
+def replies(i,window=None):
+    r=Replies(window)
     kind,ident=i["kind"],i["native"]
     if not ident or kind=="agy": return r
     if kind=="claude":
@@ -957,12 +991,58 @@ def screen_answer(kind,s):
 def screen_reply(kind,s):
     return screen_answer(kind,s)[0]
 
-def report(i,p,screen,state,limit,previous=False):
+def agy_observed(i,screen,window):
+    """Correlate a rendered turn with this conversation's timestamped input.
+
+    The CLI's search index can lag until another launch. A matching echo is
+    useful evidence for attribution, never a native completion record.
+    """
+    if not i.get("native"): return None
+    fingerprint,start,end=window
+    path=HOME/".gemini/antigravity-cli/history.jsonl"
+    entries=[]
+    for j in jsonlines(path,1024*1024):
+        if (not isinstance(j,dict) or j.get("workspace")!=i["cwd"]
+                or j.get("conversationId")!=i["native"]): continue
+        display=j.get("display")
+        stamp=milliseconds(j.get("timestamp"))
+        if not isinstance(display,str) or not stamp: continue
+        body=re.sub(r"^/(?:plan|auto|accept-edits|fast) +","",display)
+        if revision(body.strip())==fingerprint: entries.append((stamp,display.strip()))
+    matched=[entry for entry in entries if start<=entry[0]<end]
+    if len(matched)!=1: return None
+    _,prompt=matched[0]
+    occurrences=[entry for entry in entries if entry[1]==prompt]
+    lines=[line.rstrip() for line in screen.splitlines()]
+    blocks=[]
+    for j,line in enumerate(lines):
+        if not line.startswith("> "): continue
+        rest=prompt
+        k=j
+        while rest and k<len(lines):
+            part=(lines[k][2:] if k==j else lines[k]).strip()
+            if not part or not rest.startswith(part): break
+            rest=rest[len(part):].lstrip()
+            k+=1
+        if rest or k==len(lines) or lines[k]: continue
+        body=[]
+        for line_no,s in enumerate(lines[k+1:],k+1):
+            if s.startswith("> ") and lines[line_no-1].startswith("? "): continue
+            if s.startswith(("> ","? for shortcuts")) or s==">" or re.fullmatch("─{6,}",s): break
+            if s.startswith(("● ","▸ Thought ","○ Thought ")):
+                body.clear()  # only the public answer after the last tool or status row
+            elif not s or s.startswith("  "):
+                body.append(s[2:])
+        blocks.append("\n".join(body).strip())
+    if len(blocks)!=len(occurrences): return None
+    return blocks[occurrences.index(matched[0])] or None
+
+def report(i,p,screen,state,limit,previous=False,*,window=None):
     """Separate attribution, phase and clipping. A screen alone cannot attest completion."""
     note=""
     r=Replies()
     try:
-        r=replies(i)
+        r=replies(i,window) if window else replies(i)
     except CompressedHistory as exc:
         note=str(exc)+"，已改读屏幕"
     except READ_ERRORS:
@@ -977,7 +1057,25 @@ def report(i,p,screen,state,limit,previous=False):
     got=r.last if fresh else None
     phase=r.phase
     uncertain=False
-    if previous:
+    observed=None
+    if i["kind"]=="agy" and i.get("turn") and not (p and p.get("unresolved")):
+        if previous and i.get("recent_turns"):
+            window=(*i["recent_turns"][-1],i["turn"][1])
+        if window or (not previous and not pending and state=="idle"):
+            bounds=window or (*i["turn"],float("inf"))
+            with contextlib.suppress(*READ_ERRORS):
+                history=capture(i,30000,join=True) if p and (window or not limit) else screen
+                observed=agy_observed(i,history,bounds)
+    if observed:
+        source,text,phase="screen",observed,"previous" if previous else "observed"
+        note="已匹配该会话的输入时间和终端回显，终端文字不保证完整"
+    elif window:
+        r.match()
+        if len(r.matches)!=1:
+            raise Problem("缺少与该次提交唯一匹配的原生最终答复，未用其他轮次或终端文字替代")
+        source,text=r.matches[0]
+        phase="final"
+    elif previous:
         got=r.previous if fresh else r.last or r.previous
         source,text=got or ("none","")
         phase="previous" if got else "unknown"
