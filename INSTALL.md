@@ -126,7 +126,8 @@ hd list --json
 | --- | --- |
 | `command not found: hd` 或运行了别的程序 | 先用 `~/.local/bin/hd doctor` 验证安装。用 `type -a hd` 检查 PATH 和同名别名，重开标签页，或直接用 `~/.local/bin/hdeck`。 |
 | `Missing /opt/homebrew/bin/…` | 检查 `brew --prefix`，按第 1 步安装依赖。在 PATH 中加另一个 tmux 或 fzf 无法改变固定路径。 |
-| `Existing path preserved` 或 `Existing directory preserved` | 脚本碰到同名文件、目录或不同的链接会停止。用 `ls -ld "报错路径"` 检查该项，确认归属并将冲突项备份移开，再重跑 `./install.sh`。 |
+| `Existing path preserved` 或 `Existing directory preserved` | 安装位置被普通文件占用时提示 path，已有目录缺少安装标记时提示 directory。命令和技能链接冲突也会提示 path。用 `ls -ld "报错路径"` 检查该项，确认归属并将冲突项备份移开，再重跑 `./install.sh`。 |
+| `HDECK_INSTANCE` 格式错误 | 实例名只允许 1–32 个小写英文字母、数字或连字符。可用 `unset HDECK_INSTANCE` 回到默认实例。带 `--json` 的命令会在标准输出返回含 `error` 的对象，退出码为 2。 |
 | 主控找不到技能 | 重启主控，或告诉它「请读取 `~/.local/share/harness-deck/harness-deck/SKILL.md`，用 `~/.local/bin/hd` 调度」。 |
 | `Run hd in Ghostty` 或 `Open hd in a separate Ghostty tab` | 在 tmux 外的交互式终端直接运行 `hd`，不要通过管道启动界面。也可用 `hd open` 新开 Ghostty 窗口。 |
 | `attention`、已创建但未发送 | 用 `hd read ID` 看画面，`hd take ID` 进入输入区。处理登录、授权或草稿后再用 `hd send ID '消息'`，无需重复新建。把 ID 换成 `hd list` 第一列。 |
