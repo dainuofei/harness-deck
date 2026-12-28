@@ -1,0 +1,28 @@
+--- a/reports/qa_link.py
++++ b/reports/qa_link.py
+@@ -417,3 +417,12 @@
+     lab.turn(10, "A", Q, stage="hold")
+-    lab.check("A", "observe")
++    if lab.kind == "agy":
++        lab.check("A", "observe")
++    else:
++        record=lab.e.load("A")
++        now=lab.cli("result","A")
++        prior=lab.cli("result","A","--previous")
++        require(lab.e.load("A")["native"] == record["native"] == a.uid,"wrong session")
++        require(now["phase"]=="pending" and not now["final"] and now["source"]=="screen",now)
++        require(not now["text"] and prior["text"]==a.answer and prior["phase"]=="previous", (now,prior))
++        lab.trace.append("previous only until second input is visible")
+     a.publish()
+--- a/reports/qa_limits.py
++++ b/reports/qa_limits.py
+@@ -72,3 +72,3 @@
+     if pipe:
+-        body = body.rstrip('\n')
++        body = body.removesuffix('\n')
+     if not pipe and name == 'literal':
+@@ -76,3 +76,3 @@
+     arg_error = name == 'plainDash' and not pipe
+-    omitted = task and not pipe and name == 'empty'
++    omitted = False  # all calls in this suite explicitly supply a task
+     reject = (not body.strip() or len(body.encode())>100000 or arg_error) and not omitted

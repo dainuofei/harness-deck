@@ -6,6 +6,8 @@
 
 ## 1. 准备终端和依赖
 
+读取 Codex 的压缩历史（`.jsonl.zst`）可选用 `brew install zstd`。没有 zstd 时，普通历史照常使用，遇到无法解压的记录会提示改读屏幕。
+
 在 macOS「终端」里运行 `uname -m`，应显示 `arm64`。如果还没有 [Homebrew](https://brew.sh/)，运行官网提供的安装命令，然后按安装器末尾的 **Next steps** 配置新窗口。
 
 ```sh
