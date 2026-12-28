@@ -74,7 +74,7 @@ hd wait review --any --timeout 90 --json
 hd result review --json
 ```
 
-`wait` 可能先返回提问、授权提示或中断。核对 `event`、`phase` 和答复正文，`idle` 只说明会话已空闲。需要在同一窗口继续派活时，保留发送结果中的 `task`。用 `hd result review --task "$task" --via-file --json` 把指定任务的答复写进私有临时文件，下一位可以通过 `--file` 读取。
+`wait` 可能先返回提问、授权提示或中断。核对 `event`、`phase` 和答复正文，`idle` 只说明会话已空闲。用 `hd queue review '下一项'` 连续派活时，保留每次返回的 `task`。客户端合并答复时，按 `tasks` 逐项核对。将结果交给已打开的另一个窗口，可以直接用 `hd send check '复核安装步骤' --from review "$task"`。详见[连续派活和转交答复](docs/CLI.md#连续派活和转交答复)。
 
 [命令行参考](docs/CLI.md)里有批量等待、增量读屏、保护草稿和退出码的例子。
 
