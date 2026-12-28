@@ -75,6 +75,9 @@ class Activity(unittest.TestCase):
                                      ("idle",True,False,False))
                 save.assert_not_called()
             self.assertEqual(e.classify(item,dict(pane,unpublished=False)),("unknown","none"))
+        prompt="Trust this folder?\n❯ Yes, I trust this folder\nNo, exit\nEnter to confirm"
+        for visible,screen,want in [(False,prompt,"approval"),(True,prompt,None),(False,"Trust this folder?",None)]:
+            self.assertEqual(e.interface(dict(item,kind="claude"),dict(pane,visible=visible),screen),want)
 
     def test_claude_pid_session_and_both_clocks(self):
         self.i["kind"]="claude"
@@ -118,6 +121,15 @@ class Activity(unittest.TestCase):
         add(12,"assistant",{"finish":"error","time":{"completed":12000},"error":{"type":"provider"}})
         self.assertEqual(self.state(),("error","native"))
         self.assertEqual(native.replies(self.i).phase,"error")
+        self.db.execute("ALTER TABLE session_message ADD COLUMN id")
+        self.db.execute("CREATE TABLE session_part(session_id,message_id,ordinal,type,data)")
+        self.db.execute("UPDATE session_message SET id=seq,data=? WHERE seq=7",(json.dumps({"content":[]}),))
+        self.db.execute("DELETE FROM session_message WHERE seq>8")
+        for sid,mid,ordinal,kind,body in [(self.uid,7,2,"text","B"),(self.uid,7,1,"text","A"),
+                ("other",7,3,"text","wrong"),(self.uid,6,1,"text","old"),(self.uid,7,4,"reasoning","private")]:
+            self.db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)",
+                            (sid,mid,ordinal,kind,json.dumps(dict(type=kind,text=body))))
+        self.assertEqual(native.replies(self.i).last,("assistant","A\nB"))
 
     def test_agy_running_before_input_timestamp_is_published(self):
         self.i["kind"]="agy"

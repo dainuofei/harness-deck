@@ -160,7 +160,7 @@ def execute(a):
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         if msg is None: return startup(i,False)
         try:
-            before=send(i["id"],msg,target=i["target"])
+            before=send(i["id"],msg,target=i["target"],launch=True)
         except Problem as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
             error.details=startup(i,False)|meta|getattr(e,"details",{})

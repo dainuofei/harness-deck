@@ -30,6 +30,24 @@ def visible(lines):
     return [content(s) for s in lines if not RULE.fullmatch(s) and not re.fullmatch(r'[ \u2800-\u28ff]+', s)]
 
 
+def startup_panel(kind, text, cursor_visible):
+    """Match a bounded launch screen, never a sentence in chat or a draft."""
+    if cursor_visible is not False: return None
+    lines=visible(text.splitlines())[-14:]
+    if kind=="agy" and lines and re.fullmatch(r"[\u2800-\u28ff ]*Signing in(?:…|\.\.\.)",lines[-1]):
+        return "starting"
+    if kind not in ("claude","agy") or len(lines)<4: return None
+    header="Trust this folder?" if kind=="claude" else "Do you trust the contents of this project?"
+    if header not in lines: return None
+    choices=lines[lines.index(header)+1:]
+    labels={s.lstrip("❯> ") for s in choices}
+    if ({"Yes, I trust this folder","No, exit"} <= labels
+            and any(s.startswith(("❯ ","> ")) for s in choices)
+            and any(re.search(r"enter (?:to )?confirm",s,re.I) for s in choices[-2:])):
+        return "approval"
+    return None
+
+
 def problem(text, state):
     """Text can explain an error, but never establish a successful turn or permit retry."""
     for s in reversed(visible(text.splitlines())[-10:]):

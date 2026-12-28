@@ -166,6 +166,8 @@ class Test(unittest.TestCase):
         for kind,queue,footer,key in (
             ("codex",True,hint,"Tab"),
             ("codex",False,hint,"Enter"),
+            ("codex",False,hint.replace("›","»"),"Enter"),
+            ("codex",False,hint.replace("›","❯"),None),
             ("codex",False,"Pick a format\n\033[7mCSV\033[0m\nPDF\n",None),
         ):
             with self.subTest(kind=kind,queue=queue,key=key):

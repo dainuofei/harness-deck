@@ -804,12 +804,16 @@ def claude_replies(path,r):
 def opencode_replies(db,ident,cwd,r):
     # Traverse backwards to the previous user turn, even if idle events follow.
     rows=[]
-    for kind,stamp,data in db.execute("""SELECT m.type,m.time_created,m.data FROM session_message m
+    # OpenCode 2.6 stores assistant blocks in a separate ordered table.
+    # Older databases contain inline content and may have no message id.
+    parts=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'").fetchone()
+    message_id="m.id" if parts else "NULL"
+    for kind,stamp,data,mid in db.execute(f"""SELECT m.type,m.time_created,m.data,{message_id} FROM session_message m
             JOIN session_v2 s ON s.id=m.session_id WHERE m.session_id=? AND s.directory=?
             AND m.type IN ('user','assistant','idle','error') ORDER BY m.seq DESC""",(ident,cwd)):
-        rows.append((kind,stamp,data))
+        rows.append((kind,stamp,data,mid))
         if kind=="user" and sum(row[0]=="user" for row in rows)==2: break
-    for kind,stamp,data in reversed(rows):
+    for kind,stamp,data,mid in reversed(rows):
         if kind=="idle":
             event=json.loads(data) if data else {}
             outcome=event.get("outcome") if isinstance(event,dict) else None
@@ -822,6 +826,10 @@ def opencode_replies(db,ident,cwd,r):
         if kind=="user": r.start(stamp,obj.get("text"))
         elif kind=="assistant":
             text=text_parts(obj.get("content"))
+            if mid and not text:
+                blocks=db.execute("""SELECT data FROM session_part WHERE session_id=? AND message_id=?
+                    AND type IN ('text','output_text') ORDER BY ordinal""",(ident,mid))
+                text=text_parts([json.loads(block) for block, in blocks])
             finished=obj.get("finish") in ("stop","end_turn")
             r.answer("assistant",text,"final" if finished else "progress")
             clock=obj.get("time")

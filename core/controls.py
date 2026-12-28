@@ -144,6 +144,12 @@ def _snapshot(key, initial, *, details=False):
     if state == "attention" and pane.get("codex_questions"):
         request = ("form", pane["codex_questions"])
     raw, info = _frame(item, pane)
+    if not request:
+        panel=e.interface(item,dict(pane,visible=info["cursor"]["visible"]),preview.SGR.sub("",raw))
+        if panel=="approval":
+            state,source,request="attention","interface",("permission","workspace")
+        elif panel=="starting":
+            state,source="starting","interface"
     info["unresolved"] = bool(item.get("native") and pane.get("unresolved"))
     scope = _scope(item)
     if request or pane.get("codex_turn"):

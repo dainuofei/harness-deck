@@ -255,7 +255,9 @@ def pasted_in_editor(before, after, text):
             return False
         lines = SGR.sub('', raw).split('\n')[before[2]:y+1]
     else:
-        if new is None or old[0] != new[0]:
+        # Codex switches its composer chevron when startup finishes. The
+        # two glyphs label the same editor, including across that redraw.
+        if new is None or (old[0] != new[0] and {old[0], new[0]} != {'›', '»'}):
             return False
         _, lines, x, row = new
         # The cursor must still be at the right edge of the draft.

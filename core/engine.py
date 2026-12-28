@@ -2,6 +2,7 @@
 import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 from preview import LINK, SGR
+import surface
 from prompt import chat_enter, pasted_in_editor, operation_grid, operation_cursor, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
@@ -447,6 +448,11 @@ def classify(i,p):
 def status(i,p):
     return classify(i,p)[0]
 
+def interface(i,p,text):
+    """Use explicit native launch panels only to block input, never to allow it."""
+    if not p or p["dead"] or p.get("visible") is not False: return None
+    return surface.startup_panel(i["kind"],text,p["visible"])
+
 def uncertain_turn(i,p):
     return bool(i.get("turn") or i.get("awaiting_input") or i.get("busy_seen") or p.get("publishing")
                 or (p.get("unresolved") and i.get("native")))
@@ -475,7 +481,12 @@ def listing(details=False,*,targets=False,detail_targets=None):
         if inspect or (targets and auto_title(i)):
             i=link_pending(i)
         state,source=("ended","process") if not p or p["dead"] else ("unknown","none")
-        if inspect: state,source=classify(i,p)
+        if inspect:
+            state,source=classify(i,p)
+            if p.get("visible") is False and i["kind"] in ("claude","agy"):
+                with contextlib.suppress(Problem):
+                    panel=interface(i,p,capture(i))
+                    if panel: state,source=("attention" if panel=="approval" else panel),"interface"
         out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|
                    dict(title=native.display_title(i),state=state,state_source=source,alive=state!="ended",
                         activity=p["activity"] if p else 0,
@@ -656,7 +667,7 @@ def confirm_busy_input(i,p,text,intent,delivery):
         return
 
 
-def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None):
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None,launch=False):
     import native
     text=clean(text)
     if delivery is None: delivery={}
@@ -678,7 +689,20 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             refresh_session(i,p,under_lock=True)
             if destination(i)!=target: raise Problem("会话已更换，请先检查新会话。未发送")
             s,joined=screen_pair(i)
-            state=status(i,p)
+            state,source=classify(i,p)
+            panel=interface(i,p,s)
+            if panel=="approval":
+                blocked=Problem("需要用户在原生窗口确认目录信任。未输入")
+                blocked.details=dict(state="attention",state_source="interface",view="approval",
+                                     ready=False,submitted=False,next="需要用户在原生窗口处理")
+                raise blocked
+            if launch and i.get("screen_input"):
+                raise Problem("启动期间已有输入，未发送首条任务，请 inspect 核对")
+            if panel=="starting" or (launch and state=="attention" and source=="process"
+                                     and time.time()-i["created"]<3):
+                # OpenCode hides its cursor while mounting the editor. Agy
+                # can show an automatic sign-in spinner for several seconds.
+                state="starting"
             before=screen_revision(i,s)
             if expected and expected.startswith("screen-"):
                 import controls
@@ -686,7 +710,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if human is not None and i.get("human_input",0)!=human:
                 raise Problem("用户已操作，请重新 inspect。未输入")
-            if active and (state!="busy" or classify(i,p)[1]!="native"):
+            if active and (state!="busy" or source!="native"):
                 raise Problem("未确认原生会话正在生成，未输入。空闲时请用 send")
             if state=="attention" or (i["kind"]=="opencode" and i.get("native")
                                       and native.opencode_pending(i,permission_first=True)):
@@ -735,7 +759,7 @@ def press(key,keys,expected=None):
         if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
         if any(x not in ("Escape","C-c") for x in keys):
             import native
-            if status(i,p)=="attention" or (i["kind"]=="opencode" and i.get("native")
+            if interface(i,p,s) or status(i,p)=="attention" or (i["kind"]=="opencode" and i.get("native")
                                             and native.opencode_pending(i,permission_first=True)):
                 raise Problem("确认界面需要用户处理")
         i=invalidate_input(i)
@@ -789,7 +813,9 @@ def clear_reads(file):
 
 def observe(i,p,joined):
     state,source=classify(i,p)
-    draft_present=observe_draft(i) if p and not p["dead"] and p.get("paste") else None
+    panel=interface(i,p,joined)
+    if panel: state,source=("attention" if panel=="approval" else panel),"interface"
+    draft_present=observe_draft(i) if not panel and p and not p["dead"] and p.get("paste") else None
     busy=state=="busy"
     if busy and source!="submission" and not i.get("busy_seen"):
         i["busy_seen"]=True
@@ -867,6 +893,8 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     continue
                 s,joined=screen_pair(i) if p else ("","")
                 state,source=classify(i,p)
+                panel=interface(i,p,s)
+                if panel: state,source=("attention" if panel=="approval" else panel),"interface"
                 # An OpenCode form can focus a text field and keep the cursor
                 # visible. Probe the native session at most once per second.
                 if (i.get("kind")=="opencode" and i.get("native") and state in ("busy","unknown") and not p.get("unresolved")
