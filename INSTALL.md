@@ -138,7 +138,7 @@ hd list --json
 
 安装脚本会在 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`、`~/.config/opencode/skills`、`~/.gemini/antigravity-cli/skills` 和 `~/.gemini/config/skills` 下创建名为 `harness-deck` 的技能链接。它不会安装这些 AI 工具，也不会改写 Ghostty 或默认 tmux 配置。
 
-hd 使用本地 tmux 服务，不监听网络端口。它只读查询原生客户端的历史，`hd read --delta` 会另外保存一份屏幕文字作为比较基线。同一系统账号下的程序仍可能读到这些文件。换机或提交问题报告时不要把会话目录一起打包。
+hd 使用本地 tmux 服务，不监听网络端口。它只读查询原生客户端的历史。任务编号使用输入指纹和时间，登记文件保留当前及此前最多 16 次输入边界。`hd read --delta` 另存一份屏幕文字作为比较基线。任务、路径清单和显式导出的答复可能存放在 `/tmp/hdeck-*/`，用完后按返回的具体路径清理。同一系统账号下的程序仍可能读到这些文件。换机或提交问题报告时不要把会话目录一起打包。
 
 ## 常见问题
 

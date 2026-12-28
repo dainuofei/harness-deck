@@ -70,11 +70,11 @@ hd list --json
 
 ```sh
 hd new codex review --task '只读检查 README 里的安装步骤，找出第一处可能卡住的地方。' --json
-hd wait review --until-idle --timeout 90 --json
+hd wait review --any --timeout 90 --json
 hd result review --json
 ```
 
-`idle` 表示会话已经停下来，中断也会回到这个状态。看 `result` 的 `phase` 和 `text` 核对本轮答复。遇到登录、审批或超时，先用 `hd read review` 看现场。
+`wait` 可能先返回提问、授权提示或中断。核对 `event`、`phase` 和答复正文，`idle` 只说明会话已空闲。需要在同一窗口继续派活时，保留发送结果中的 `task`。用 `hd result review --task "$task" --via-file --json` 把指定任务的答复写进私有临时文件，下一位可以通过 `--file` 读取。
 
 [命令行参考](docs/CLI.md)里有批量等待、增量读屏、保护草稿和退出码的例子。
 
