@@ -263,24 +263,29 @@ def pasted_in_editor(before, after, text):
         # The cursor must still be at the right edge of the draft.
         if x < sum(width for _, width in glyphs(row.rstrip(' '))):
             return False
-    # Native clients insert padding when wrapping, and tmux pads painted rows.
-    # Check all visible text, including punctuation, rather than a prefix.
-    actual = ''.join(line.strip() for line in lines)
-    expected = ''.join(line.strip() for line in text.split('\n'))
-    if actual == expected:
-        return True
-    # Extra physical rows may split a word or replace a wrapping space.
-    if len(lines) <= len(text.split('\n')):
-        return False
-    offset = 0
-    for line in lines:
-        while offset < len(expected) and expected[offset] == ' ':
-            offset += 1
-        piece = line.strip()
-        if not expected.startswith(piece, offset):
+    # A logical line may occupy multiple terminal rows. Never concatenate
+    # two logical lines, or discard their indentation, to manufacture a match.
+    expected = [s.rstrip(' ') for s in text.split('\n')]
+    index = offset = 0
+    for row, line in enumerate(lines):
+        if index >= len(expected):
+            return False
+        if row and new and new[0] in ('›', '»', '❯', '>'):
+            line = line.removeprefix('  ')  # native continuation gutter
+        piece = line.rstrip(' ')
+        target = expected[index]
+        if offset:
+            # A soft wrap can replace a separating space.
+            piece = piece.lstrip(' ')
+            while offset < len(target) and target[offset] == ' ':
+                offset += 1
+        if (not piece and target) or not target.startswith(piece, offset):
             return False
         offset += len(piece)
-    return offset == len(expected)
+        if offset == len(target):
+            index += 1
+            offset = 0
+    return index == len(expected)
 
 
 def operation_grid(kind, raw, x, y, visible):
@@ -333,6 +338,20 @@ def operation_grid(kind, raw, x, y, visible):
                 if pending and not decorated(n):
                     rows[n] = pending[1]
     elif kind == 'opencode':
+        # A different live tab also animates on the otherwise idle home
+        # screen. Keep every title, position and foreground emphasis.
+        if (plain and re.match(r' *[•\u2800-\u28ff] ', plain[0])
+                and re.search(r' [\u2800-\u28ff] ', plain[0]) and ' + ' in plain[0]):
+            tab = []
+            for ch, width, fmt in _grid(rows[0])[0]:
+                attrs = {}
+                _update(attrs, fmt[0])
+                attrs.pop('48', None)
+                if '\u2800' <= ch <= '\u28ff':
+                    ch = '⠿'
+                    attrs.pop('38', None)
+                tab.append((ch, width, sorted(attrs.items())))
+            rows[0] = repr(tab)
         for n in range(y+1, len(rows)):
             bar = re.match(r' *[⬝■]{8} (?=esc interrupt)', plain[n])
             if bar and not decorated(n):

@@ -636,8 +636,14 @@ def verify_paste(i,original,field,text,queue,prior_state,intent=None):
 
 
 def queue_hint(kind,text):
-    return {"claude":"Queued · ctrl+x ctrl+s to send now",
-            "agy":"(alt+m to send immediately)"}[kind] in text
+    rows=[s.strip() for s in text.splitlines() if s.strip()][-14:]
+    # A quoted shortcut in the conversation is not a live queue. Both
+    # clients also change the empty composer when a queue is present.
+    if kind=="claude":
+        return (any(re.fullmatch(r"❯\s+Press up to edit queued messages",s) for s in rows[-4:])
+                and any(re.fullmatch(r"⎿\s+Queued · ctrl\+x ctrl\+s to send now",s) for s in rows))
+    return (any(s.startswith("Press up to edit queued messages") for s in rows[-2:])
+            and any(s.startswith("▸ ") and s.endswith("(alt+m to send immediately)") for s in rows))
 
 
 def queue_preview(kind,shown,text,already):
@@ -653,6 +659,7 @@ def queue_preview(kind,shown,text,already):
         if queue_hint(kind,shown) and any(s.strip().replace("\xa0"," ")=="❯ "+text for s in shown.splitlines()):
             return "queue_line"
     elif kind=="agy":
+        if not queue_hint(kind,shown): return None
         rows=re.findall(r"(?m)^\s*▸ (?:/plan )?(.+?) \(alt\+m to send immediately\)\s*$",shown)
         if text in rows: return "queue_line"
         # The full paste was verified before Enter. Only a new, single
@@ -735,7 +742,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 raise blocked
             if launch and i.get("screen_input"):
                 raise Problem("启动期间已有输入，未发送首条任务，请 inspect 核对")
-            if panel=="starting" or (launch and state=="attention" and source=="process"
+            if panel=="starting" or (state=="attention" and source=="process" and not expected
+                                     and not i.get("screen_input") and not i.get("turn")
                                      and time.time()-i["created"]<3):
                 # OpenCode hides its cursor while mounting the editor. Agy
                 # can show an automatic sign-in spinner for several seconds.

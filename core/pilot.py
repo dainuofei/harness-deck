@@ -481,10 +481,14 @@ def event(r, stall, name, *, immediate=False):
 
 def wait(keys,timeout,stall,name=None):
     deadline=time.monotonic()+timeout
-    targets={k:e.destination(e.load(k)) for k in keys}
+    targets={}
+    for k in keys:
+        try: targets[k]=e.destination(e.load(k))
+        except e.MissingSession: targets[k]=None
     if not keys: targets={i["id"]:e.destination(i) for i in e.items()}
     if not targets: raise Problem("当前目录没有会话")
     def poll(k):
+        if targets[k] is None: return dict(id=k,event="removed")
         try:
             try: r=capture(k)
             except controls.SnapshotChanged:

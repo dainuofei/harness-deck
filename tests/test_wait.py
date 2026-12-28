@@ -72,6 +72,11 @@ class WaitDeadline(unittest.TestCase):
              patch.object(pilot,"capture",return_value=dict(_item=replacement)):
             event, = pilot.wait(["late"],timeout=0,stall=0)
         self.assertEqual(event,dict(id="late",event="replaced"))
+        with patch.object(e,"load",side_effect=[e.MissingSession("closed"),original]), \
+             patch.object(pilot,"capture",return_value=dict(_item=original)), \
+             patch.object(pilot,"event",return_value=dict(id="live",event="final")):
+            self.assertEqual(pilot.wait(["gone","live"],timeout=0,stall=0),
+                             [dict(id="gone",event="removed"),dict(id="live",event="final")])
 
     def test_detaching_one_window_preserves_the_other_result_in_either_order(self):
         def load(key):

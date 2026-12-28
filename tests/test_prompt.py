@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from prompt import codex_queue_hint, has_draft
+from prompt import codex_queue_hint, has_draft, pasted_in_editor
 
 
 class QueueHintTest(unittest.TestCase):
@@ -61,6 +61,12 @@ class DraftTest(unittest.TestCase):
                 self.assertTrue(has_draft(kind, prefix + hint, len(prefix), 0, True))
 
     def test_multiline_and_whitespace_drafts(self):
+        before = ('› ', 2, 0, True)
+        self.assertFalse(pasted_in_editor(before, ('» 甲乙丙丁', 10, 0, True), '甲乙\n丙丁'))
+        after = ('» 甲乙\n    丙丁', 8, 1, True)
+        self.assertTrue(pasted_in_editor(before, after, '甲乙\n  丙丁'))
+        self.assertFalse(pasted_in_editor(before, after, '甲乙\n丙丁'))
+        self.assertTrue(pasted_in_editor(before, ('» 甲乙\n  丙丁', 6, 1, True), '甲乙丙丁'))
         self.assertTrue(has_draft("codex", "›\n\n  continuation\n────────", 2, 0, True))
         self.assertTrue(has_draft("opencode", "┃\n┃\n┃  continuation", 3, 0, True))
         self.assertTrue(has_draft("opencode", "┃  draft\n┃\n┃", 3, 2, True))

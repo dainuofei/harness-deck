@@ -140,6 +140,14 @@ class Switching(unittest.TestCase):
         db.execute("INSERT INTO session_v2 VALUES('duplicate',?,'second',NULL,NULL)",(current["cwd"],))
         db.commit()
         self.assertIsNone(native.opencode_identity(unbound,pane))
+        db.execute("CREATE TABLE session_message(session_id,type,data,time_created)")
+        db.execute("INSERT INTO session_v2 VALUES('child',?,'hidden','parent',NULL),('past',?,'old',NULL,1)",
+                   (current['cwd'],current['cwd']))
+        db.execute("""INSERT INTO session_message SELECT id,'user','{"text":"go"}',1010
+                      FROM session_v2 WHERE id IN ('child','past',?)""",(self.new,))
+        db.commit()
+        probe=dict(unbound,probe=[e.revision("go"),1])
+        self.assertEqual(list(native.prompt_events(probe)),[(self.new,1010)])
 
     def test_agy_binds_the_pane_process_only_and_validates_workspace(self):
         path=e.HOME/native.DB["agy"]

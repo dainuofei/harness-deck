@@ -390,15 +390,19 @@ def prompt_events(i):
             if ok(msg) or ok(re.sub(r'^/(?:plan|auto|accept-edits|fast) +','',msg)):
                 yield j.get("conversationId"),j.get("timestamp")
     elif kind=="codex":
-        sql="""SELECT id,first_user_message,rollout_path FROM threads
-               WHERE cwd=? AND created_at BETWEEN ? AND ?"""
         with database(kind) as c:
+            sql="""SELECT id,first_user_message,rollout_path FROM threads
+                   WHERE cwd=? AND created_at BETWEEN ? AND ?"""
+            fields={row[1] for row in c.execute("PRAGMA table_info(threads)")}
+            if "archived" in fields: sql+=" AND archived=0"
+            if "agent_role" in fields: sql+=" AND agent_role IS NULL"
             for ident,msg,path in c.execute(sql,(i["cwd"],i["created"]-2,ts+5)):
                 if ok(msg): yield ident,codex_first_turn(path)
     elif kind=="opencode":
         sql="""SELECT s.id,json_extract(m.data,'$.text'),m.time_created
                FROM session_v2 s JOIN session_message m ON m.session_id=s.id
-               WHERE s.directory=? AND m.type='user' AND m.time_created BETWEEN ? AND ?"""
+               WHERE s.directory=? AND s.parent_id IS NULL AND s.time_archived IS NULL
+               AND m.type='user' AND m.time_created BETWEEN ? AND ?"""
         with database(kind) as c:
             for ident,msg,when in c.execute(sql,(i["cwd"],(ts-4)*1000,(ts+6)*1000)):
                 if ok(msg): yield ident,when
