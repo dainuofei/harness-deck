@@ -6,7 +6,7 @@ from preview import SGR, _grid, _update, reverse_cursor
 
 # Prompt padding is part of the UI. Extra spaces may be user input.
 # Claude Code paints a non-breaking space after the chevron.
-PROMPT = re.compile(r' *(?:[›❯>❱] |❯\u00a0|[┃│] {2})')
+PROMPT = re.compile(r' *(?:[›»❯>❱] |❯\u00a0|[┃│] {2})')
 RULE = re.compile(r'[─━═]+ *')
 
 
@@ -25,7 +25,7 @@ def _completion(kind, raw, y, text):
     offered = False
     for line in reversed(raw.split('\n')[max(0, y-15):y]):
         plain = SGR.sub('', line)
-        match = re.match(r' *(?:›|[┃│]) +(/\w+) +(\S+)', plain)
+        match = re.match(r' *[›»┃│] +(/\w+) +(\S+)', plain)
         if not match or not chat_command(kind, match[1]) or not match[1].startswith(text):
             continue
         offered = True
@@ -57,12 +57,17 @@ def submitted_line(kind, raw, y, visible):
     if not 0 < y < len(rows)-1:
         return ''
     row = rows[y].rstrip(' ')
-    if kind == 'codex' and row.startswith('› '):
+    if kind == 'claude' and row.startswith(('❯ ', '❯\xa0')):
         if RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
+            return '' if _placeholder(kind,raw,2,y,row[2:]) else row[2:].strip()
+    if kind == 'codex' and row.startswith(('› ', '» ')):
+        if RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
+            if _placeholder(kind,raw,2,y,row[2:]): return ''
             return _completion(kind, raw, y, row[2:].strip())
     if kind == 'opencode':
         match = re.match(r'( *[┃│]) +', row)
         if match and rows[y-1].rstrip() == rows[y+1].rstrip() == match[1]:
+            if _placeholder(kind,raw,match.end(),y,row[match.end():]): return ''
             return _completion(kind, raw, y, row[match.end():].strip())
     return ''
 
@@ -224,7 +229,7 @@ def has_draft(kind, raw, x, y, visible):
         for prev in reversed(rows[:y]):
             if RULE.fullmatch(prev):
                 break
-            if prev.startswith(('›', '❯')):
+            if prev.startswith(('›', '»', '❯')):
                 return True
     if row[x:]:
         return not _placeholder(kind, raw, x, y, row[x:])
@@ -234,7 +239,7 @@ def has_draft(kind, raw, x, y, visible):
         # The bottom border moves down even if the next row is all spaces.
         return True
 
-    if (kind == 'codex' and row == '›' and y and RULE.fullmatch(rows[y-1])
+    if (kind == 'codex' and row in ('›','»') and y and RULE.fullmatch(rows[y-1])
             and '\033[1m' in raw.split('\n')[y]):
         # The framed native editor replaces its hint with plain spaces
         # for a whitespace-only draft. Don't submit an ambiguous field.

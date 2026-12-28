@@ -1,9 +1,9 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
-import json, re, sqlite3, contextlib, urllib.parse, os
+import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from engine import (HOME, ROOT, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
+from engine import (HOME, ROOT, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
                     compact, items, panes, unlinked_peers)
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
@@ -23,6 +23,31 @@ def jsonlines(path,limit=0):
         for line in f:
             try: yield json.loads(line)
             except (ValueError,UnicodeError): continue
+
+class CompressedHistory(OSError):
+    pass
+
+def rollout(path,limit=0):
+    """Stream the read-only archive when the client has retired the JSONL."""
+    plain=Path(path)
+    if plain.suffix!=".zst" and has_data(plain):
+        yield from jsonlines(plain,limit)
+        return
+    archive=plain if plain.suffix==".zst" else Path(str(plain)+".zst")
+    if not has_data(archive): raise FileNotFoundError(path)
+    tool=shutil.which("zstd",path=ENV["PATH"])
+    if not tool: raise CompressedHistory("未安装 zstd，无法读取压缩历史")
+    # Use an argument vector and never create a decompressed copy.
+    with subprocess.Popen([tool,"-qdc","--",str(archive)],stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            for line in proc.stdout:
+                try: yield json.loads(line)
+                except ValueError: continue
+            if proc.wait(): raise CompressedHistory("压缩历史不完整或无法解压")
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None: proc.terminate()
 
 def project(cwd):
     return HOME/".claude/projects"/re.sub(r"[^a-zA-Z0-9]","-",cwd)
@@ -45,9 +70,12 @@ def workspace_matches(uris,cwd):
 def saved_rows(db,kind,cwd,ident):
     """Use the same eligibility checks for exact resume and the project picker."""
     if kind=="codex":
-        sql="""SELECT id,coalesce(nullif(name,''),title),updated_at,rollout_path FROM threads
+        columns={row[1] for row in db.execute("PRAGMA table_info(threads)")}
+        name="nullif(name,'')" if "name" in columns else "NULL"
+        title="nullif(title,'')" if "title" in columns else "NULL"
+        sql=f"""SELECT id,coalesce({name},{title},id),updated_at,rollout_path FROM threads
                WHERE cwd=? AND archived=0 AND agent_role IS NULL
-               AND (has_user_event=1 OR first_user_message!='' OR name!='')"""
+               AND (has_user_event=1 OR first_user_message!='' OR {name} IS NOT NULL)"""
         if ident: sql+=" AND id=?"
         for uid,title,ts,path in db.execute(sql+" ORDER BY updated_at DESC",(cwd,ident) if ident else (cwd,)):
             # Older rollouts may be compressed without changing the indexed path.
@@ -190,7 +218,7 @@ def codex_first_turn(path):
     """Thread creation may precede the first prompt by hours."""
     if not path: return None
     try:
-        for row in jsonlines(Path(path)):
+        for row in rollout(path):
             if row.get("type")!="event_msg": continue
             if row.get("payload",{}).get("type") in ("task_started","user_message"):
                 stamp=row.get("timestamp")
@@ -234,6 +262,8 @@ def welcome_screen(i):
         return False
     if not lines: return False
     if i["kind"]=="codex":
+        if "» Ask Codex to do anything" in lines and any("for agents" in row and "shortcuts" in row for row in lines):
+            return not any(row.startswith(("• ", "› ")) for row in lines)
         return (lines[0].startswith(">_ OpenAI Codex")
                 and any(s.startswith("To get started, describe a task") for s in lines)
                 and [s for s in lines if s.startswith("›")]==["› Ask Codex to do anything"])
@@ -275,7 +305,7 @@ def codex_fork(i):
     with database("codex") as db:
         for uid,path in db.execute(sql,(i["cwd"],int(started),int(started)+1)):
             if not path or uid==parent: continue
-            row=next(jsonlines(Path(path)),{})
+            row=next(rollout(path),{})
             if row.get("type")!="session_meta": continue
             meta=row.get("payload",{})
             if meta.get("id")!=uid or meta.get("forked_from_id")!=parent: continue
@@ -299,8 +329,8 @@ def selected_history(i,screen):
         # might itself be the opening question in a different thread.
         if not text.lstrip().startswith(">_ OpenAI Codex"): return ""
         if "T R A N S C R I P T" in text or "enter resume" in text or "Thread forked from" in text: return ""
-        pairs=re.findall(r"^› (.+)\n• (.+)$",text,re.M)
-        if not pairs or re.search(r"^› (.+)$",text,re.M)[1]!=pairs[0][0]: return ""
+        pairs=re.findall(r"^[›»] (.+)\n• (.+)$",text,re.M)
+        if not pairs or re.search(r"^[›»] (.+)$",text,re.M)[1]!=pairs[0][0]: return ""
         question,answer=pairs[0][0],pairs[-1][1]
         sql="""SELECT id FROM threads WHERE cwd=? AND first_user_message=?
                AND archived=0 AND agent_role IS NULL LIMIT 2"""
@@ -375,7 +405,7 @@ def identify(i):
             if (not any(uid in found and start<=t<=end for uid,t in events)
                     and not distinct_peers(pending,others,found)):
                 found.clear()
-        occupied=any(o["native"] in found or (o.get("probe") and
+        occupied=any(o["native"] in found or (o["cwd"]==i["cwd"] and o.get("probe") and
                      o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)
         if len(found)==1 and not occupied:
             cur["native"]=found.pop()
@@ -393,46 +423,197 @@ def text_parts(blocks):
     return "\n".join(b["text"] for b in blocks if isinstance(b,dict)
                      and b.get("type") in ("text","output_text") and isinstance(b.get("text"),str))
 
-def result(i):
-    """Only return assistant text, never raw traces, tool arguments or reasoning."""
-    kind=i["kind"]
-    ident=i["native"]
-    if not ident: return None
-    try:
-        if kind=="claude":
-            answer=None
-            for j in jsonlines(project(i["cwd"])/(ident+".jsonl"),4*1024*1024):
-                if j.get("type")=="user" and not j.get("isMeta") and text_parts(j["message"]["content"]): answer=None
-                if j.get("type")=="assistant" and not j.get("isSidechain"):
-                    t=text_parts(j["message"]["content"])
-                    if t: answer=("error" if j.get("isApiErrorMessage") else "assistant",t)
-            return answer
-        if kind=="agy": return None
+def milliseconds(stamp):
+    if isinstance(stamp,(int,float)): return int(stamp)
+    if not isinstance(stamp,str): return None
+    try: return int(datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()*1000)
+    except (ValueError,OverflowError,OSError): return None
+
+class Replies:
+    """Keep only the current public answer and its immediate predecessor."""
+    def __init__(self):
+        self.last=self.previous=None
+        self.started=self.prompt=self.turn_id=None
+        self.phase="unknown"
+
+    def start(self,stamp,prompt=None,turn_id=None):
+        if self.last: self.previous=self.last
+        self.last=None
+        self.phase="pending"
+        self.started=milliseconds(stamp)
+        self.prompt=revision(prompt.strip()) if isinstance(prompt,str) and prompt.strip() else None
+        self.turn_id=turn_id
+
+    def answer(self,source,text,phase):
+        if isinstance(text,str) and text:
+            self.last=(source,text)
+            self.phase=phase
+
+    def fresh(self,i):
+        # A delayed, repeated "continue" must not revive the previous answer.
+        if not i.get("turn"): return True
+        fingerprint,stamp=i["turn"]
+        if self.started is None or self.started<stamp: return False
+        return not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
+
+def codex_replies(path,r):
+    for j in rollout(path,4*1024*1024):
+        if not isinstance(j,dict) or j.get("type")!="event_msg": continue
+        p=j.get("payload")
+        if not isinstance(p,dict): continue
+        event=p.get("type")
+        if event=="task_started":
+            r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
+        elif event=="user_message":
+            tid=r.turn_id if r.phase=="pending" else None
+            r.start(j.get("timestamp"),p.get("message"),p.get("turn_id") or tid)
+        elif r.turn_id and p.get("turn_id") and r.turn_id!=p["turn_id"]:
+            continue
+        elif event=="turn_aborted":
+            r.last=None
+            r.phase="aborted"
+        elif event=="task_complete" and r.phase!="aborted":
+            r.answer("complete",p.get("last_agent_message"),"final")
+
+def claude_replies(path,r):
+    for j in jsonlines(path,4*1024*1024):
+        if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
+        msg=j.get("message")
+        if not isinstance(msg,dict): continue
+        content=msg.get("content")
+        text=text_parts(content)
+        if j.get("type")=="user" and text:
+            r.start(j.get("timestamp"),text)
+        elif j.get("type")=="assistant":
+            if j.get("isApiErrorMessage"):
+                r.answer("error",text,"error")
+                continue
+            tool=isinstance(content,list) and any(isinstance(b,dict) and b.get("type")=="tool_use" for b in content)
+            phase="final" if msg.get("stop_reason") in ("end_turn","stop_sequence") and not tool else "progress"
+            r.answer("assistant",text,phase)
+            if tool: r.phase="progress"
+
+def opencode_replies(db,ident,cwd,r):
+    # Traverse backwards to the previous user turn, even if idle events follow.
+    rows=[]
+    for kind,stamp,data in db.execute("""SELECT m.type,m.time_created,m.data FROM session_message m
+            JOIN session_v2 s ON s.id=m.session_id WHERE m.session_id=? AND s.directory=?
+            AND m.type IN ('user','assistant','idle','error') ORDER BY m.seq DESC""",(ident,cwd)):
+        rows.append((kind,stamp,data))
+        if kind=="user" and sum(row[0]=="user" for row in rows)==2: break
+    for kind,stamp,data in reversed(rows):
+        if kind=="idle":
+            if r.last and r.phase=="progress": r.phase="final"
+            continue
+        obj=json.loads(data)
+        if not isinstance(obj,dict): continue
+        if kind=="user": r.start(stamp,obj.get("text"))
+        elif kind=="assistant":
+            text=text_parts(obj.get("content"))
+            finished=obj.get("finish") in ("stop","end_turn")
+            r.answer("assistant",text,"final" if finished else "progress")
+        elif kind=="error":
+            r.phase="error"
+
+def replies(i):
+    r=Replies()
+    kind,ident=i["kind"],i["native"]
+    if not ident or kind=="agy": return r
+    if kind=="claude":
+        claude_replies(project(i["cwd"])/(ident+".jsonl"),r)
+    else:
         with database(kind) as c:
             if kind=="codex":
-                r=c.execute("SELECT rollout_path FROM threads WHERE id=? AND cwd=?",(ident,i["cwd"])).fetchone()
-                if not r: return None
-                answer=None
-                for j in jsonlines(Path(r[0]),4*1024*1024):
-                    if j.get("type")!="event_msg": continue
-                    p=j.get("payload",{})
-                    if p.get("type") in ("task_started","turn_aborted"): answer=None
-                    if p.get("type")=="task_complete" and p.get("last_agent_message"):
-                        answer=("complete",p["last_agent_message"])
-                return answer
-            if kind=="opencode":
-                r=c.execute("SELECT m.type,json_extract(m.data,'$.content') FROM session_message m JOIN session_v2 s ON s.id=m.session_id WHERE m.session_id=? AND s.directory=? AND m.type IN ('user','assistant') ORDER BY m.seq DESC LIMIT 1",(ident,i["cwd"])).fetchone()
-                if r and r[0]=="assistant" and r[1]:
-                    t=text_parts(json.loads(r[1]))
-                    if t: return ("assistant",t)
-    except (OSError,ValueError,sqlite3.Error,KeyError,TypeError): pass
-    return None
+                row=c.execute("SELECT rollout_path FROM threads WHERE id=? AND cwd=?",(ident,i["cwd"])).fetchone()
+                if row and row[0]: codex_replies(row[0],r)
+            elif kind=="opencode":
+                opencode_replies(c,ident,i["cwd"],r)
+    return r
+
+READ_ERRORS=(OSError,ValueError,sqlite3.Error,KeyError,TypeError,OverflowError)
+
+def result(i):
+    """Native-only lookup for matching an explicitly selected conversation."""
+    try:
+        r=replies(i)
+        return r.last if r.fresh(i) else None
+    except READ_ERRORS: return None
+
+def screen_answer(kind,s):
+    """Never call text from an unrecognized screen a complete reply."""
+    lines=compact(s).splitlines()
+    prefix={"agy":"> ","codex":"› ","claude":"❯ "}.get(kind)
+    if kind=="agy":
+        while lines and (lines[-1].strip()==">" or lines[-1].startswith("? for shortcuts")): lines.pop()
+    elif kind in ("codex","claude"):
+        for k in range(len(lines)-1,-1,-1):
+            if (lines[k].strip()==prefix.strip() or (kind=="codex" and
+                    (lines[k].startswith(("› Ask Codex to do anything","» ")) or lines[k].strip()=="»"))):
+                lines=lines[:k]
+                break
+    if prefix:
+        for k in range(len(lines)-1,-1,-1):
+            if lines[k].startswith(prefix) and not lines[k].startswith("> Plan mode:"):
+                body=lines[k+1:]
+                if kind=="codex":
+                    # Continuations of a long prompt are indented. Start at the
+                    # first public assistant line, never the echoed question.
+                    first=next((j for j,line in enumerate(body) if line.startswith("• ")),None)
+                    if first is not None: body=body[first:]
+                return "\n".join(body).strip(),True
+    if kind=="opencode":
+        for k in range(len(lines)-1,-1,-1):
+            if re.match(r"^ *[┃│]  \S",lines[k]):
+                return "\n".join(lines[k+1:]).strip(),True
+    return compact(s).strip(),False
 
 def screen_reply(kind,s):
-    lines=compact(s).splitlines()
-    if kind=="agy":
-        start=next((k for k in reversed(range(len(lines))) if re.match(r"^> \S",lines[k]) and not lines[k].startswith("> Plan mode:")),None)
-        if start is not None:
-            lines=lines[start+1:]
-            while lines and (lines[-1].strip()==">" or lines[-1].startswith("? for shortcuts")): lines.pop()
-    return "\n".join(lines[-18:]).strip()
+    return screen_answer(kind,s)[0]
+
+def report(i,p,screen,state,limit,previous=False):
+    """Separate attribution, phase and clipping. A screen alone cannot attest completion."""
+    note=""
+    r=Replies()
+    try:
+        r=replies(i)
+    except CompressedHistory as exc:
+        note=str(exc)+"，已改读屏幕"
+    except READ_ERRORS:
+        note="原生记录不可用，已改读屏幕"
+    fresh=r.fresh(i)
+    got=r.last if fresh else None
+    phase=r.phase
+    uncertain=False
+    if previous:
+        got=r.previous if fresh else r.last or r.previous
+        source,text=got or ("none","")
+        phase="previous" if got else "unknown"
+        if not got: note="未找到可核对的上一轮原生答复"
+    elif got:
+        source,text=got
+        if phase=="final" and state in ("busy","attention","error"):
+            phase="progress"
+    else:
+        if not fresh:
+            phase="pending"
+        if state=="error": phase="error"
+        elif state=="busy" and phase in ("pending","unknown"): phase="progress"
+        source="screen"
+        tail=capture(i,EXIT_HISTORY,join=True) if p and p["dead"] else screen
+        text,bounded=screen_answer(i["kind"],tail)
+        if limit==0 and not bounded and p:
+            more=capture(i,30000,join=True)
+            whole,found=screen_answer(i["kind"],more)
+            if found: text,bounded=whole,True
+        uncertain=not bounded
+        old=r.previous if fresh else r.last
+        if (old and old[1] and old[1] in text) or (not fresh and r.last and not bounded):
+            text=""
+            note="本轮还没有可核对的新答复，可用 --previous 回看旧答"
+        elif not note:
+            note="仅有屏幕内容，可能不完整" if bounded else "屏幕中的轮次边界不明，可能包含回显或截断"
+    clipped=0<limit<len(text)
+    if clipped: text="[…]"+text[-limit:]
+    out=dict(source=source,phase=phase,final=phase=="final",truncated=clipped,ambiguous=uncertain,text=text)
+    if note: out["note"]=note
+    return out

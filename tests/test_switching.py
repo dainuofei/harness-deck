@@ -263,12 +263,18 @@ class Switching(unittest.TestCase):
             view.write(b"/new", raw=False)
             view.write(b"\x15")
             view.write(b"\r")
-            self.assertEqual(e.load("desk"), view.item)
+            record=e.load("desk")
+            self.assertEqual(record.pop("turn")[0],e.revision("other text"))
+            self.assertFalse(record.pop("busy_seen"))
+            self.assertEqual(record,view.item)
             with patch("pane.time.monotonic", return_value=100):
                 view.write(b"/new", raw=False)
             with patch("pane.time.monotonic", return_value=101):
                 view.write(b"\r")
-            self.assertEqual(e.load("desk"), view.item)
+            record=e.load("desk")
+            self.assertEqual(record.pop("turn")[0],e.revision("other text"))
+            self.assertFalse(record.pop("busy_seen"))
+            self.assertEqual(record,view.item)
             self.assertEqual(screen.call_count, 4)
 
     def test_opencode_picker_and_close_depend_on_the_active_row(self):

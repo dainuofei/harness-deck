@@ -181,7 +181,7 @@ def screen_revision(i, screen):
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
     """Start a new input generation under locked(), preserving the pane and label."""
-    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","selecting","forked_at"):
+    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","selecting","forked_at"):
         i.pop(key,None)
     if selecting or forked_at is not None: i["selecting"]=i["native"]
     if forked_at is not None: i["forked_at"]=forked_at
@@ -310,15 +310,16 @@ def unlinked_peers(i, entries):
             and not o["native"]}
 
 def record_submission(i,text,submitted,*,manual=False):
-    """Keep only a fingerprint and timing evidence for the first submitted turn."""
+    """Track the latest submission separately from first-turn identity evidence."""
     command=chat_command(i["kind"],text.strip())
     if command:
         switch_conversation(i,forked_at=submitted if command=="/fork" else None)
         return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe")
-    if manual and (not unlinked or not i.get("conversation") or not text or text.startswith("/")):
-        return
-    if unlinked and i["kind"]!="claude":
+    if manual and (not text or text.startswith("/")): return
+    i["turn"]=[revision(text.strip()),int(submitted*1000)]
+    i["busy_seen"]=False
+    if unlinked and i["kind"]!="claude" and (not manual or i.get("conversation")):
         i["probe"]=[revision(text.strip()),submitted]
         i["probe_end"]=time.time()
         peers=unlinked_peers(i,items())
@@ -338,7 +339,7 @@ def submission_view(i,click=None):
 @contextlib.contextmanager
 def manual_submit(item,click=None,pending=None):
     """Observe a focused Enter or click, never a draft edit or paste."""
-    if item["kind"] not in ("codex","opencode"):
+    if item["kind"] not in ("codex","opencode","claude"):
         yield
         return
     i=load(item["id"])
@@ -417,7 +418,8 @@ def press(key,keys,expected=None):
         if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
         command=("send-keys","-c","","-t","="+i["target"]+":")
-        if i["kind"] in ("codex","opencode") and "Enter" in keys:
+        if "Enter" in keys and (i["kind"] in ("codex","opencode") or
+                                i["kind"]=="claude" and p.get("paste")):
             # Editing or navigating before Enter can change which command
             # is selected. Observe the submission, not the original draft.
             index=keys.index("Enter")

@@ -41,6 +41,7 @@ def parser():
     a.add_argument("--reader",help="独立的 --delta 观察者名称")
     a.add_argument("--raw",action="store_true")
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
+    a.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
     for op,desc in [("send","提交任务或追问"),("key","发送导航键"),("interrupt","发送一次 Esc")]:
         a=cmd(op,desc)
@@ -128,14 +129,12 @@ def execute(a):
         i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
         state=status(i,p,joined)
-        got=native.result(i)
-        if got:
-            source,text=got
-        else:
-            tail=capture(i,EXIT_HISTORY,join=True) if p and p["dead"] else s
-            source,text="screen",native.screen_reply(i["kind"],tail)
-        if a.chars>0 and len(text)>a.chars: text="[…]"+text[-a.chars:]
-        return dict(id=a.id,state=state,source=source,rev=screen_revision(i,s),text=text)
+        out=native.report(i,p,joined,state,a.chars,a.previous)
+        current=load(a.id)
+        check_destination(current,destination(i))
+        if current.get("turn")!=i.get("turn"):
+            raise Problem("读取期间有新消息，请重新查看本轮答复")
+        return dict(id=a.id,state=state,rev=screen_revision(i,s),**out)
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
         target=destination(load(a.id))
@@ -165,7 +164,11 @@ def display(op,rows):
     elif op=="history":
         print(rows["id"],time.strftime("%m-%d %H:%M",time.localtime(rows["updated"])),rows["title"],sep="\t")
     elif "text" in rows:
-        print(" ".join(str(v) for k,v in rows.items() if k!="text"))
+        head=[str(rows[k]) for k in ("id","state","source","rev") if k in rows]
+        head.extend(f"{k}={v}" for k,v in rows.items()
+                    if k not in ("id","state","source","rev","text","note"))
+        print(" ".join(head))
+        if rows.get("note"): print(rows["note"])
         if rows["text"]: print(rows["text"])
     else: print(" ".join(f"{k}={v}" for k,v in rows.items()))
 

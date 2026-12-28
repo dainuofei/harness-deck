@@ -26,6 +26,11 @@ hd result review --json  # 假设 review 先交付
 
 等待只是提醒你去看。退出码 3 表示等到了时限。遇到 `cause=removed` 或 `replaced`，停下对旧目标的操作，重新核对列表。批量读取退出码 2 时检查各项，继续处理读到的窗口。已处理完、已暂停或已退出的窗口移出等待集合，避免它一直先返回。长任务正常推进时可以拉长间隔。
 
+- 新窗口先看 `created` 和 `submitted`。启动中就等它就绪，提交过的任务不要重复发送。登录、报错和退出要及时检查。
+- 读屏时，`draft=true` 或草稿状态不明都先别输入。`active` 只反映近期画面活动。`generation=unknown` 且 `busy_seen=true` 时，上次的生成提示可能被遮住了。`ready` 只描述输入框。发送前仍要核对新消息和本轮结果。
+- 看回复时，`phase=pending` 继续等，`progress` 看方向，`final` 核对交付物，`error` 或 `aborted` 查原因。`source=screen` 只作线索，结合原生上下文和产物判断。需要旧答时单独用 `hd result review --previous`，别把它当成追问的答案。
+- 长任务可以用 `hd read build review --delta --reader lead -n 24 --json`，多个观察者用不同的名字。`deleted` 非零、`truncated=true` 或边界不明时，去掉增量参数补看全文。
+
 屏幕暂时安静、回显了任务文字、出现一段助手消息，都不足以证明本轮已完成。结果可能仍是上一轮的，拿不准就查上下文和实际产物。比如复现者先发现“只有小窗口会误点”，就让它找出临界宽度，及时告诉修复者缩小范围。修完再让复现者用原步骤复查。
 
 ## 常用操作
