@@ -37,6 +37,25 @@ class Signals(unittest.TestCase):
             check("response_item", "attention", type="function_call", name="request_user_input", call_id="c")
             check("event_msg", "idle", type="turn_aborted", turn_id="one")
             check("event_msg", "busy", type="task_started", turn_id="two")
+            check("event_msg", "attention", type="item_completed", item=dict(type="AgentMessage",id="q",questions=[{}]))
+            check("response_item", "attention", type="function_call_output", call_id="q")
+            check("event_msg", "busy", type="item_completed", item=dict(type="UserMessage",id="reply"))
+
+    def test_timer_drift_preserves_selection_but_not_a_different_question(self):
+        def version(x, t, answer):
+            raw=f"• Working ({t}s • esc to interrupt)\n  ? 1 question · {t}s\n    ⇧← to answer\n{answer}\n"
+            return e.screen_revision(dict(kind="codex",target="a"),e.Screen(raw,f"{x} 0 0 %0 80"))
+        self.assertEqual(version(1,8,"CSV"),version(9,10,"CSV"))
+        self.assertNotEqual(version(1,8,"CSV"),version(9,10,"\033[7mCSV\033[0m"))
+
+    def test_terminal_input_encodings(self):
+        self.assertEqual(controls.key_bytes("?"),b"?")
+        self.assertEqual(controls.key_bytes("S-Enter"),b"\033[13;2u")
+        self.assertEqual(controls.key_name("F13"),"S-F1")
+        info=dict(mouse=True,sgr_mouse=True,cols=80,rows=24)
+        self.assertEqual(controls.pointer(info,"click",3,4),b"\033[<0;4;5M\033[<0;4;5m")
+        frame=controls._render("See \033]8;;https://example.org\033\\Label\033]8;;\033\\ \033[7mPDF\033[0m")
+        self.assertEqual(frame["styles"][0],[0,10,"7"])
 
     def test_opencode_probes_only_current_session_and_never_replies(self):
         item = dict(kind="opencode", native="ses_one", cwd="/")
@@ -87,6 +106,12 @@ class Signals(unittest.TestCase):
             tm.return_value="%7 0 80 24 4 4 1 1 1\ntext\n"
             with self.assertRaises(e.Problem):
                 controls.act("a", rev, keys=["Down"])
+            with patch.dict(i,kind="codex"), patch.dict(p,codex_turn="one",codex_questions=("q1",)):
+                question=controls.read("a")
+                p["codex_questions"]=("q2",)
+                self.assertNotEqual(question["scope"],controls.read("a")["scope"])
+                with self.assertRaises(e.Problem):
+                    controls.act("a",question["rev"],keys=["Enter"])
             self.assertTrue(all(c.args[0]=="display-message" for c in tm.call_args_list))
 
 

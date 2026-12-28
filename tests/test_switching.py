@@ -264,6 +264,9 @@ class Switching(unittest.TestCase):
             self.assertFalse(prompt.chat_command("agy", command))
         self.assertFalse(prompt.chat_command("opencode", "/clear"))
         self.assertFalse(prompt.chat_command("codex", "/ne"))
+        item=dict(self.item,kind="opencode")
+        e.record_submission(item,"/models",1.2)
+        self.assertNotIn("turn",e.load("desk"))
 
     def test_empty_enter_or_paste_never_rewrites_the_current_conversation(self):
         item=dict(self.item,kind="codex")

@@ -286,7 +286,7 @@ os.read(0, 1)
         self.assertNotEqual(old["rev"],current["rev"])
         self.assertEqual(event["rev"],current["rev"])
         self.assertEqual(deck.execute(deck.parser().parse_args(["result","desk"]))["rev"],current["rev"])
-        for op in (["send","desk","old"],["key","desk","Up"],["interrupt","desk"]):
+        for op in (["send","desk","old"],["key","desk","Up"],["interrupt","desk"],["close","desk","--yes"]):
             with self.subTest(op=op), self.assertRaisesRegex(e.Problem,"画面已变"):
                 deck.execute(deck.parser().parse_args([*op,"--if-rev",old["rev"]]))
         self.assertEqual(e.read("desk")["rev"],current["rev"])
@@ -302,6 +302,22 @@ os.read(0, 1)
         # A read-only wait can still recognize a pre-upgrade before value.
         self.assertEqual(e.wait(["desk"],timeout=0,until="READY",after=legacy)[0]["event"],"timeout")
 
+    def test_enter_hides_previous_reply_until_the_new_turn_is_published(self):
+        old=native.Replies()
+        old.answer("complete","OLD","final")
+        for screen in (False,True):
+            e.save(self.i)
+            line="› second" if screen else "› first"
+            e.paste(self.i,line.encode(),raw=True)
+            self.assertEqual(e.wait(["desk"],timeout=2,until=line)[0]["event"],"match")
+            rev=(deck.controls.read if screen else e.read)("desk")["rev"]
+            deck.execute(deck.parser().parse_args(["key","desk","Enter","--if-rev",rev]))
+            current=e.load("desk")
+            with patch.object(native,"replies",return_value=old):
+                result=native.report(current,None,"","busy",0)
+                self.assertEqual((result["phase"],result["text"]),("pending",""))
+                self.assertEqual(native.report(current,None,"","busy",0,previous=True)["text"],"OLD")
+
     def test_queue_uses_current_codex_shortcut_only_after_paste(self):
         hint="› next\n─────────\n  tab to queue message\n"
         for kind,queue,footer,key in (
@@ -309,6 +325,7 @@ os.read(0, 1)
             ("codex",True,"› next\n─────────\n  ? for shortcuts\n","Enter"),
             ("codex",False,hint,"Enter"),
             ("opencode",True,hint,"Enter"),
+            ("codex",False,"Pick a format\n\033[7mCSV\033[0m\nPDF\n",None),
         ):
             with self.subTest(kind=kind,queue=queue,key=key):
                 e.save(dict(self.i,kind=kind))
@@ -325,6 +342,12 @@ os.read(0, 1)
                 field=e.Screen("› \n","2 0 1")
                 with patch.object(e,"tm",simulate), patch.object(e,"paste",lambda i,b:events.append(b)), \
                         patch.object(e,"screen_pair",return_value=(field, field)):
+                    if key is None:
+                        with self.assertRaises(e.Problem) as error:
+                            e.send("desk","next")
+                        self.assertEqual(error.exception.details,dict(pasted=True,submitted=False))
+                        self.assertEqual(events,[b"next","check"])
+                        continue
                     e.send("desk","next",queue=queue)
                 self.assertEqual(events,[b"next","check",key])
 
