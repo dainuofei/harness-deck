@@ -115,7 +115,7 @@ class Test(unittest.TestCase):
         self.assertRaises(e.Problem,e.send,"desk","oops",expected=rev)
         self.assertRaises(e.Problem,e.send,"desk","X\x1b[201~X")
         self.assertRaises(e.Problem,e.load,"../x")
-        e.press("desk",["Escape"])
+        deck.controls.act("desk",deck.controls.read("desk")["rev"],keys=["Escape"])
         self.assertIn("CANCELLED",e.read("desk")["text"])
 
     def test_long_task_and_attachment_paths(self):
@@ -275,7 +275,7 @@ class Test(unittest.TestCase):
             self.assertNotIn("xyz",e.capture(self.i))
             e.send("desk","BOT")
             until("BOT")
-            e.press("desk",["Escape"])
+            deck.controls.act("desk",deck.controls.read("desk")["rev"],keys=["Escape"])
             until("CANCELLED")
             scope=deck.controls.read("desk")["scope"]
             key("人工草稿")

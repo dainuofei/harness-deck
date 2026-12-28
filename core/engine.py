@@ -3,7 +3,7 @@ import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, ti
 from pathlib import Path
 from preview import LINK, SGR
 import surface
-from prompt import chat_enter, pasted_in_editor, operation_grid, operation_cursor, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
+from prompt import chat_enter, focused_lines, pasted_in_editor, operation_grid, operation_cursor, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -294,7 +294,7 @@ def begin_turn(i):
     if i.get("turn"):
         i["recent_turns"]=(i.get("recent_turns",[])+[i["turn"]])[-16:]
     # Retire obsolete data from older installations only at a real boundary.
-    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool"):
+    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted"):
         i.pop(key,None)
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
@@ -408,6 +408,24 @@ def refresh_session(i,p,*,under_lock=False):
     import native
     i=_refresh_identity(i,p,under_lock=under_lock)
     if not p or p["dead"] or p.get("unresolved"): return i
+    # OpenCode can undo an interrupted turn, removing even its user row.
+    # Only acknowledge that rollback after this controller's Escape when
+    # the exact submitted text has reappeared in the original composer.
+    if (i.get("kind")=="opencode" and not i.get("retracted") and i.get("native")
+            and i.get("interrupted_at") and i["interrupted_at"]==i.get("screen_input")
+            and i.get("turn") and i["turn"][0] and p.get("paste") and p.get("visible")):
+        if not under_lock:
+            with locked(i["id"]):
+                cur=load(i["id"])
+                if destination(cur)!=destination(i): return i
+                return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
+        field=focused_lines(*editor(i))
+        if field and field[0] in ("┃","│"):
+            lines=[s.rstrip() for s in field[1]]
+            if (any(revision(sep.join(lines).strip())==i["turn"][0] for sep in (""," ","\n"))
+                    and native.opencode_retracted(i)):
+                i["retracted"]=True
+                save(i)
     if not i.get("entered") or not i.get("native"): return i
     # Enter alone may be an editor action. Invalidate a previous
     # reply and wait only after the client publishes a new input boundary.
@@ -450,6 +468,7 @@ def classify(i,p):
     if entered and now-entered<1.25 and (not started or started<int(entered*1000)):
         return "starting","submission"
     if state=="idle": return state,"native"
+    if i.get("retracted") and not p.get("unresolved"): return "idle","native"
     if i.get("turn"):
         if now*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
         return "unknown","none"
@@ -814,33 +833,6 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
         time.sleep(.33)
 
 KEYS=("Space","Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
-def press(key,keys,expected=None):
-    if not keys or any(x not in KEYS for x in keys): raise Problem("可用按键 "+" ".join(KEYS))
-    with locked(key):
-        i=load(key)
-        p=getpane(i)
-        refresh_session(i,p,under_lock=True)
-        s,joined=screen_pair(i)
-        if expected is not None and screen_revision(i,s)!=expected: raise Problem("画面已变，请先重新读取")
-        if any(x not in ("Escape","C-c") for x in keys):
-            import native
-            if interface(i,p,s) or status(i,p)=="attention" or (i["kind"]=="opencode" and i.get("native")
-                                            and native.opencode_pending(i,permission_first=True)):
-                raise Problem("确认界面需要用户处理")
-        i=invalidate_input(i)
-        command=("send-keys","-c","","-t","="+i["target"]+":")
-        if "Enter" in keys and (i["kind"] in ("codex","opencode","agy") or
-                                i["kind"]=="claude" and p.get("paste")):
-            # Timestamp Enter separately from any preceding editing keys.
-            index=keys.index("Enter")
-            if index:
-                tm(*command,*keys[:index])
-                time.sleep(.08)
-            chat=not index and isinstance(s,Screen) and chat_enter(*s.field()) and has_draft(i["kind"],*s.field())
-            with manual_submit(i,chat=chat):
-                tm(*command,*keys[index:])
-        else:
-            tm(*command,*keys)
 
 def remove(key, *, confirmed_target=None, exited_target=None, expected=None):
     """Check the displayed conversation or the exact exited terminal under the removal lock."""

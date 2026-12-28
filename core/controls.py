@@ -182,8 +182,22 @@ def read(key):
         _, info, raw = _snapshot(key, initial)
     return dict(info, **_render(raw))
 
+def from_read(key,expected):
+    """Upgrade a plain read guard from one locked frame, without sending a key."""
+    initial=_prepare(key)
+    with e.locked(key):
+        item,info,raw=_snapshot(key,initial)
+        cursor=info["cursor"]
+        meta=[cursor["x"],cursor["y"],int(cursor["visible"]),info["pane"],info["cols"],
+              int(info["bracketed"]),int(info["alternate"]),int(info["mouse"]),int(info["appkeys"]),info["rows"]]
+        if e.screen_revision(item,e.Screen(raw," ".join(map(str,meta))))!=expected:
+            raise e.Problem("画面已变，请先重新读取。未输入")
+        if info["state"]=="attention":
+            raise e.Problem("交互界面请先用 inspect 核对")
+        return info["rev"]
 
-def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
+
+def act(key, expected, *, keys=None, chord=False, text=None, literal=False, multiline=False,
         mouse=None, size=None, interrupt=None, same_form=None):
     """Consume one version. Never submit implicitly or run a sequence blind."""
     if not expected or not expected.startswith("screen-"):
@@ -198,7 +212,10 @@ def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
             text = e.clean(text)
             if not multiline and ("\n" in text or "\t" in text):
                 raise e.Problem("多行草稿请加 --multiline，提交须单独按键")
-    if keys is not None:
+    if chord:
+        if not keys or len(keys)!=2 or keys[0]!="C-x" or not re.fullmatch("[a-z]|C-s",keys[1]):
+            raise e.Problem("原生前缀快捷键需为 C-x 加单个小写字母或 C-s")
+    elif keys is not None:
         if len(keys) != 1:
             raise e.Problem("每次只按一个键，随后重新读屏")
         name = key_name(keys[0])
@@ -210,7 +227,8 @@ def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
         if interrupt is not None:
             original=interrupt["_item"]
             cursor=info["cursor"]
-            if (keys!=["Escape"] or info["state"]!="busy" or info["state_source"]!="native"
+            if ((interrupt.get("_strict") and info["rev"]!=expected)
+                    or keys!=["Escape"] or info["state"]!="busy" or info["state_source"]!="native"
                     or info["scope"]!=interrupt["scope"] or info["pane"]!=interrupt["pane"]
                     or item.get("screen_input")!=original.get("screen_input")
                     or item.get("entered")!=original.get("entered") or not info["bracketed"]
@@ -224,12 +242,21 @@ def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
             raise e.Problem("暂时无法确认当前对话，请重新读屏")
         if info["request"] == "permission":
             raise e.Problem("原生权限请求需要用户处理")
+        if chord:
+            cursor=info["cursor"]
+            supported=(item["kind"]=="opencode" and len(keys[1])==1 or
+                       item["kind"]=="claude" and keys[1]=="C-s")
+            if (not supported or info["state"] not in ("idle","busy") or info["request"]
+                    or not info["bracketed"] or e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"])):
+                raise e.Problem("未确认该客户端快捷键或空输入框，未输入")
         if text is not None and not literal and not info["bracketed"]:
             raise e.Problem("当前终端未启用受保护的粘贴模式")
         if mouse:
             data = pointer(info, *mouse)
         # Invalidate even if the key is ignored or redraws an identical frame.
         item["screen_input"] = item.get("screen_input", 0) + 1
+        if interrupt is not None and item.get("turn"):
+            item["interrupted_at"]=item["screen_input"]
         e.save(item)
         pane = info["pane"]
         if size is not None:
@@ -241,6 +268,8 @@ def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
             e.paste(item, data, raw=True, pane=pane)
         elif text is not None:
             e.paste(item, text.encode(), raw=literal, pane=pane)
+        elif chord:
+            e.tm("send-keys","-c","","-t",pane,*keys)
         elif (data := key_bytes(name)) is not None:
             e.paste(item, data, raw=True, pane=pane)
         else:

@@ -129,7 +129,11 @@ def digest(r, detail=True):
                        truncated=reply["truncated"],ambiguous=reply["ambiguous"])
             # A draft belongs to the editor, not to the completed turn.
             # Native replies can be delivered without touching the editor.
-            if reply["final"] or reply["phase"]=="observed" or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
+            if reply["phase"]=="aborted":
+                note=reply.get("note","本轮已中断")
+                if i.get("retracted") and r["draft"] and i.get("interrupted_at")==i.get("screen_input"):
+                    out.update(restored=True,next="检查已还原的草稿，不要重复发送")
+            elif reply["final"] or reply["phase"]=="observed" or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
                 note=reply["text"]
                 if reply["truncated"] and out.get("task"):
                     out["next"]=f"result {r['id']} --task {out['task']} -n 0"
@@ -545,6 +549,8 @@ def back(key,expected=None):
 
 
 def interrupt(key,expected=None):
+    if expected and not expected.startswith("screen-"):
+        expected=controls.from_read(key,expected)
     r=frame(key)
     if expected and r["rev"]!=expected: raise Problem("状态已变，请重新 inspect")
     if r["state"]!="busy" or r["state_source"]!="native" or r["view"]!="terminal" or r["draft"] is not False:
@@ -554,7 +560,7 @@ def interrupt(key,expected=None):
         raise Problem("目标或人工输入已变化，请先 inspect")
     # Output can keep streaming. Check the native turn, focus and input
     # epochs under the write lock instead of racing the spinner.
-    result=controls.act(key,r["rev"],keys=["Escape"],interrupt=None if expected else r)
+    result=controls.act(key,r["rev"],keys=["Escape"],interrupt=dict(r,_strict=bool(expected)))
     if r["kind"]!="opencode": return feedback(r,result)
     after,change=settle(r,.45)
     if (change=="redrawn" and r["scope"]==after["scope"] and after["state"]=="busy"

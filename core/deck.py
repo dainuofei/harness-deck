@@ -98,15 +98,17 @@ def parser():
             a.add_argument("text",nargs="?",help="- 从 stdin 读")
         if op=="send":
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
-        if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
+        if op=="key":
+            a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
+            a.add_argument("--chord",action="store_true",help="一次投递 OpenCode 的 C-x 字母或 Claude 的 C-x C-s")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
     a.add_argument("--task",help="只等一个窗口的指定任务，任务被替换时立即返回")
     a.add_argument("ids",nargs="*")
-    a.add_argument("--events",action="store_true",help="只返回新事件，省略 ID 时 --any 默认启用")
+    a.add_argument("--events",action="store_true",help="只返回新事件，--any 未指定等待条件时默认启用")
     a.add_argument("--reader",help="事件观察者名，后续交互请设同名 HDECK_READER")
     a.add_argument("--stall",type=float,default=120,help="忙碌或未知时画面未变化的秒数，0 关闭提示")
     a.add_argument("--timeout",type=float,default=90)
-    a.add_argument("--idle",type=float,default=3)
+    a.add_argument("--idle",type=float,help="明确等待画面静默的秒数，默认 3 秒")
     condition=a.add_mutually_exclusive_group()
     condition.add_argument("--until",default="",help="屏幕出现指定字面字符串")
     condition.add_argument("--until-idle",action="store_true",help="等待确认空闲，遇到确认、错误或退出也会返回")
@@ -191,12 +193,14 @@ def execute(a):
         if (a.auto and a.size) or (not a.auto and len(a.size)!=2):
             raise Problem("请指定列数和行数，或单独使用 --auto")
         return pilot.operate(a.id,a.if_rev,size=a.size)
-    if op=="interrupt" and (not a.if_rev or a.if_rev.startswith("screen-")):
-        return pilot.interrupt(a.id,a.if_rev)
-    if op=="key" and (not a.if_rev or a.if_rev.startswith("screen-")):
-        return pilot.operate(a.id,a.if_rev,keys=a.keys)
-    if op=="key" and any(key not in KEYS for key in a.keys):
-        raise Problem("字面键和组合键需要 hd read --screen 返回的版本")
+    if op=="interrupt": return pilot.interrupt(a.id,a.if_rev)
+    if op=="key":
+        expected=a.if_rev
+        if expected and not expected.startswith("screen-"):
+            if a.chord or any(key not in KEYS for key in a.keys):
+                raise Problem("字面键和组合键需要 hd read --screen 返回的版本")
+            expected=controls.from_read(a.id,expected)
+        return pilot.operate(a.id,expected,keys=a.keys,chord=a.chord)
     if op=="read":
         if a.screen and (a.history or a.delta or a.reader or a.raw or a.lines!=24):
             raise Problem("--screen 只读取当前完整画面，不能与其他读取模式合用")
@@ -242,13 +246,15 @@ def execute(a):
         msg,meta=messages.prepare(body,a.file,inline=a.inline,via_file=a.via_file,kind=initial["kind"])
         return pilot.send(a.id,msg,a.if_rev,initial=initial,intent=op,legacy=getattr(a,"queue",False),meta=meta)
     if op=="wait":
-        if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
+        idle=3 if a.idle is None else a.idle
+        if a.timeout<0 or idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
         if a.task is not None and (len(keys)!=1 or not a.task):
             raise Problem("--task 需要一个窗口和发送时返回的任务编号")
-        if a.events or not keys or a.task:
-            if (not keys and not (a.any or a.events)) or a.changed or a.after or a.until_idle or a.until:
+        conditional=a.idle is not None or a.changed or a.after or a.until_idle or a.until
+        if a.events or not keys or a.task or (a.any and not conditional):
+            if (not keys and not (a.any or a.events)) or conditional:
                 raise Problem("项目事件使用 wait --any 或 wait [ID…] --events，其他等待条件需指定 ID")
             if a.stall<0 or not __import__("math").isfinite(a.stall): raise Problem("请指定非负有限秒数")
             return pilot.wait(keys,a.timeout,a.stall,pilot.reader(a.reader),task=a.task)
@@ -264,7 +270,7 @@ def execute(a):
                 after[name]=rev
         if a.changed and set(after)!=set(keys):
             raise Problem("--changed 需要每个窗口的 --after 版本")
-        result=wait(keys,a.timeout,a.idle,a.until,after,a.any,a.until_idle,changed=a.changed)
+        result=wait(keys,a.timeout,idle,a.until,after,a.any,a.until_idle,changed=a.changed)
         detached={row["id"] for row in result if row.get("cause") in ("replaced","removed")}
         for k in keys:
             if k in detached: continue
@@ -274,8 +280,7 @@ def execute(a):
     if op=="close":
         remove(a.id,confirmed_target=destination(load(a.id)),expected=a.if_rev)
         return dict(closed=a.id)
-    press(a.id,["Escape"] if op=="interrupt" else a.keys,a.if_rev)
-    return dict(id=a.id,sent=True)
+    raise Problem("未知操作")
 
 def display(op,rows):
     if isinstance(rows,list):

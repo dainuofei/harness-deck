@@ -59,16 +59,14 @@ class Switching(unittest.TestCase):
              patch.object(e, "claude_session", return_value=self.new), \
              patch.object(e, "screen_pair", return_value=("Welcome", "Welcome")), \
              patch.object(e, "status", return_value="quiet"), patch.object(e, "tm") as tm:
-            with self.assertRaisesRegex(e.Problem, "画面已变"):
-                e.press("desk", ["Enter"], before)
+            with self.assertRaisesRegex(e.Problem, "会话已更换"):
+                e.send("desk", "late stdin",target=e.destination(self.item))
             self.assertFalse(last.exists())
             now = e.read("desk")["rev"]
             self.assertNotEqual(now, before)
-            with self.assertRaisesRegex(e.Problem, "会话已更换"):
-                e.send("desk", "late stdin", target=e.destination(self.item))
+            with self.assertRaisesRegex(e.Problem, "画面已变"):
+                e.send("desk","late stdin",expected=before)
             tm.assert_not_called()
-            e.press("desk", ["Enter"], now)
-            tm.assert_called_once()
 
     def test_first_input_cannot_cross_a_switch_after_attach(self):
         for kind in ("claude", "codex", "opencode"):

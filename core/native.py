@@ -729,6 +729,18 @@ def opencode_pending(i, *, permission_first=False):
             continue
     return None
 
+def opencode_retracted(i):
+    try:
+        with database("opencode") as db:
+            return bool(db.execute("""SELECT 1 FROM session_v2 s WHERE s.id=? AND s.directory=?
+                AND (s.time_busy IS NULL OR s.time_busy<=s.time_idle)
+                AND NOT EXISTS(SELECT 1 FROM session_message m WHERE m.session_id=s.id
+                               AND m.type='user' AND m.time_created>=?)
+                AND NOT EXISTS(SELECT 1 FROM session_inbox q WHERE q.session_id=s.id)""",
+                (i["native"],i["cwd"],i["turn"][1])).fetchone())
+    except READ_ERRORS:
+        return False
+
 def _opencode_state(db,ident,cwd):
     # time_busy can stay NULL throughout tool use, and time_idle can still
     # describe the previous turn. Dismissing a native form can terminate
@@ -830,6 +842,10 @@ def claude_replies(path,r):
         content=msg.get("content")
         text=text_parts(content)
         if j.get("type")=="user" and text:
+            if (j.get("rowSource")=="harness" and j.get("interruptedMessageId")
+                    and re.fullmatch(r"\[Request interrupted by user(?: for tool use)?\]",text)):
+                r.last,r.phase=None,"aborted"
+                continue
             # Local menu output and background command notifications are
             # recorded as user rows, but do not start a new human turn.
             if (j.get("rowSource")=="local" or j.get("promptSource")=="system"
@@ -1066,7 +1082,13 @@ def report(i,p,screen,state,limit,previous=False,*,window=None):
             with contextlib.suppress(*READ_ERRORS):
                 history=capture(i,30000,join=True) if p and (window or not limit) else screen
                 observed=agy_observed(i,history,bounds)
-    if observed:
+    if (not window and not previous and not pending and
+            (i.get("retracted") or (fresh and phase=="aborted")
+             or (i.get("interrupted_at") and observed and
+                 observed.endswith("⎿  Interrupted · What should Antigravity CLI do instead?")))):
+        phase,source,text="aborted","none",""
+        note="本轮已中断，OpenCode 已将消息还原到草稿" if i.get("retracted") else "本轮已中断"
+    elif observed:
         source,text,phase="screen",observed,"previous" if previous else "observed"
         note="已匹配该会话的输入时间和终端回显，终端文字不保证完整"
     elif window:

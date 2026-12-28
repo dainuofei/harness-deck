@@ -82,9 +82,10 @@ def selected_by_style(info, rows):
         if border and start >= 0 and by_x.get(start) == border:
             active.append(number)
         option=OPTION.match(line)
-        if (option and start>=0 and info.get("request")=="form" and by_x.get(start)
-                and by_x[start]==by_x.get(option.start(3))):
-            paired.append(number)
+        if option and start>=0 and info.get("request")=="form" and by_x.get(start):
+            box=BOX.match(option[3])
+            label=option.start(3)+(box.end() if box else 0)
+            if by_x[start]==by_x.get(label): paired.append(number)
     if not active and len(rows)>1 and len(paired)==1: return paired[0]
     return active[0] if len(active)==1 else None
 
