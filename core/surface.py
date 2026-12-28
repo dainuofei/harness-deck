@@ -100,37 +100,55 @@ def command_line(info,lines):
 def overlay(info,lines):
     """The transparent palette can show transcript text even between title words."""
     x=info["cursor"]["x"]
-    y=info["cursor"]["y"]-2
-    if y<0 or x<3 or not info["cursor"]["visible"]: return None
+    y=info["cursor"]["y"]
+    # In OpenCode 2.6 the search field itself is the title. The variant
+    # selector has no search field and hides the native cursor.
+    searching=info["cursor"]["visible"]
     styles={(row,col):style for row,col,style in info["styles"]}
-    if not styles.get((y,x),"").endswith(";1"): return None
-    def cells(row,bold=False):
+    if not searching:
+        x=info.get("cols",0)//2-26
+        y=next((j for j,line in enumerate(lines) if "Select variant" in line and (j,x) in styles),-1)
+    if not 0<=y<len(lines) or x<3: return None
+    def cells(row,bold=False,left=0):
         col=0
         label=[]
         style=""
         for c,w in preview.glyphs(lines[row]):
-            if col>=x+52: break
+            if col>=info.get("cols",2*x+52)-x: break
             style=styles.get((row,col),style)
-            if col>=x:
+            if col>=x-left:
                 label.append(c if not bold or style.endswith(";1") else " ")
             col+=w
         return "".join(label).strip()
-    title=cells(y,True)
-    if not cells(y).endswith("esc") or not re.fullmatch(
-            r"Select model(?: variant)?|Select variant|Select agent|Switch agent|Commands|Switch session",title,re.I):
-        return None
+    title=cells(y)
+    current=((y,x-4) in styles and (y,x) in styles and re.fullmatch(
+        r"Search (?:commands|models|agents|sessions)\s+esc" if searching else r"Select variant\s+esc",title))
+    if current:
+        title=title.removesuffix("esc").rstrip()
+        start=y+2
+    else:
+        y-=2
+        if not searching or y<0 or not styles.get((y,x),"").endswith(";1"): return None
+        title=cells(y,True)
+        if not cells(y).endswith("esc") or not re.fullmatch(
+                r"Select model(?: variant)?|Select variant|Select agent|Switch agent|Commands|Switch session",title,re.I):
+            return None
+        start=y+4
     out=dict(view="menu",question=title)
-    if title.lower() in ("commands","switch session"): return out
+    if title.lower() in ("commands","switch session","search commands","search sessions"): return out
     options=[]
     selected=[]
-    for row in range(y+4,len(lines)):
+    for row in range(start,len(lines)):
+        if current and (row,x-4) not in styles: break
         style=styles.get((row,x))
         if not style: continue
-        active=(row,x-3) in styles and (row,x+55) in styles
+        active=(cells(row,left=4).startswith("┃") if current else
+                (row,x-3) in styles and (row,x+55) in styles)
         if not active and style.endswith(";1"): continue
         label=cells(row)
         if "ctrl+" in label: break
         name=label.split("  ")[0]
+        if title=="Search agents": name=name.split(" ")[0]
         if not name: continue
         options.append(name)
         if active: selected.append(len(options))
@@ -169,9 +187,11 @@ def panel(info):
         return dict(view="question", queued=True, question=clean[index][2:] if index>=0 else "",
                     options=labels if index>=0 else [])
     if kind in ("claude","agy") and not info["cursor"]["visible"]:
-        for j in range(max(0,len(lines)-12),len(lines)-1):
+        # Agy grows its transcript downwards, leaving unused terminal rows
+        # below the panel until the first page of output fills up.
+        for j in range(len(lines)-2,-1,-1):
             marker=re.search("[▲◉]",lines[j])
-            if not marker or not any(s in ("Set Effort","Effort") for s in tail): continue
+            if not marker or not any(s in ("Set Effort","Effort") for s in clean[max(0,j-3):j]): continue
             opts=list(re.finditer(r"\b(?:low|medium|high|xhigh|max|ultra)\b",lines[j+1],re.I))
             active=[n for n,m in enumerate(opts,1) if m.start()<=marker.start()<m.end()]
             if len(active)==1 and "enter" in foot and "←/→" in foot:

@@ -191,6 +191,11 @@ def settle(old, timeout=1.0):
         if (old["view"]=="question" and r["view"]=="attention" and time.monotonic()<end):
             # The form can disappear before its native waiting flag clears.
             continue
+        if (old["view"]=="menu" and r["view"]=="terminal" and r["state"]=="starting"
+                and r["state_source"]=="submission" and time.monotonic()<end):
+            # A local slash menu may close before its Enter barrier expires.
+            # Don't advertise a reusable editor until the client is ready.
+            continue
         if r["_paint"]!=old["_paint"]:
             if previous==r["_paint"] or time.monotonic()>=end: return r,"redrawn"
         elif time.monotonic()>=end:
@@ -508,7 +513,21 @@ def back(key,expected=None):
     r=begin(key,expected)
     if r["view"] in ("approval","terminal"):
         stop(r,"未确认可退出的普通界面")
-    return feedback(r,controls.act(key,r["rev"],keys=["Escape"]))
+    # Escape dismisses suggestions but leaves the slash in the editor.
+    # Only erase an exact preview that this reader typed into an empty
+    # composer. A fresh inspect alone never transfers draft ownership.
+    owned=(r["view"]=="commands" and load_memory(key).get("preview")==receipt(r))
+    result=feedback(r,controls.act(key,r["rev"],keys=["C-u" if owned else "Escape"]))
+    if (result.get("view")=="terminal" and result.get("draft") is False
+            and result.get("state") in ("idle","unknown")):
+        result["returned"]="editor"
+    elif result.get("view")=="commands" and not result.get("highlight"):
+        result.update(returned="draft",next="输入框仍有文字，请核对草稿")
+    elif result.get("view") in ("menu","question","commands") and result.get("feedback")=="redrawn":
+        result["returned"]="parent"
+    else:
+        result["returned"]="unconfirmed"
+    return result
 
 
 def interrupt(key,expected=None):
@@ -607,8 +626,9 @@ def menu(key,topic,expected=None,*,apply=False):
     typed,change=act(r,text="/"+slug,literal=True)
     check_step(r,typed,change)
     if typed.get("command")!="/"+slug: stop(typed,"未确认斜杠命令，未按回车")
+    remember(typed,preview=receipt(typed))
     if not slug or (not apply and (topic=="new" or slug=="plan")):
-        return response(typed,feedback="preview",next="确认后 key Enter / back")
+        return dict(digest(typed),feedback="preview",next="确认后 key Enter / back" if slug else "key / back")
     if typed.get("highlight")!="/"+slug:
         stop(typed,"高亮的命令不符，未按回车")
     result=feedback(typed,controls.act(key,typed["rev"],keys=["Enter"]))
