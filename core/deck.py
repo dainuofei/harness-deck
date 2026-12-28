@@ -2,6 +2,7 @@
 import argparse, sys, sqlite3
 from engine import *
 import native
+import questions
 
 COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
 
@@ -13,6 +14,7 @@ def parser():
         if session: a.add_argument("id")
         if name in ("send","new"):
             a.add_argument("--keep-eol",action="store_true",help="保留管道输入的全部末尾换行")
+            a.add_argument("--managed",action="store_true",help="本轮由主控收集并回答子会话的澄清问题")
         a.add_argument("--json",action="store_true")
         return a
     cmd("open","在 Ghostty 新窗口打开 TUI",False)
@@ -29,6 +31,29 @@ def parser():
     a.add_argument("--model",default="")
     a.add_argument("--resume",default="",metavar="NATIVE_ID")
     a.add_argument("--task",help="可选首条消息，- 从 stdin 读")
+    a=cmd("ask","子会话向主控提问或取回应答")
+    a.add_argument("token",help="主控派发时提供的本轮标识")
+    a.add_argument("text",nargs="?")
+    a.add_argument("--project",help="主控所在目录")
+    a.add_argument("--context",default="")
+    a.add_argument("--option",action="append",default=[])
+    a.add_argument("--user",action="store_true",help="必须由用户决定")
+    a.add_argument("--resume",help="继续取回同一问题的答复")
+    a.add_argument("--timeout",type=float,default=25)
+    a=cmd("questions","汇总当前项目的待答问题",False)
+    a.add_argument("ids",nargs="*")
+    a.add_argument("--user",action="store_true",help="只列需要用户决定的问题及人工处理项")
+    a=cmd("wake","提醒已经空闲的子会话领取待取答复")
+    a.add_argument("qids",nargs="+",help="本会话全部尚未领取的答复编号")
+    a.add_argument("--if-rev",required=True,help="刚读到的画面版本")
+    for name,desc in (("answer","把答复交给对应的提问任务"),("defer","把问题交由用户决定")):
+        a=cmd(name,desc,False)
+        a.add_argument("id",nargs="?")
+        a.add_argument("qid",nargs="?")
+        a.add_argument("--batch",action="store_true",help="从 stdin 读取 JSON 数组")
+        if name=="answer":
+            a.add_argument("text",nargs="?")
+            a.add_argument("--from-user",action="store_true",help="转交用户的明确答复")
     a=cmd("history","查找指定目录的原生历史",False)
     a.add_argument("kind",choices=KINDS)
     a.add_argument("--cwd",default="")
@@ -96,8 +121,30 @@ def execute(a):
     if op=="list":
         for i in items(): native.identify(i)
         return listing(True)
+    if op=="ask":
+        if a.project:
+            import engine
+            engine.WORKSPACE=directory(a.project)
+        body=message(a.text,False) if a.text is not None else None
+        return questions.ask(a.id,a.token,body,a.option,context=a.context,user=a.user,
+                             resume=a.resume,timeout=a.timeout)
+    if op=="questions":
+        return questions.collect(a.ids,a.user)
+    if op=="wake":
+        return dict(id=a.id,before=send(a.id,None,expected=a.if_rev,wake=a.qids))
+    if op in ("answer","defer"):
+        options=dict(from_user=getattr(a,"from_user",False),defer=op=="defer")
+        if a.batch:
+            if a.id or a.qid or getattr(a,"text",None) is not None:
+                raise Problem("--batch 只接受 stdin JSON 数组")
+            return questions.batch(json.loads(message("-",False)),**options)
+        if not a.id or not a.qid: raise Problem("请指定会话 ID 和问题 qid")
+        value=message(a.text if a.text is not None else "-",False) if op=="answer" else None
+        return questions.reply(a.id,a.qid,value,**options)
     if op=="new":
         msg=clean(message(a.task,a.keep_eol)) if a.task is not None else None
+        if a.managed and (msg is None or msg.lstrip().startswith("/")):
+            raise Problem("--managed 需要用 --task 指定普通任务")
         if a.resume:
             # Only preflight IDs managed here. External resumes belong to the CLI.
             cwd=directory(a.cwd)
@@ -105,10 +152,10 @@ def execute(a):
                 if (entry["state"]=="ended" and entry["kind"]==a.kind and entry["native"]==a.resume
                         and entry["cwd"]==cwd and native.missing_history(entry)):
                     raise Problem(f"{a.kind} 未保存这条对话或记录已不可用。请在原目录新建会话或用 hd history {a.kind} 选择历史")
-        i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
+        i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model,managed=a.managed)
         if msg is None: return startup(i,False)
         try:
-            before=send(i["id"],msg,target=i["target"])
+            before=send(i["id"],msg,target=i["target"],managed=a.managed)
         except Problem as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
             error.details=startup(i,False)
@@ -142,7 +189,8 @@ def execute(a):
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
         target=destination(load(a.id))
-        return dict(id=a.id,before=send(a.id,message(a.text,a.keep_eol),queue=a.queue,expected=a.if_rev,target=target))
+        return dict(id=a.id,before=send(a.id,message(a.text,a.keep_eol),queue=a.queue,expected=a.if_rev,
+                                        target=target,managed=a.managed))
     if op=="wait":
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
@@ -163,6 +211,8 @@ def execute(a):
 def display(op,rows):
     if isinstance(rows,list):
         for row in rows: display(op,row)
+    elif op in ("questions","ask"):
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
     elif op=="list":
         print(rows["id"],rows["kind"],rows["state"],rows["title"] if rows["title"]!=rows["id"] else "",rows["cwd"],sep="\t")
     elif op=="history":
@@ -200,7 +250,8 @@ if __name__=="__main__":
         if args.json: print(json.dumps(ret,ensure_ascii=False,separators=(",",":")))
         else: display(args.op,ret)
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
-        if args.op=="read" and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
+        if args.op in ("read","answer","defer") and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
+        if args.op=="questions" and ret["errors"]: sys.exit(2)
     except COMMAND_ERRORS as e:
         if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**getattr(e,"details",{})),ensure_ascii=False))
         else: print("hd:",e,file=sys.stderr)

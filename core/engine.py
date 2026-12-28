@@ -131,7 +131,7 @@ def codex_window_style():
         pass
     return "fg=#ffffff,bg=#282c34"  # Ghostty defaults for CLI-only installs.
 
-def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None):
+def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None,managed=False):
     if kind not in KINDS: raise Problem("不支持的 Harness")
     cwd=directory(cwd)
     key=validate(key or (kind+"-"+uuid.uuid4().hex[:6]))
@@ -163,6 +163,9 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
                     raise Problem("该会话已打开 "+i["id"])
         target="hd-"+uuid.uuid4().hex
         argv=[kind]
+        if managed:
+            from question_tools import launch_args
+            argv+=launch_args(kind,key,target)
         native=resume
         if kind=="codex":
             # Private tmux title only. Leave the user's config, status line
@@ -177,6 +180,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,workspace=WORKSPACE,created=time.time(),
                auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
+        if managed and kind in ("claude","codex"): i["question_tool"]=True
         # Set the colours in the same command queue, before the new program
         # can query them. Scope them to this pane even on an existing server.
         style=(";","set-option","-p","-t","="+target+":","window-style",codex_window_style()) if kind=="codex" else ()
@@ -243,6 +247,8 @@ def screen_revision(i, screen):
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
     """Start a new input generation under locked(), preserving the pane and label."""
+    i.pop("relay",None)
+    i.pop("deferred_forms",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
     i.pop("codex_previous",None)
@@ -322,6 +328,9 @@ def classify(i,p,s):
     """Return agent state and evidence, independently of terminal activity."""
     import native
     if not p or p["dead"]: return "ended","process"
+    if i.get("relay"):
+        from questions import pending
+        if pending(i): return "attention","question"
     _,signal=native.codex_title(i,p)
     if signal=="attention": return "attention","native"
     tail="\n".join(compact(s).splitlines()[-12:])
@@ -444,7 +453,7 @@ def unlinked_peers(i, entries):
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
             and not o["native"]}
 
-def record_submission(i,text,submitted,*,manual=False):
+def record_submission(i,text,submitted,*,manual=False,relay=None):
     """Track the latest submission separately from first-turn identity evidence."""
     command=chat_command(i["kind"],text.strip())
     if command:
@@ -452,6 +461,9 @@ def record_submission(i,text,submitted,*,manual=False):
         return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
     if manual and (not text or text.startswith("/")): return
+    i.pop("deferred_forms",None)
+    i.pop("relay",None)
+    if relay: i["relay"]=relay
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
     i["busy_seen"]=False
     if unlinked and i["kind"]!="claude":
@@ -490,9 +502,18 @@ def manual_submit(item,click=None,pending=None):
     elif click is None:
         record_submission(i,text,submitted,manual=True)
 
-def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
-    text=clean(text)
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=False,wake=None):
+    if wake is not None:
+        if not expected or queue or text is not None: raise Problem("提醒取答需要核对当前画面和问题编号")
+    else:
+        text=clean(text)
     initial=load(key)
+    relay=None
+    if managed or wake is not None:
+        from questions import briefing, reminder
+        if queue: raise Problem("主控任务不能排到另一轮中，请等当前轮结束")
+        relay=dict(token=uuid.uuid4().hex,requests=[])
+        if wake is None: text=briefing(initial,text,relay["token"])
     if target is None: target=destination(initial)
     link_pending(initial)
     end=time.monotonic()+timeout
@@ -510,6 +531,11 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             state=status(i,p,joined)
             before=screen_revision(i,s)
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
+            if wake is not None:
+                if state!="idle": raise Problem("只有确认空闲时才能提醒取答")
+                text,relay["requests"]=reminder(i,wake,relay["token"])
+            elif i.get("relay",{}).get("requests"):
+                raise Problem("仍有待答问题或未领取的答复，请用 hd questions 核对。未发送")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and (i.get("turn") or i.get("busy_seen")) and not queue:
@@ -537,7 +563,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=before,busy_seen=False)
-                record_submission(i,message,submitted)
+                record_submission(i,message,submitted,relay=relay)
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
         time.sleep(.33)
@@ -708,7 +734,8 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
             # tmux IO can itself take us past the deadline, even mid-poll.
             if timeout and now>deadline: continue
             reason=None
-            if state in ("ended","attention","error"): reason=state
+            if source=="question": reason="question"
+            elif state in ("ended","attention","error"): reason=state
             # Only this read-only filter accepts pre-upgrade screen versions.
             elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in joined):
                 if until: reason="match"

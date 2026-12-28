@@ -7,7 +7,7 @@ from typing import NamedTuple
 import engine as e
 from pane import Pane, read_frames
 from preview import RESET
-from viewport import ACCENT, NAMES, PALETTE, STATES, Viewport, clip, paint, text_width
+from viewport import ACCENT, NAMES, PALETTE, Viewport, clip, paint, state_badge, text_width
 
 MIN_WIDTH, MIN_HEIGHT = 38, 8  # including borders, plus one shared footer row
 PANE_ERRORS = (e.Problem, OSError, ValueError, subprocess.SubprocessError)
@@ -202,7 +202,7 @@ class Tile(Viewport):
         x, y, w, h = self.box
         item = self.item
         kind = item['kind']
-        status, color = STATES[item['state']]
+        status, color = state_badge(item)
         if self.stopped:
             status, color = self.stopped, 203
         elif self.notice:

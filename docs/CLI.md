@@ -43,6 +43,7 @@ hd wait install --until-idle --timeout 30 --json
 | 等待一个或多个会话 | [`hd wait`](#等待事件) |
 | 读取本轮回复或回看上轮 | [`hd result`](#核对回复) |
 | 发消息、按键或中断 | [`hd send`、`hd key`、`hd interrupt`](#发送和打断) |
+| 主控收集问题、转交用户和分发答复 | [`hd questions`、`hd defer`、`hd answer`](#主控问答) |
 | 结束会话并移除登记 | [`hd close ID --yes`](#结束会话) |
 
 ## 创建和恢复
@@ -75,6 +76,51 @@ printf '%s\n' '只读核对安装步骤。' | hd new codex setup --task - --json
 
 `hd new … --task -` 和 `hd send ID -` 从标准输入读正文，默认去掉末尾一个 LF 或 CRLF。加 `--keep-eol` 保留全部尾换行。CRLF 和 CR 都会转成 LF。最终正文最多 100000 个 UTF-8 字节。显式空任务、全空白或含不允许的终端控制字符会被拒绝。
 
+## 主控问答
+
+让主控使用 `$harness-deck` 派任务即可。主控在当前对话中判断哪些问题已有依据、哪些需要问你。独立使用命令行时，给要跟进的任务加 `--managed`。
+
+```sh
+hd new codex fix --managed --task '修复搜索框失焦。' --json
+hd new agy check --managed --task '只读复核搜索框行为。' --json
+hd wait fix check --any --until-idle --timeout 10 --json
+hd questions fix check --json
+```
+
+`hd questions` 不传 ID 时读取当前目录的所有存活会话。每个 `questions` 分组包含 `fields`、`context`、`user_only` 和 `requests`。字段、上下文和决策人相同才合并。每个来源保留会话 `id` 和问题 `qid`，回复只送给明确指定的来源。
+
+- 主控能确定的，直接运行 `hd answer fix "$qid" '使用现有搜索栏的键盘规则'`。答案也可以从 stdin 传入。
+- 需要用户决定的，运行 `hd defer fix "$qid"`。主控调用 `hd questions fix check --user --json` 汇总后一次询问用户。子会话可以在提问时加 `--user` 直接标记。
+- 收到用户答复后，主控重新查询编号，运行 `hd answer --from-user fix "$qid" '保持当前焦点'`。未明确回答的题目继续等待。`--from-user` 是来源声明，主控应先取得用户答复。
+
+批量处理时把 JSON 数组交给 `hd answer --batch --from-user --json`。用实际返回的 `requests` 替换示例。只回答其中一个来源时只保留该目标。每个问题也可单独用 `id` 和 `qid` 指定。批量转交用 `hd defer --batch --json`，省略 `answer`。
+
+```json
+[
+  {"requests":[{"id":"fix","qid":"问题编号一"},{"id":"check","qid":"问题编号二"}],"answer":"保持当前焦点"},
+  {"id":"check","qid":"另一张表单编号","answer":{"format":"pdf","pages":["list","grid"]}}
+]
+```
+
+多字段表单用字段的 `key` 组织对象，多选用数组。OpenCode 选项传 `value`。批量命令退出码 2 时仍要逐项检查，过期的目标不会自动重试。`queued` 表示答案还在等子会话取走，`submitted` 表示已提交原生表单。`hd questions` 的 `queued`、`manual`、`errors` 分别列出未取走的答复、仍需核对的原生交互和查询失败项。
+
+如果子会话已停止等待，主控重新用 `hd read fix --json` 确认空闲、没草稿且原任务仍需继续，再用 `hd wake fix "$qid" --if-rev "$rev"` 提醒取答。有多条时列出这个会话的全部待取编号。提醒只发送取答命令，画面变化或已有答复被取走时会拒绝发送。仍有问题或答复未处理时，普通 `hd send` 也会拒绝覆盖。
+
+### 提问从哪里来
+
+| 客户端 | 新建主控任务的提问路径 |
+| --- | --- |
+| Codex | 本次进程的 MCP 工具 `ask_controller` |
+| Claude Code | 本次进程的 `PreToolUse` 钩子只处理 `AskUserQuestion`，把主控答复返回给模型并阻止重复弹窗 |
+| OpenCode 2 | 主控查询原生 `session.form.list`，用 `session.form.reply` 回答普通文本和多选表单 |
+| Antigravity CLI | 通过客户端的命令工具调用 `hd ask` |
+
+四端都可以使用 `hd ask`。每次 `--managed` 发送会在正文末尾附上本轮专用命令。已有会话可以用 `hd send ID '任务' --managed --if-rev "$rev"`，无法在旧进程中补装启动时的工具。普通发送保持原样。`--managed` 和 `--queue` 不能同时用。
+
+子会话在命令后带上问题，可加 `--context`、多个 `--option`、`--user`。默认等 25 秒，返回 `pending` 后按 `resume` 继续取答。提问和未取走的答复暂存在本机的会话登记文件，取走后移除。切换对话、提交下一轮或关闭会话会使旧问题失效。客户端也可能把提问和答复记入原生历史，不要用来传密码或验证码。
+
+原生登录、权限审批、特殊表单和未接入的内置弹窗需要在原窗口处理。主控应在每次等待后查询问题，尤其是直接通过 OpenCode 表单提问时。普通正文中的问题仍由主控阅读回复来判断。主控结束后没有常驻进程替它做决定。
+
 ## 读取终端
 
 ```sh
@@ -97,13 +143,14 @@ hd read review --delta --reader lead --json
 | --- | --- | --- |
 | working | `busy` | 刚提交、正在生成或使用工具 |
 | waiting | `attention` | 需要检查授权、登录等交互提示 |
+| question | `attention` | 本轮有待主控处理的提问，`state_source=question` |
 | idle | `idle` | 已确认空闲。新会话欢迎页和中断后回到输入框也可能是此状态 |
 | starting | `starting` | 客户端还在启动 |
 | error | `error` | 检测到错误，查看原生界面了解原因 |
 | unknown | `unknown` | 证据不足，例如还没有关联到原生对话 |
 | ended | `ended` | 终端已退出或已不在运行 |
 
-`state_source` 记录依据，取值为原生记录 `native`、界面文字 `screen`、欢迎页 `welcome`、刚提交的消息 `submission`、进程 `process` 或证据不足 `none`。新一轮提交后，上一轮的空闲记录不能结束这次等待。缺少新的信号时，状态可能从 `busy` 变成 `unknown`。详见[四种客户端的实测](会话状态验收.md)。
+`state_source` 记录依据，取值为主控提问 `question`、原生记录 `native`、界面文字 `screen`、欢迎页 `welcome`、刚提交的消息 `submission`、进程 `process` 或证据不足 `none`。新一轮提交后，上一轮的空闲记录不能结束这次等待。缺少新的信号时，状态可能从 `busy` 变成 `unknown`。详见[四种客户端的实测](会话状态验收.md)。
 
 新开的 Codex 窗口通过私有 tmux 窗格标题上报对话 ID、运行状态和等待提示，来源记为 `native`。hd 只为本次启动指定 `tui.terminal_title`，保留全局配置和外层终端标题。首问还在输入框里时，`idle`、`draft=true` 和 `ready=false` 可以同时出现。首问提交后，hd 用对话 ID 查找当前项目的原生事件。旧窗口或缺少这些字段的版本仍会用界面和提交记录辅助判断。
 
@@ -144,6 +191,7 @@ hd wait review --idle 3 --timeout 15 --json
 | `--until 文字` | `match` | 字面匹配可见内容，接回自动折行，保留显式换行。自己的提示词回显也能命中 |
 | 不指定上面两项 | `quiet` | 客户端未显示忙碌或启动中，终端已启用粘贴且画面保持稳定。`--idle` 默认 3 秒 |
 | 所有模式 | `attention`、`error`、`ended`、`timeout` | 分别检查交互提示、错误、退出或超时 |
+| 所有模式 | `question` | 有主控问答请求。用 `hd questions` 核对来源和内容 |
 
 `--until` 和 `--until-idle` 不能同时使用。`--after` 可以传入 `send` 返回的 `before`，要求观察到不同的画面版本才报告满足条件。交互、报错和退出仍会提前报告。旧版 `before` 仍可用于 `wait --after`，发消息时请重新取 `rev`。
 
