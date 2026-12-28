@@ -773,6 +773,19 @@ def lifecycle(i,p):
 def claude_replies(path,r):
     for j in jsonlines(path,4*1024*1024):
         if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
+        # Claude can absorb a prompt in a running turn. It then publishes
+        # a human queued_command instead of a new user message. Enqueue,
+        # cancellation and background task notifications are NOT deliveries.
+        if j.get("type")=="attachment":
+            item=j.get("attachment")
+            if (isinstance(item,dict) and item.get("type")=="queued_command"
+                    and item.get("commandMode")=="prompt" and item.get("humanTurn") is True):
+                prompt=text_parts(item.get("prompt"))
+                stamp=milliseconds(item.get("timestamp") or j.get("timestamp"))
+                if prompt and stamp is not None:
+                    if r.phase!="final": r.last=None
+                    r.start(stamp,prompt)
+            continue
         msg=j.get("message")
         if not isinstance(msg,dict): continue
         content=msg.get("content")

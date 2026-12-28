@@ -121,12 +121,17 @@ def digest(r, detail=True):
         if not out["status"]: del out["status"]
     reason,note=surface.problem(r["text"],r["state"])
     if reason: out["issue"]=reason
-    if r["state"]=="idle" and r["view"]=="terminal" and not r["draft"] and not r.get("unresolved"):
+    if r["state"]=="idle" and r["view"]=="terminal" and not r.get("unresolved"):
         with contextlib.suppress(*ERRORS):
             reply=native.report(i,None,r["text"],"idle",650 if detail else 160)
-            out.update(phase=reply["phase"],final=reply["final"],source=reply["source"])
-            if reply["final"] or (i["kind"]=="agy" and i.get("turn") and not reply["ambiguous"]):
+            out.update(phase=reply["phase"],final=reply["final"],source=reply["source"],
+                       truncated=reply["truncated"],ambiguous=reply["ambiguous"])
+            # A draft belongs to the editor, not to the completed turn.
+            # Native replies can be delivered without touching the editor.
+            if reply["final"] or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
                 note=reply["text"]
+                if detail and r["draft"]:
+                    out["editor"]="\n".join(lines[-5:])[-400:]
     if r.get("options"):
         if detail:
             # Include explanations and keyboard hints without the transcript.
@@ -408,10 +413,17 @@ def event(r, stall, name, *, immediate=False):
     active=r["state"] in ("busy","unknown","starting")
     turn=[e.destination(i),i.get("turn"),r.get("_turn")]
     state=r["state"]
+    report=None
+    if state=="idle" and i.get("turn") and r["view"]=="terminal" and not r.get("unresolved"):
+        # History and status are published separately. Read history outside
+        # the input lock and acknowledge only what we actually delivered.
+        prior=load_memory(key,name).get("events",{})
+        if prior.get("finished")!=turn:
+            report=digest(r)
     with e.locked(key):
         current=e.load(key)
-        if (e.destination(current)!=e.destination(i) or current.get("screen_input")!=i.get("screen_input")
-                or current.get("turn")!=i.get("turn")):
+        if (controls._scope(current)!=controls._scope(i) or current.get("screen_input")!=i.get("screen_input")
+                or current.get("entered")!=i.get("entered")):
             return None
         memory_data=load_memory(key,name)
         past=memory_data.get("events",{})
@@ -428,8 +440,10 @@ def event(r, stall, name, *, immediate=False):
             tag=[r["scope"],r.get("question"),r.get("options")]
         elif state=="error":
             cause="error"
-        elif state=="idle" and i.get("turn") and not r.get("unresolved"):
-            cause="idle"
+        elif report and past.get("finished")!=turn:
+            if report.get("final"): cause="final"
+            elif report.get("phase") in ("aborted","error"): cause=report["phase"]
+            elif past.get("idle")!=turn: cause="idle"
         elif active and surface.problem(r["text"],state)[0]:
             cause="issue"
         elif active and stall and now-rec.get("since",now)>=stall:
@@ -445,41 +459,42 @@ def event(r, stall, name, *, immediate=False):
         else:
             rec.pop("attention_since",None)
         token=e.revision(json.dumps([turn,cause,tag]))
-        if cause=="idle" and past.get("completed")==turn:
-            cause=None
         if cause is None or past.get("delivered")==token:
             cause=None
         if rec["human"] and rec["human"]!=past.get("human"):
             cause="human"
         elif cause:
             rec["delivered"]=token
-            if cause=="idle": rec["completed"]=turn
+            if cause=="idle": rec["idle"]=turn
+            if cause in ("final","aborted") or (cause=="error" and state=="idle"):
+                rec["finished"]=turn
         if cause or rec!=past:
             save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
     if cause:
-        report=digest(r)
-        if cause=="idle":
-            if report.get("final"): cause="final"
-            elif report.get("phase") in ("aborted","error"): cause=report["phase"]
-        return dict(report,event=cause)
+        return dict(report or digest(r),event=cause)
 
 
 def wait(keys,timeout,stall,name=None):
     deadline=time.monotonic()+timeout
-    targets={k:e.load(k)["target"] for k in keys}
-    if not keys: targets={i["id"]:i["target"] for i in e.items()}
+    targets={k:e.destination(e.load(k)) for k in keys}
+    if not keys: targets={i["id"]:e.destination(i) for i in e.items()}
     if not targets: raise Problem("当前目录没有会话")
     def poll(k):
         try:
-            r=capture(k)
-            if r["_item"]["target"]!=targets[k]:
+            try: r=capture(k)
+            except controls.SnapshotChanged:
+                # Publication of a new turn can race one observation. Never
+                # let a retried read silently follow /new into another chat.
+                if e.destination(e.load(k))!=targets[k]: return dict(id=k,event="replaced")
+                r=capture(k)
+            if e.destination(r["_item"])!=targets[k]:
                 return dict(id=k,event="replaced")
             return event(r,stall,name,immediate=timeout==0)
         except e.MissingSession:
             return dict(id=k,event="removed")
     while True:
         if not keys:
-            for i in e.items(): targets.setdefault(i["id"],i["target"])
+            for i in e.items(): targets.setdefault(i["id"],e.destination(i))
         rows=[row for row in many(list(targets),poll) if row]
         for row in rows:
             if "error" in row: row["event"]="unavailable"

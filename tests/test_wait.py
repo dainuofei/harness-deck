@@ -10,6 +10,7 @@ if "engine" not in sys.modules:
     os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
 import engine as e
+import pilot
 
 
 class WaitDeadline(unittest.TestCase):
@@ -67,6 +68,10 @@ class WaitDeadline(unittest.TestCase):
              patch.object(e, "screen_pair", return_value=("done", "done")):
             event, = e.wait(["late"], until="done", timeout=0)
         self.assertEqual((event["event"],event["cause"]), ("ended","replaced"))
+        with patch.object(e,"load",return_value=original), \
+             patch.object(pilot,"capture",return_value=dict(_item=replacement)):
+            event, = pilot.wait(["late"],timeout=0,stall=0)
+        self.assertEqual(event,dict(id="late",event="replaced"))
 
     def test_detaching_one_window_preserves_the_other_result_in_either_order(self):
         def load(key):

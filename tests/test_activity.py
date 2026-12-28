@@ -16,6 +16,7 @@ if "engine" not in sys.modules:
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"core"))
 import engine as e
 import native
+import pilot
 
 
 class Activity(unittest.TestCase):
@@ -206,6 +207,31 @@ class Activity(unittest.TestCase):
         self.assertEqual((row["phase"],row["text"],row["final"]),("progress","checking",False))
         write("assistant","done","end_turn")
         self.assertTrue(self.report()["final"])
+
+    def test_steer_keeps_native_answer_and_late_final_survives_draft(self):
+        self.i.update(kind="claude",native="uid",turn=[e.revision("adjust"),3000])
+        e.save(self.i)
+        path=native.project(self.i["cwd"])/"uid.jsonl"
+        path.parent.mkdir(parents=True)
+        rows=[dict(timestamp=1000,type="user",message=dict(content="first")),
+              dict(timestamp=2000,type="assistant",message=dict(content="old",stop_reason="end_turn")),
+              dict(timestamp=3010,type="queue-operation",operation="enqueue",content="adjust")]
+        path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        frame=dict(id="desk",_item=self.i,kind="claude",_paint="a",state="idle",scope="turn",
+                   rev="screen-a",view="terminal",draft=True,text="❯ next")
+        self.assertEqual(pilot.event(frame,0,"lead")["event"],"idle")
+        self.assertIsNone(pilot.event(frame,0,"lead"))
+        with path.open("a") as f:
+            for row in [dict(timestamp=3020,type="attachment",attachment=dict(type="queued_command",
+                             humanTurn=True,commandMode="prompt",prompt="adjust")),
+                        dict(timestamp=3030,type="assistant",message=dict(content="new",stop_reason="end_turn")),
+                        dict(timestamp=3040,type="attachment",attachment=dict(type="queued_command",
+                             commandMode="task-notification",prompt="background"))]:
+                f.write(json.dumps(row)+"\n")
+        result=pilot.event(frame,0,"lead")
+        self.assertEqual((result["event"],result["text"],result["draft"]),("final","new",True))
+        self.assertIsNone(pilot.event(dict(frame,draft=False),0,"lead"))
+        self.assertEqual(self.report(previous=True)["text"],"old")
 
     def test_screen_length_boundaries_and_clipping(self):
         self.i.update(kind="agy",native="")

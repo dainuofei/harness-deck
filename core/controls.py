@@ -7,6 +7,10 @@ import engine as e
 import native
 import preview
 
+
+class SnapshotChanged(e.Problem):
+    """The identity changed between preparation and the locked capture."""
+
 # tmux silently types unrecognized key names. Parse a single, explicit key
 # instead of passing unchecked strings (including tmux command separators).
 NAMED = frozenset(e.KEYS + ("Delete", "DC", "Insert", "IC", "NPage", "PPage",
@@ -129,7 +133,7 @@ def _snapshot(key, initial, *, details=False):
     pane = e.getpane(item)
     item = e.refresh_session(item, pane, under_lock=True)
     if _scope(initial) != _scope(item):
-        raise e.Problem("窗口、对话或任务已更换，请重新读屏")
+        raise SnapshotChanged("窗口、对话或任务已更换，请重新读屏")
     request = None
     if item["kind"] == "opencode" and not pane.get("unresolved"):
         request = native.opencode_pending(item, permission_first=True)
