@@ -269,6 +269,10 @@ class Activity(unittest.TestCase):
                  native.Record(((turns[ids[1]][0],5000,"B"),),"final",None)]
         self.assertEqual([group for group,_ in tasks.assign(turns,links,records,None)],
                          [(ids[0],ids[2]),(ids[1],)])
+        links["again"]=dict(mode="steer",steer_turn="A")
+        double=records[0]._replace(inputs=records[0].inputs+(records[0].inputs[-1],))
+        self.assertEqual(tasks.assign(dict(turns,again=turns[ids[2]]),links,[double,records[1]],None)[0][0],
+                         (ids[0],ids[2],"again"))
         del links[ids[2]]["steer_turn"]
         self.assertFalse(tasks.assign(turns,links,records,None))
 

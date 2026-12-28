@@ -352,10 +352,17 @@ def display(op,rows):
         print(rows["id"],time.strftime("%m-%d %H:%M",time.localtime(rows["updated"])),rows["title"],sep="\t")
     elif "view" in rows:
         head=[str(rows[k]) for k in ("id","kind","event","state","view","feedback","issue") if rows.get(k)]
+        if rows.get("tasks"): head.append("合并 "+", ".join(rows["tasks"]))
+        elif rows.get("task"): head.append(rows["task"])
+        if rows.get("waiting_for"): head.append("等待 "+rows["waiting_for"])
         if rows.get("draft"): head.append("有草稿")
         if rows.get("selected"): head.append("选中 "+str(rows["selected"]))
         if rows.get("next"): head.append("→ "+rows["next"])
         print(" · ".join(dict.fromkeys(head)))
+        for field,label in (("restored_tasks","已还原"),("paused_tasks","暂停排队"),("pending_tasks","待核对")):
+            if rows.get(field):
+                print(label," ".join(rows[field]))
+                break
         if rows.get("context"): print(rows["context"])
         if rows.get("status"): print(" / ".join(rows["status"]))
         if rows.get("text"): print(rows["text"])

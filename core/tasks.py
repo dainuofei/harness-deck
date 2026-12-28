@@ -29,26 +29,31 @@ def assign(group,links,records,end,*,agy=False):
     matched={}
     for fp,tasks in wanted.items():
         observed=inputs[fp]
-        remaining=[]
+        # Multiple identical steers share one Codex turn ID. Bind the
+        # entire set only when all copies in that turn are accounted for.
+        anchors=defaultdict(list)
         for task in tasks:
             link=links.get(task,{})
-            uid=link.get("native_id")
-            if not uid and link.get("steer_turn"):
-                # A Codex steer joins its current turn after the original
-                # prompt. It can be published before an earlier queued copy.
-                extra=[row for row in observed if row[2]==link["steer_turn"]
-                       and row[0][1]>0 and row[1]>=group[task][1]]
-                if len(extra)==1:
-                    matched[extra[0][0]]=task
-                    observed.remove(extra[0])
-                    continue
-            if not uid:
-                remaining.append(task)
-                continue
-            exact=[row for row in observed if row[2]==uid and row[1]>=group[task][1]]
-            if len(exact)==1:
-                matched[exact[0][0]]=task
-                observed.remove(exact[0])
+            uid=link.get("native_id") or link.get("steer_turn")
+            if uid: anchors[uid].append(task)
+        bound=set()
+        for uid,targets in anchors.items():
+            # A steer must be an additional input to the anchored turn.
+            extra=all(links[t].get("steer_turn")==uid for t in targets)
+            exact=[row for row in observed if row[2]==uid and row[1]>=group[targets[0]][1]
+                   and (not extra or row[0][1]>0)]
+            if (len(exact)==len(targets) and len({row[0][0] for row in exact})==1
+                    and all(row[1]>=group[t][1] for t,row in zip(targets,exact))):
+                for t,row in zip(targets,exact):
+                    matched[row[0]]=t
+                    observed.remove(row)
+                bound.update(targets)
+            elif any(links[t].get("native_id") for t in targets):
+                # A published native message ID is authoritative, even when
+                # its message has not yet entered the public conversation.
+                bound.update(targets)
+                for row in exact: observed.remove(row)
+        remaining=[t for t in tasks if t not in bound]
         if len(observed)==len(remaining):
             # Equal counts are insufficient if a candidate predates its send.
             if not all(stamp>=group[t][1] for t,(_,stamp,_) in zip(remaining,observed)): continue
@@ -143,6 +148,7 @@ class Batch:
         self.state=state
         self.latest=e.task_id(item)
         self.active=()
+        self.native_turn=None
         self.by_task={}
         self.finished=[]
         self.holds={}
@@ -160,6 +166,7 @@ class Batch:
                 since=next(iter(self.group.values()))[1]
                 replies=native.replies(item,since)
                 records=replies.records
+                if item["kind"]=="codex": self.native_turn=replies.turn_id
         except native.READ_ERRORS+(e.Problem,subprocess.SubprocessError):
             return
         links=item.get("followups",{})
@@ -169,7 +176,7 @@ class Batch:
         records=resumed_records(self.group,links,records)
         for ids,record in assign(self.group,links,records,end,agy=item["kind"]=="agy"):
             current=not self.historical and record is records[-1]
-            if current and item["kind"]=="codex" and replies.turn_id and record.inputs[-1][2]!=replies.turn_id:
+            if current and self.native_turn and record.inputs[-1][2]!=self.native_turn:
                 current=False  # next task_started has arrived without its user message
             if stopped.intersection(ids):
                 record=record._replace(phase="aborted",answer=None)

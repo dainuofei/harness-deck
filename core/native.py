@@ -1,5 +1,6 @@
 """Optional read-only native history and precise replies. No writes to harness databases."""
 import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess, uuid
+from bisect import bisect_left
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -1109,6 +1110,10 @@ def agy_records(i,screen,*,idle):
         for tid in resume["tasks"]:
             fp,first=group[tid]
             entries=[row for row in entries if not (first<=row[0]<resume["at"] and revision(row[2].strip())==fp)]
+    # The first visible line is a prefix of the first input, even when
+    # several prompts share a block. Avoid scanning the full input history
+    # for every echo on every wait poll. Retain native order for duplicates.
+    ordered=sorted((body,n) for n,(_,_,body) in enumerate(entries))
     lines=[s.rstrip() for s in screen.splitlines()]
     blocks={}
     for j,line in enumerate(lines):
@@ -1121,7 +1126,10 @@ def agy_records(i,screen,*,idle):
         # One native mode marker per input. Old records can omit it.
         width=max(1,count)
         matches=[]
-        for n in range(len(entries)-width+1):
+        for pos in range(bisect_left(ordered,(lead,)),len(ordered)):
+            body,n=ordered[pos]
+            if not body.startswith(lead): break
+            if n+width>len(entries): continue
             group=entries[n:n+width]
             prompt="".join(x[1] for x in group)+"\n".join(x[2] for x in group)
             if not prompt.startswith(line[2:]): continue
@@ -1135,7 +1143,7 @@ def agy_records(i,screen,*,idle):
             if not rest and k<len(lines) and not lines[k]:
                 matches.append((n,k))
         if matches and len({k for _,k in matches})==1:
-            key=(width,tuple(n for n,_ in matches))
+            key=(width,tuple(sorted(n for n,_ in matches)))
             blocks.setdefault(key,[]).append((j,agy_body(lines,matches[0][1]+1)))
     found=[]
     for (width,indices),occurrences in blocks.items():

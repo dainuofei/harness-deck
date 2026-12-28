@@ -71,11 +71,16 @@ def prepare(text, files, *, kind=None, inline=False, via_file=False, answers=())
             refs.append(source["result_file"])
             meta["files"]=refs
             meta.setdefault("sources",[]).append(source)
+            hint=[]
             if row.get("merged"):
                 positions="、".join(map(str,row["positions"]))
-                hints.append(f"文件{len(refs)}来自 {row['id']}，是{len(row['tasks'])}项合并答复，本次转交第{positions}项输入对应的内容")
+                hint.append(f"{len(row['tasks'])}项合并答复，请核对第{positions}项输入，答复顺序可能不同")
+            if row["phase"]=="observed":
+                hint.append("终端文字可能不完整")
+            if hint:
+                hints.append(f"文件{len(refs)}来自 {row['id']}，"+"，".join(hint))
         if hints:
-            text+=(" " if text else "")+"。".join(hints)+"。请核对题意，答复顺序可能不同。"
+            text+=(" " if text else "")+"。".join(hints)+"。"
         paths=json.dumps(refs,ensure_ascii=False)
         note=" 相关本机文件 "+paths if refs else ""
         if via_file or (text and not inline and (too_long(text+note) or len(text.splitlines())>2)):

@@ -153,6 +153,7 @@ class Test(unittest.TestCase):
         self.addCleanup(deck.messages.discard,meta)
         copy,=meta["files"]
         self.assertEqual(Path(copy).read_text(),"combined")
+        self.assertEqual(meta["sources"][0]["positions"],[1,2])
         self.assertIn(copy,text)
         with patch.object(e,"send",side_effect=OSError("offline")),self.assertRaises(OSError) as failed:
             deck.pilot.send("desk",text,initial=self.i,intent="queue",meta=meta)
@@ -191,6 +192,9 @@ class Test(unittest.TestCase):
                 self.assertEqual(native.report(current,None,"","busy",0,previous=True)["text"],"OLD")
 
     def test_submit_only_after_checking_the_live_editor_and_queue_hint(self):
+        queue="▸ /plan same (alt+m to send immediately)\nPress up to edit queued messages"
+        self.assertIsNone(e.queue_preview("agy",queue,"same",True,queue))
+        self.assertEqual(e.queue_preview("agy",queue,"same",False,""),"queue_line")
         hint="› next\n─────────\n  tab to queue message\n"
         for kind,queue,footer,key in (
             ("codex",True,hint,"Tab"),

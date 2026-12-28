@@ -702,6 +702,10 @@ def verify_paste(i,original,field,text,queue,prior_state,intent=None):
             raise Problem("客户端状态变化或正在等待交互")
         if intent in ("steer","queue") and (state,source)!=("busy","native"):
             raise Problem("未能再次确认本轮正在生成，未转为普通消息")
+        if intent=="steer":
+            marker="codex_turn" if i["kind"]=="codex" else "native_start"
+            if original.get(marker) and original[marker]!=p.get(marker):
+                raise Problem("粘贴期间原生任务已切换，未把补充交给下一轮")
         after=editor(current)
         if pasted_in_editor(field,after,text):
             # Keep any freshly published native identity.
@@ -756,18 +760,22 @@ def codex_queue_count(shown,text,steer=False):
     return matches
 
 
-def queue_preview(kind,shown,text,already):
+def queue_preview(kind,shown,text,already,before):
     """Require a queue-specific echo, not a matching string in the transcript."""
     if kind=="opencode":
-        if any(re.fullmatch(r"[┃│]?\s*\d+ queued · "+re.escape(text),s.strip()) for s in shown.splitlines()):
-            return "queue_line"
+        def count(screen):
+            return max((int(m[1]) for s in screen.splitlines()
+                        if (m:=re.fullmatch(r"[┃│]?\s*(\d+) queued · "+re.escape(text),s.strip()))),default=0)
+        if count(shown)>count(before): return "queue_line"
     elif kind=="claude":
-        if queue_hint(kind,shown) and any(s.strip().replace("\xa0"," ")=="❯ "+text for s in shown.splitlines()):
-            return "queue_line"
+        def count(screen):
+            return sum(s.strip().replace("\xa0"," ")=="❯ "+text for s in screen.splitlines())
+        if queue_hint(kind,shown) and count(shown)>count(before): return "queue_line"
     elif kind=="agy":
         if not queue_hint(kind,shown): return None
-        rows=re.findall(r"(?m)^\s*▸ (?:/plan )?(.+?) \(alt\+m to send immediately\)\s*$",shown)
-        if text in rows: return "queue_line"
+        pattern=re.compile(r"(?m)^\s*▸ (?:/plan )?(.+?) \(alt\+m to send immediately\)\s*$")
+        rows=pattern.findall(shown)
+        if rows.count(text)>pattern.findall(before).count(text): return "queue_line"
         # The full paste was verified before Enter. Only a new, single
         # native queue row can corroborate a clipped preview afterwards.
         if not already and len(rows)==1:
@@ -817,7 +825,7 @@ def confirm_busy_input(i,p,text,intent,delivery,already,before):
                 delivery.update(delivery="steer_pending" if steer else "queued",evidence="queue_line")
                 return
             continue
-        evidence=queue_preview(kind,shown,text,already)
+        evidence=queue_preview(kind,shown,text,already,before)
         if not evidence: continue
         if intent=="queue": delivery.update(delivery="queued",evidence=evidence)
         elif kind=="claude" and proof!="queued":

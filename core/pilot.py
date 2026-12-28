@@ -501,6 +501,10 @@ def event(r,stall,name,*,immediate=False,task=None):
     active=state in ("busy","unknown","starting")
     turn=[e.destination(i),i.get("turn"),r.get("_turn")]
     batch=schedule(r)
+    if batch and batch.native_turn and r.get("_turn") and batch.native_turn!=r["_turn"]:
+        # The next native turn started between the grid and history reads.
+        # Re-sample instead of sending a spurious idle or a stale question.
+        return None
     report=None
     if task and task!=e.task_id(i) and not (batch and task in batch.group):
         try:
@@ -534,6 +538,13 @@ def event(r,stall,name,*,immediate=False,task=None):
         rec["human"]=i.get("human_input")
         if r["_paint"]!=past.get("paint") or past.get("turn")!=turn:
             rec.update(paint=r["_paint"],since=now,turn=turn)
+        if batch and batch.pending and state=="idle" and not batch.holds and r["view"]=="terminal":
+            # A real idle edge between two queued turns can last just a few
+            # milliseconds. Keep completed work, but don't wake a waiter
+            # for a still pending input on the first sample of that edge.
+            if past.get("turn")!=turn: rec.pop("gap",None)
+            if now-rec.setdefault("gap",now)<.65: report=None
+        else: rec.pop("gap",None)
         human=bool(rec["human"] and rec["human"]!=past.get("human"))
         if batch and not human:
             batch.remember_stop(current)
