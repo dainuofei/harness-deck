@@ -841,6 +841,23 @@ def confirm_busy_input(i,p,text,intent,delivery,already,before):
         return
 
 
+def queue_advanced(i,waiting):
+    """Allow concurrent appenders only across verified queue receipts.
+
+    Each intervening input epoch must account for exactly one new task.
+    A key, draft, interruption or independent turn breaks that chain.
+    """
+    turn,epoch=waiting
+    steps=i.get("screen_input",0)-(epoch or 0)
+    recent=i.get("recent_turns",[])
+    if steps<1 or steps>len(recent) or recent[-steps]!=turn: return False
+    links=i.get("followups",{})
+    for t in recent[len(recent)-steps+1:]+[i.get("turn")]:
+        link=links.get(task_id(i,t),{}) if t else {}
+        if link.get("mode")!="queue" or not link.get("confirmed"): return False
+    return True
+
+
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None,launch=False):
     import native
     text=clean(text)
@@ -886,7 +903,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if human is not None and i.get("human_input",0)!=human:
                 raise Problem("用户已操作，请重新 inspect。未输入")
-            if waiting and waiting!=(i.get("turn"),i.get("screen_input")):
+            if (waiting and waiting!=(i.get("turn"),i.get("screen_input"))
+                    and not (intent=="queue" and queue_advanced(i,waiting))):
                 raise Problem("等待原生状态期间任务或输入已变，请先 inspect。未输入")
             if state=="idle" and native.opencode_inbox(i):
                 raise Problem(f"原生队列仍有消息，先用 hd menu {key} queue 核对。未输入")
@@ -946,7 +964,14 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 record_submission(i,text,submitted,follow=follow)
                 if not text.lstrip().startswith("/") and task_id(i): delivery["task"]=task_id(i)
                 if active:
-                    try: confirm_busy_input(i,p,text,intent,delivery,already,joined)
+                    try:
+                        confirm_busy_input(i,p,text,intent,delivery,already,joined)
+                        if intent=="queue" and delivery["delivery"] in ("queued","accepted"):
+                            current=load(key)
+                            link=current.get("followups",{}).get(task_id(i))
+                            if link and current.get("turn")==i.get("turn"):
+                                link["confirmed"]=True
+                                save(current)
                     except (Problem,OSError,ValueError,subprocess.SubprocessError):
                         delivery.update(delivery="unknown",note="提交后回读失败，请核对现场，勿重复提交")
                 return before

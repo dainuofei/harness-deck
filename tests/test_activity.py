@@ -241,6 +241,12 @@ class Activity(unittest.TestCase):
         for n,body in enumerate(("first","same","same"),1):
             e.record_submission(self.i,body,n,follow="queue" if ids else None)
             ids.append(e.task_id(self.i))
+        waiting=(self.i["recent_turns"][0],1)
+        for tid in ids[1:]: self.i["followups"][tid]["confirmed"]=True
+        self.assertTrue(e.queue_advanced(dict(self.i,screen_input=3),waiting))
+        self.assertFalse(e.queue_advanced(dict(self.i,screen_input=4),waiting))  # intervening key
+        self.i["followups"][ids[1]].pop("confirmed")
+        self.assertFalse(e.queue_advanced(dict(self.i,screen_input=3),waiting))
         self.append(1010,"task_started")
         self.append(3500,"item_completed",item=dict(type="UserMessage",content="first"))
         self.append(3600,"item_completed",item=dict(type="AgentMessage",id="q",questions=[{}]))
@@ -249,6 +255,7 @@ class Activity(unittest.TestCase):
                    scope="A",rev="screen-a",view="question",text="?",draft=None)
         question=pilot.event(dict(frame),0,"read",task=ids[-1])
         self.assertEqual((question["task"],question["waiting_for"]),(ids[0],ids[-1]))
+        self.assertIsNone(pilot.event(dict(frame,state="idle",view="terminal"),0,"read"))
         self.append(4000,"task_complete",last_agent_message="A")
         for n,tid in enumerate("BC",5):
             self.append(n*1000,"task_started",tid)

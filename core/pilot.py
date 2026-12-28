@@ -540,9 +540,9 @@ def event(r,stall,name,*,immediate=False,task=None):
         rec["human"]=i.get("human_input")
         if r["_paint"]!=past.get("paint") or past.get("turn")!=turn:
             rec.update(paint=r["_paint"],since=now,turn=turn)
-        if batch and batch.pending and state=="idle" and not batch.holds and r["view"]=="terminal":
-            # A real idle edge between two queued turns can last just a few
-            # milliseconds. Keep completed work, but don't wake a waiter
+        if batch and report and not batch.holds and not immediate and not r.get("draft"):
+            # Idle may briefly precede the next turn or the last answer's
+            # publication. Deliver completed work without waking a waiter
             # for a still pending input on the first sample of that edge.
             if past.get("turn")!=turn: rec.pop("gap",None)
             if now-rec.setdefault("gap",now)<.65: report=None
