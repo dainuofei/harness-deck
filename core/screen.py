@@ -21,6 +21,7 @@ STATES = {"attention": ("confirm", 215), "error": ("error", 203),
           "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
 ACCENT = 115
 LAUNCH_WIDTH = 30
+RESOLVED_HOME = str(e.HOME.resolve())
 QUIT_WINDOW = 2.0
 EXIT_COMMANDS = (b'/exit', b'/quit', b'/q')
 EXIT_WINDOW = 5.0
@@ -43,7 +44,12 @@ def paint(s, n=245, bold=False):
 
 
 def shortpath(path):
-    return safe(path).replace(str(e.HOME) + '/', '~/')
+    # getcwd() resolves macOS aliases such as /var → /private/var.
+    path = str(path)
+    for home in (str(e.HOME), RESOLVED_HOME):
+        if path == home or path.startswith(home + '/'):
+            return safe('~' + path[len(home):])
+    return safe(path)
 
 
 def clip(text, cells):
@@ -233,6 +239,11 @@ class Browser:
         self.entries = entries or [dict(id='+' + k, title=NAMES[k], kind=k, cwd=os.getcwd(),
                                        state='new') for k in NAMES]
         self.filter()
+        if self.shown and self.shown[self.pos]['state'] == 'ended':
+            # A transcript can arrive or disappear without changing the dead
+            # pane. Recheck on the slower list refresh, not on every frame.
+            self.cache = None
+            self.next_frame = 0
         self.next_index = float('inf') if self.picker else time.monotonic() + 1.5
 
     def filter(self):
@@ -303,7 +314,7 @@ class Browser:
         except (e.Problem, OSError):
             raw = ''
         height = max(1, self.size[1] - 3)
-        mark = (self.selected, item.get('native'), ended, self.body_width, height, raw)
+        mark = (self.selected, e.destination(item), item.get('native'), ended, self.body_width, height, raw)
         if self.cache != mark:
             self.recovery_reason = ''
             if ended:
@@ -402,7 +413,15 @@ class Browser:
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption
                 self.targets[y + 1] = j
         if not footer and not self.pane:
-            footer = paint('+ new   /   ?', 245)
+            gap = '  ' if self.side < 15 else '   '
+            labels = []
+            start = 2
+            for label, op in (('+ new', 'new'), ('/', 'find'), ('?', 'actions')):
+                for x in range(start, start + len(label)):
+                    self.shortcuts[x, rows - 2] = op
+                labels.append(label)
+                start += len(label) + len(gap)
+            footer = paint(gap.join(labels), 245)
         left[rows - 2] = '  ' + footer
         if not self.shown:
             right[1] = paint('No matches', 246)
@@ -464,7 +483,8 @@ class Browser:
         elif self.query is not None:
             limit = LAUNCH_WIDTH - 3 if self.empty else self.side - 6
             footer = paint('/ ', ACCENT) + clip(self.query, limit) + paint('▏', ACCENT)
-        if cols < (LAUNCH_WIDTH + 4 if self.empty else 46) or rows < 8:
+        self.too_small = cols < (LAUNCH_WIDTH + 4 if self.empty else 46) or rows < 8
+        if self.too_small:
             message = hint if pending else '  Resize terminal'
             frame = [paint(clip(message, cols), 245) if y == min(1, rows - 1) else '' for y in range(rows)]
         elif self.empty:
@@ -512,6 +532,8 @@ class Browser:
                 self.pane.write(data)
 
     def mouse(self, button, x, y, action):
+        if self.too_small:
+            return
         self.quit_until = 0
         row, col = y - 4, x - self.side - 4
         point = (max(0, min(row, self.size[1] - 4)), max(0, min(col, self.body_width - 1)))
@@ -554,22 +576,24 @@ class Browser:
             else:
                 self.choose(self.pos + (-1 if button == 64 else 1))
         elif button == 0:
+            if (x - 1, y - 1) in self.shortcuts:
+                return self.shortcuts[x - 1, y - 1]
             if self.empty:
                 if x - 1 not in self.launch_columns:
                     return
-                if (x - 1, y - 1) in self.shortcuts:
-                    return self.shortcuts[x - 1, y - 1]
             elif x > self.side:
                 return 'open' if self.selected else None
             if y - 1 in self.targets:
                 j = self.targets[y - 1]
+                if j >= len(self.shown):
+                    return
                 self.choose(j)
+                item = self.shown[j]
+                target = self.selected if self.empty else e.destination(item)
                 then, old = self.click
-                self.click = time.monotonic(), j
-                if old == j and self.click[0] - then < .4:
+                self.click = time.monotonic(), (j, target)
+                if old == self.click[1] and self.click[0] - then < .4:
                     return 'open'
-            elif not self.empty and y == self.size[1] - 1:
-                return 'new' if x < 10 else 'find' if x < 14 else 'actions'
 
     def event(self, key):
         self.notice = ''

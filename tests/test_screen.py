@@ -185,6 +185,58 @@ class TestScreen(unittest.TestCase):
         browser.next_frame = float("inf")
         return browser
 
+    def test_only_visible_footer_controls_are_clickable(self):
+        b = self.session_browser()
+        with patch.object(e, "load", return_value=b.shown[0]), patch.object(e, "capture", return_value=""):
+            for width in (46, 64, 65, 98):
+                footer = self.render(b, width, 8)[-2].partition("\033")[0]
+                for label, op in (("+ new", "new"), ("/", "find"), ("?", "actions")):
+                    self.assertLess(footer.index(label), b.side)
+                    self.assertEqual(b.mouse(0, footer.index(label)+1, 7, b"M"), op)
+            b.event("/")
+            self.render(b, 98, 8)
+            self.assertIsNone(b.mouse(0, 6, 7, b"M"))
+            b.event("esc")
+            b.event("ctrl-c")
+            self.render(b, 98, 8)
+            self.assertIsNone(b.mouse(0, 6, 7, b"M"))
+            self.render(b, 45, 8)
+            self.assertIsNone(b.mouse(0, 6, 7, b"M"))
+            self.assertIsNone(b.mouse(0, 40, 4, b"M"))
+            self.assertIsNone(b.drag)
+        with patch.object(tui, "picker", return_value="") as picker:
+            tui.actions("")
+            self.assertEqual([v.split("\t")[0] for v in picker.call_args.args[0]], ["new", "history"])
+
+    def test_double_click_requires_same_destination(self):
+        b = self.session_browser()
+        with patch("screen.time.monotonic", return_value=10):
+            for replacement in (dict(id="b", target="hd-b"), dict(target="hd-new"), dict(conversation="new")):
+                self.assertIsNone(b.mouse(0, 5, 4, b"M"))
+                b.shown[0].update(replacement)
+                self.assertIsNone(b.mouse(0, 5, 4, b"M"))
+                self.assertEqual(b.mouse(0, 5, 4, b"M"), "open")
+                b.click = (0, -1)
+
+    def test_only_shorten_home_at_path_boundary(self):
+        with patch.object(e, "HOME", Path("/tmp/home")), patch("screen.RESOLVED_HOME", "/private/tmp/home"):
+            self.assertEqual(tui.shortpath("/private/tmp/home/项目"), "~/项目")
+            self.assertEqual(tui.shortpath("/tmp/home/项目"), "~/项目")
+            self.assertEqual(tui.shortpath("/else/tmp/home/项目"), "/else/tmp/home/项目")
+            self.assertEqual(tui.shortpath("/tmp/home2"), "/tmp/home2")
+
+    def test_ended_preview_rechecks_history_on_list_refresh(self):
+        b = self.session_browser()
+        item = dict(b.shown[0], state="ended", native="record")
+        with patch.object(e, "listing", return_value=[item]), patch.object(e, "load", return_value=item), \
+             patch.object(e, "capture", return_value="unchanged"), \
+             patch("native.missing_history", side_effect=[True, False, True]) as missing:
+            for hint in ("Reopen", "Resume", "Reopen"):
+                b.index()
+                self.assertIn(hint, self.render(b)[1])
+                b.sample()
+            self.assertEqual(missing.call_count, 3)
+
     @patch("screen.subprocess.run")
     def test_drag_in_preview_freezes_rows_and_preserves_focus(self, run):
         browser = self.session_browser()
