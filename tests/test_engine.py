@@ -52,6 +52,19 @@ class Test(unittest.TestCase):
             self.assertEqual((p.returncode,p.stderr),(2,""))
             self.assertIn("HDECK_INSTANCE",json.loads(p.stdout)["error"])
 
+    def test_read_several_keeps_order_and_partial_results(self):
+        hd=[ROOTDIR/"core/hdeck","read"]
+        single=json.loads(subprocess.check_output([*hd,"desk","--json"]))
+        self.assertEqual(single["id"],"desk")
+        p=subprocess.run([*hd,"missing","desk","desk","--delta","-n","1","--json"],
+                         capture_output=True,text=True)
+        self.assertEqual((p.returncode,p.stderr),(2,""))
+        missing,desk=json.loads(p.stdout)
+        self.assertIn("没有此会话",missing["error"])
+        self.assertEqual(missing["id"],"missing")
+        self.assertEqual((desk["id"],desk["text"],desk["rev"]),("desk","READY",single["rev"]))
+        self.assertEqual(e.read("desk",delta=True)["text"],"")
+
     def test_legacy_fzf_records_use_tab_and_nul(self):
         data=subprocess.check_output([ROOTDIR/"core/hdeck","_rows"])
         self.assertEqual(data.split(b"\0"),[b"desk\ttest",*(f"+{k}\t+ {k}".encode() for k in e.KINDS),b""])
@@ -105,6 +118,7 @@ class Test(unittest.TestCase):
         with patch.object(e,"screen_pair",side_effect=clean):
             result,=deck.execute(args)
         self.assertEqual((result["id"],result["event"]),("desk","ended"))
+        self.assertEqual(result["cause"],"removed")
         self.assertRaises(e.Problem,deck.execute,args)
 
     def test_manual_codex_wrapped_exit_matches_resume_menu(self):
@@ -299,6 +313,7 @@ class Test(unittest.TestCase):
         raw=e.read("desk",raw=True)
         self.assertIn("Esc t\no interrupt",plain["text"])
         self.assertIn(text,raw["text"])
+        self.assertEqual(e.wait(["desk"],timeout=0,until=text)[0]["event"],"match")
         self.assertEqual(raw["rev"],e.screen_revision(self.i,e.capture(self.i)))
         self.assertEqual(plain["rev"],raw["rev"])
         result=deck.execute(deck.parser().parse_args(["result","desk"]))
@@ -312,6 +327,7 @@ class Test(unittest.TestCase):
         e.tm("send-keys","-t","="+self.target+":","-l","Esc t\ro interrupt")
         self.assertEqual(e.wait(["desk"],timeout=2,until="interrupt")[0]["event"],"match")
         self.assertIn("Esc t\no interrupt",e.read("desk",raw=True)["text"])
+        self.assertEqual(e.wait(["desk"],timeout=0,until="Esc to interrupt")[0]["event"],"timeout")
         self.assertNotEqual(e.read("desk")["state"],"busy")
 
     @contextlib.contextmanager

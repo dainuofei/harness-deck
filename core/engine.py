@@ -468,7 +468,12 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
     """Return observed events, never claim task success from silence."""
     deadline=time.monotonic()+timeout
     seen={}
+    targets={}
     events={}
+    def detached(key,cause):
+        if not timeout or time.monotonic()<=deadline:
+            events[key]=dict(id=key,event="ended",cause=cause,rev=seen[key][0])
+
     # A zero timeout is a single, non-waiting observation of every target.
     while not seen or time.monotonic()<deadline:
         live=panes()
@@ -479,16 +484,22 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
                 i=load(k)
                 p=live.get(i["target"])
                 i=refresh_session(i,p)
+                # A label can be reused, even in the same pane after /new.
+                if k in targets and targets[k]!=destination(i):
+                    detached(k,"replaced")
+                    continue
                 s,joined=screen_pair(i) if p else ("","")
             except Problem:
                 # A manual quit may remove the terminal between two samples.
                 # Only report an end for a session this waiter actually saw.
                 if k not in seen: raise
                 with locked():
-                    if (ROOT/(k+".json")).exists(): raise
-                if not timeout or time.monotonic()<=deadline:
-                    events[k]=dict(id=k,event="ended",rev=seen[k][0])
+                    try: current=load(k)
+                    except MissingSession: current=None
+                if current and destination(current)==targets[k]: raise
+                detached(k,"replaced" if current else "removed")
                 continue
+            targets[k]=destination(i)
             rev=screen_revision(i,s)
             state=status(i,p,joined)
             now=time.monotonic()
@@ -498,7 +509,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             reason=None
             if state in ("ended","attention","error"): reason=state
             # Only this read-only filter accepts pre-upgrade screen versions.
-            elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in s):
+            elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in joined):
                 if until: reason="match"
                 elif state not in ("busy","starting","inspect") and now-seen[k][1]>=idle:
                     reason="quiet"

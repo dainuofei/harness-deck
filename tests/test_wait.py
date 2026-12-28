@@ -71,6 +71,27 @@ class WaitDeadline(unittest.TestCase):
         matches = e.wait(["late", "early"], until="done", timeout=2, any_one=True)
         self.assertEqual([v["id"] for v in matches], ["late", "early"])
 
+    def test_wait_never_matches_the_replacement_pane_or_conversation(self):
+        for change in (dict(target="early"),dict(target="late",conversation="new")):
+            self.now=0
+            with patch.object(e,"load",side_effect=[dict(target="late"),change]):
+                event,=e.wait(["late"],until="done",timeout=4)
+            self.assertEqual((event["event"],event["cause"]),("ended","replaced"))
+            self.assertEqual(event["rev"],e.screen_revision(dict(target="late"),"working"))
+
+    def test_detaching_one_window_preserves_the_other_result_in_either_order(self):
+        def load(key):
+            if key=="early" and self.now>0: raise e.MissingSession(key)
+            return dict(target=key)
+        with patch.object(e,"load",load), patch.object(e,"locked"):
+            self.frames["early"]=(10,"done")
+            lost,peer=e.wait(["early","late"],timeout=4,until="done")
+            self.assertEqual((lost["cause"],peer["event"]),("removed","match"))
+            self.now=0
+            self.frames["early"]=(0,"done")
+            self.assertEqual(self.events("early","late",timeout=4,until="done"),
+                             {"early":"match","late":"match"})
+
     def test_short_positive_timeout_includes_another_sample(self):
         self.frames["late"] = (.1, "done")
         self.assertEqual(self.events("late", until="done", timeout=.4), {"late": "match"})

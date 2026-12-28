@@ -3,6 +3,8 @@ import argparse, sys, sqlite3
 from engine import *
 import native
 
+COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
+
 def parser():
     r=argparse.ArgumentParser(prog="hd",description="Harness Deck · 操作同一批原生 AI 会话")
     p=r.add_subparsers(dest="op",required=True)
@@ -29,7 +31,8 @@ def parser():
     a.add_argument("kind",choices=KINDS)
     a.add_argument("--cwd",default="")
     a.add_argument("-n",type=int,default=12)
-    a=cmd("read","读取当前终端")
+    a=cmd("read","读取一个或多个终端的近期输出",False)
+    a.add_argument("ids",nargs="+",metavar="ID")
     a.add_argument("-n","--lines",type=int,default=24,help="最后 n 行，0 表示全部")
     a.add_argument("--history",type=int,default=0,help="额外回看行数")
     a.add_argument("--delta",action="store_true",help="对比上次 --delta，按会话共享基线")
@@ -86,7 +89,15 @@ def execute(a):
         return out
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
-    if op=="read": return read(a.id,a.history,a.delta,a.raw,a.lines)
+    if op=="read":
+        if len(a.ids)==1: return read(a.ids[0],a.history,a.delta,a.raw,a.lines)
+        # Sample each window separately. Never hold the input lock for a batch
+        # or advance a shared delta baseline twice for a repeated ID.
+        out=[]
+        for key in dict.fromkeys(a.ids):
+            try: out.append(read(key,a.history,a.delta,a.raw,a.lines))
+            except COMMAND_ERRORS as exc: out.append(dict(id=key,error=str(exc)))
+        return out
     if op=="result":
         i=native.identify(load(a.id))
         p=panes().get(i["target"])
@@ -110,7 +121,9 @@ def execute(a):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
         result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any)
+        detached={row["id"] for row in result if row.get("cause") in ("replaced","removed")}
         for k in keys:
+            if k in detached: continue
             try: native.identify(load(k))
             except MissingSession: pass  # A viewer already cleaned up the exited pane.
         return result
@@ -156,7 +169,8 @@ if __name__=="__main__":
         if args.json: print(json.dumps(ret,ensure_ascii=False,separators=(",",":")))
         else: display(args.op,ret)
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
-    except (Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError) as e:
+        if args.op=="read" and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
+    except COMMAND_ERRORS as e:
         if "args" in locals() and args.json: print(json.dumps(dict(error=str(e)),ensure_ascii=False))
         else: print("hd:",e,file=sys.stderr)
         sys.exit(2)
