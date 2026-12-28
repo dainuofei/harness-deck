@@ -74,10 +74,54 @@ class WaitDeadline(unittest.TestCase):
     def test_wait_never_matches_the_replacement_pane_or_conversation(self):
         for change in (dict(target="early"),dict(target="late",conversation="new")):
             self.now=0
-            with patch.object(e,"load",side_effect=[dict(target="late"),change]):
+            with patch.object(e,"load",lambda key: change if self.now else dict(target=key)):
                 event,=e.wait(["late"],until="done",timeout=4)
             self.assertEqual((event["event"],event["cause"]),("ended","replaced"))
             self.assertEqual(event["rev"],e.screen_revision(dict(target="late"),"working"))
+
+    def test_wait_rechecks_destination_after_capturing_a_matching_frame(self):
+        for any_one in (False, True):
+            for cause in ("replaced", "removed"):
+                with self.subTest(any_one=any_one, cause=cause):
+                    self.now = 0
+                    old = dict(target="late", conversation="A")
+                    record = old
+
+                    def load(key):
+                        if record is None:
+                            raise e.MissingSession(key)
+                        return record.copy()
+
+                    def capture(item):
+                        nonlocal record
+                        if not self.now:
+                            return "working", "working"
+                        record = dict(old, conversation="B") if cause == "replaced" else None
+                        return "done", "done"
+
+                    with patch.object(e, "load", load), patch.object(e, "locked"), \
+                         patch.object(e, "screen_pair", capture):
+                        event, = e.wait(["late"], until="done", timeout=4, any_one=any_one)
+                    self.assertEqual(event, dict(id="late", event="ended", cause=cause,
+                                                 rev=e.screen_revision(old, "working")))
+
+    def test_first_sample_cannot_match_a_claude_switch_published_during_capture(self):
+        original = dict(id="early", target="early", kind="claude", native="A")
+        record = original.copy()
+        published = "A"
+
+        def capture(item):
+            nonlocal published
+            published = "B"
+            return "done", "done"
+
+        with patch.object(e, "load", lambda key: record.copy()), patch.object(e, "locked"), \
+             patch.object(e, "claude_session", lambda item, pane: published), \
+             patch.object(e, "switch_conversation", lambda item, uid: item.update(native=uid, conversation=uid)), \
+             patch.object(e, "screen_pair", capture):
+            event, = e.wait(["early"], until="done", timeout=0)
+        self.assertEqual(event, dict(id="early", event="ended", cause="replaced",
+                                     rev=e.screen_revision(original, "")))
 
     def test_detaching_one_window_preserves_the_other_result_in_either_order(self):
         def load(key):

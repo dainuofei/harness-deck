@@ -468,38 +468,52 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
     """Return observed events, never claim task success from silence."""
     deadline=time.monotonic()+timeout
     seen={}
-    targets={}
+    original={}
     events={}
+    def last_rev(key):
+        # A switch can invalidate even the very first frame. Never tag text
+        # from the new conversation with the original conversation's version.
+        return seen[key][0] if key in seen else screen_revision(original[key],"")
+
     def detached(key,cause):
         if not timeout or time.monotonic()<=deadline:
-            events[key]=dict(id=key,event="ended",cause=cause,rev=seen[key][0])
+            events[key]=dict(id=key,event="ended",cause=cause,rev=last_rev(key))
 
     # A zero timeout is a single, non-waiting observation of every target.
-    while not seen or time.monotonic()<deadline:
+    while not original or time.monotonic()<deadline:
         live=panes()
         for k in keys:
             if k in events: continue
-            if k in seen and time.monotonic()>=deadline: break
+            if k in original and time.monotonic()>=deadline: break
             try:
                 i=load(k)
                 p=live.get(i["target"])
                 i=refresh_session(i,p)
                 # A label can be reused, even in the same pane after /new.
-                if k in targets and targets[k]!=destination(i):
+                expected=destination(original.setdefault(k,i))
+                if expected!=destination(i):
                     detached(k,"replaced")
                     continue
                 s,joined=screen_pair(i) if p else ("","")
+                # tmux reads can straddle /new or /clear. Recheck the saved
+                # generation and the live Claude PID before trusting this frame.
+                if p:
+                    current=load(k)
+                    if destination(current)==expected and current.get("kind")=="claude" and not p["dead"]:
+                        current=refresh_session(current,p)
+                    if destination(current)!=expected:
+                        detached(k,"replaced")
+                        continue
             except Problem:
                 # A manual quit may remove the terminal between two samples.
                 # Only report an end for a session this waiter actually saw.
-                if k not in seen: raise
+                if k not in original: raise
                 with locked():
                     try: current=load(k)
                     except MissingSession: current=None
-                if current and destination(current)==targets[k]: raise
+                if current and destination(current)==destination(original[k]): raise
                 detached(k,"replaced" if current else "removed")
                 continue
-            targets[k]=destination(i)
             rev=screen_revision(i,s)
             state=status(i,p,joined)
             now=time.monotonic()
@@ -524,5 +538,5 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
         time.sleep(min(interval,remaining,max(.05,remaining/2)))
     if not (any_one and events):
         for k in keys:
-            if k not in events: events[k]=dict(id=k,event="timeout",rev=seen[k][0])
+            if k not in events: events[k]=dict(id=k,event="timeout",rev=last_rev(k))
     return list(events.values())
