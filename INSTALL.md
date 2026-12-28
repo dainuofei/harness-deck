@@ -1,12 +1,14 @@
-# 在新 Mac 上安装和配置 Harness Deck
+[Harness Deck](README.md)　/　安装
+
+# 在 Mac 上安装 Harness Deck
+
+已经在用早期版本？直接看[更新与换机](#更新与换机)和[旧版按键及脚本的变化](CHANGELOG.md#从早期-main-分支升级)。
 
 `hd` 和 `hdeck` 是同一个命令。**只需选一个 AI 命令行工具。** 下文用 Codex 举例，换用其他工具时，把示例里的 `codex` 换成第 2 步对应的启动命令即可。
 
 这份指南适用于 **Apple Silicon Mac、默认路径的 Homebrew 和 zsh**。安装脚本和运行时都直接调用 `/opt/homebrew/bin/tmux` 和 `/opt/homebrew/bin/fzf`。Intel Mac、其他 Homebrew 路径、Linux 和 Windows 暂无可直接照抄的安装流程。
 
 ## 1. 准备终端和依赖
-
-读取 Codex 的压缩历史（`.jsonl.zst`）可选用 `brew install zstd`。没有 zstd 时，普通历史照常使用，遇到无法解压的记录会提示改读屏幕。
 
 在 macOS「终端」里运行 `uname -m`，应显示 `arm64`。如果还没有 [Homebrew](https://brew.sh/)，运行官网提供的安装命令，然后按安装器末尾的 **Next steps** 配置新窗口。
 
@@ -30,6 +32,8 @@ brew install --cask ghostty
 
 hd 只用 Python 3.9+ 标准库，无需 `pip install`。启动器依次尝试 `/opt/homebrew/bin/python3.12`、`/opt/homebrew/bin/python3`、`/usr/bin/python3`。已验证的组合为 Python 3.12、tmux 3.8a 和 fzf 0.73.1。
 
+读取 Codex 的压缩历史（`.jsonl.zst`）可选用 `brew install zstd`。没有 zstd 时，普通历史照常使用，遇到无法解压的记录会提示改读屏幕。
+
 ## 2. 选一个 AI 工具
 
 只运行所选工具的安装命令。已有可用的原生 CLI 就跳过安装。
@@ -45,9 +49,9 @@ hd 只用 Python 3.9+ 标准库，无需 `pip install`。启动器依次尝试 `
 
 **以下两种获取方式任选其一。** 已有源码时，直接进入含 `install.sh` 的目录，跳到[安装到当前账号](#安装到当前账号)。
 
-### 方式 A · 从 GitHub 下载
+### 方式 A · 用 Git 跟随 main 分支
 
-克隆会得到远端默认分支。缺少 Git 时可先运行 `brew install git`。要使用另一台 Mac 上尚未推送的提交，请选方式 B。
+以后想用 `git pull` 更新，选这种方式。没有 Git 时可先运行 `brew install git`。
 
 ```sh
 mkdir -p "$HOME/Code"
@@ -55,13 +59,20 @@ git clone https://github.com/dainuofei/harness-deck.git "$HOME/Code/harness-deck
 cd "$HOME/Code/harness-deck"
 ```
 
-### 方式 B · 使用源码包
+### 方式 B · 安装 v0.1.0 发布包
 
-将另一台 Mac [导出的源码包](#更新与换机) `harness-deck.tar.gz` 放到「下载」。以下命令适用于还没有 `~/Code/harness-deck` 的新机器。
+在 [GitHub Releases](https://github.com/dainuofei/harness-deck/releases/tag/v0.1.0) 下载 `harness-deck-v0.1.0.tar.gz` 和 `SHA256SUMS`，放进「下载」文件夹。下列命令使用这两个附件。GitHub 自动生成的 `Source code` 包有不同的文件名和目录名。
+
+```sh
+cd "$HOME/Downloads"
+shasum -a 256 -c SHA256SUMS
+```
+
+看到 `harness-deck-v0.1.0.tar.gz: OK` 后再解压。以下命令适用于还没有 `~/Code/harness-deck` 的新机器。已有同名目录时，另选一个空目录解压。
 
 ```sh
 mkdir -p "$HOME/Code"
-tar -xzf "$HOME/Downloads/harness-deck.tar.gz" -C "$HOME/Code"
+tar -xzf "$HOME/Downloads/harness-deck-v0.1.0.tar.gz" -C "$HOME/Code"
 cd "$HOME/Code/harness-deck"
 ```
 
@@ -88,21 +99,23 @@ hd list --json
 - `tmux` 和 `fzf` 应有路径。按上表安装的工具也应有路径。没装的工具显示 `null`（普通输出为 `None`），不影响其他工具。`doctor` 只查路径，不检查登录、额度或 Ghostty。
 - 新账号第一次应返回 `[]`，表示还没有会话。
 
-## 4. 在项目里跑通第一个会话
+## 4. 在项目里开第一个会话
 
 在 Ghostty 新开一个没有运行 tmux 的标签页，进入想让 AI 工作的项目。没有现成项目时，运行 `cd "$HOME/Code/harness-deck"` 试用。
 
 1. 单独运行 `codex`，按提示登录或配置服务商。确认目录可信后完成项目授权，看到输入框后退出原生工具。Codex 用户也可用 `codex login` 登录，用 `codex login status` 检查。
 2. 运行 `hd`。首次会看到 **New session**。用 ↑ ↓ 选 **Codex**，按 → 启动。已有会话时按 `n` 新建。菜单会列出全部四种工具，只选已安装的。
-3. 看到右侧原生输入框就说明启动成功。按 `Ctrl+\` 回到列表，再在两秒内连按两次 `Ctrl+C` 退出 hd。运行 `hd list` 应能看到刚才的会话，重新运行 `hd` 可以继续输入。
+3. 看到右侧原生输入框就说明启动成功。按 `Ctrl+\` 回到列表，再在两秒内连按两次 `Ctrl+C` 退出 hd。运行 `hd list` 应能看到刚才的会话，重新运行 `hd`，选中它再按 `→` 即可继续输入。
+
+想试分屏，回到列表按 `n` 再建一个，两个用同一种客户端也行。按 `Ctrl+\` 回到列表，按 `g` 进入分屏。用 `F1` 和 `F2` 切换，确认 `INPUT` 标记跟着移动。详见[终端操作图解](docs/终端操作.md)。
 
 **可选，验证主控能发消息并收到回复。** 在同一项目重新打开 Codex 作为主控。将下面的 `SESSION_ID` 替换为刚才 `hd list` 第一列的会话 ID，再发给主控。这一步会调用模型，可能消耗额度。
 
 > 用 $harness-deck 给会话 SESSION_ID 发「不要操作文件，只回复 HDECK_OK」。等待后用 hd result 核对它的答复，并告诉我会话 ID 和答复内容。遇到授权提示先停下来告诉我。
 
-确认 `HDECK_OK` 来自助手的回复。`quiet` 只表示画面稳定，屏幕上也可能有原消息的回显。试用完可在列表选中测试会话，按 `d` 并确认 **End session**。这会关闭该会话的所有窗口并丢弃未提交的草稿。
+确认 `HDECK_OK` 来自助手的回复。`quiet` 只表示画面稳定，`idle` 也可能是中断，屏幕上还可能有原消息的回显。需要时查看[如何核对回复](docs/CLI.md#核对回复)。试用完可在列表选中测试会话，按 `d` 并确认 **End session**。这会关闭该会话的所有窗口并丢弃未提交的草稿。
 
-接下来可看 [README 的主控示例、快捷键和自动化命令](README.md)。
+接下来可以看[主控如何分工和复查](README.md#只跟一个-ai-说话)。
 
 ## 配置模型、权限和会话
 
@@ -119,11 +132,13 @@ hd list --json
 | 程序与技能副本 | `~/.local/share/harness-deck/` |
 | 命令链接 | `~/.local/bin/hd`、`~/.local/bin/hdeck` |
 | 技能链接目标 | `~/.local/share/harness-deck/harness-deck/SKILL.md` 所在目录 |
-| 会话登记与增量屏幕缓存 | `~/Library/Application Support/Harness Deck/main/workspaces/<目录路径摘要>/`，自定义实例用实例名替换 `main`。旧记录保留在原实例目录 |
+| 首次运行后产生的会话登记、分屏顺序和增量快照 | `~/Library/Application Support/Harness Deck/main/workspaces/<目录路径摘要>/`，自定义实例用实例名替换 `main`。旧记录保留在原实例目录 |
 
 安装脚本先检查目标目录、程序文件和所有命令及技能链接。已知冲突会在写入前一起列出。若写入阶段中断，请根据已完成步骤处理错误并重跑。
 
 安装脚本会在 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`、`~/.config/opencode/skills`、`~/.gemini/antigravity-cli/skills` 和 `~/.gemini/config/skills` 下创建名为 `harness-deck` 的技能链接。它不会安装这些 AI 工具，也不会改写 Ghostty 或默认 tmux 配置。
+
+hd 使用本地 tmux 服务，不监听网络端口。它只读查询原生客户端的历史，`hd read --delta` 会另外保存一份屏幕文字作为比较基线。同一系统账号下的程序仍可能读到这些文件。换机或提交问题报告时不要把会话目录一起打包。
 
 ## 常见问题
 
@@ -136,6 +151,9 @@ hd list --json
 | 主控找不到技能 | 重启主控，或告诉它「请读取 `~/.local/share/harness-deck/harness-deck/SKILL.md`，用 `~/.local/bin/hd` 调度」。 |
 | `Run hd in Ghostty` 或 `Open hd in a separate Ghostty tab` | 在 tmux 外的交互式终端直接运行 `hd`，不要通过管道启动界面。也可用 `hd open` 新开 Ghostty 窗口。 |
 | `attention`、已创建但未发送 | 用 `hd read ID` 看画面，`hd take ID` 进入输入区。处理登录、授权或草稿后再用 `hd send ID '消息'`，无需重复新建。把 ID 换成 `hd list` 第一列。 |
+| 另一窗口里的会话不见了 | 在两个窗口分别核对 `pwd -P` 和 `echo "$HDECK_INSTANCE"`。未设置实例名时使用 `main`。`--cwd` 只改变子进程的工作目录。 |
+| 分屏里按 `Ctrl+[` 触发了原生 Esc | 终端可能给两个按键发送了相同的编码。可用 `F1` 到 `F6`、`Ctrl+]` 或鼠标切换，按 `Ctrl+\` 回列表。 |
+| `Pane is dead` | 选中 `ended` 会话看退出前的输出，再按 `→` [恢复或重开](docs/终端操作.md#看到-pane-is-dead-怎么办)。 |
 
 ### 终端能用，子会话却找不到命令或账号
 
@@ -155,10 +173,13 @@ env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh TERM=xterm-256color \
 从跨目录共享列表的旧版升级时，旧会话按登记的工作目录归组。曾用 `--cwd` 指定其他目录的旧会话，请到那个目录找。已有进程和草稿保留。要让已打开的旧列表使用新规则，先按 `Ctrl+\` 回到左侧，再连按两次 `Ctrl+C` 退出列表，进入目标目录重新运行 `hd`。
 
 - Git 安装的用户在源码根目录运行 `git pull --ff-only && ./install.sh`。源码包用户解压新版到新目录，在新版目录运行 `./install.sh`。重开 hd 后用 `hd doctor` 检查。单独修改源码不会更新已安装的副本。
-- 要把当前版本带到另一台 Mac，在原机器的 Git 仓库根目录运行下面的命令。它只打包最新本地提交，包括这份指南。传输生成的压缩包后，在新机器按第 1–3 步安装依赖并选择源码包方式。
+- 要把尚未发布的本地提交带到另一台 Mac，在原机器的 Git 仓库根目录运行下面两条命令。它们只打包最新本地提交，包括这份指南，不含尚未提交的改动。
 
 ```sh
 git archive --format=tar.gz --prefix=harness-deck/ -o "$HOME/Downloads/harness-deck.tar.gz" HEAD
+(cd "$HOME/Downloads" && shasum -a 256 harness-deck.tar.gz > harness-deck.tar.gz.sha256)
 ```
+
+把这两个文件放到新机器的「下载」文件夹。按第 1、2 步准备依赖。在方式 B 中，把 `SHA256SUMS` 换成 `harness-deck.tar.gz.sha256`，把 `harness-deck-v0.1.0.tar.gz` 换成 `harness-deck.tar.gz`，校验、解压后[安装到当前账号](#安装到当前账号)。
 
 包里没有 Homebrew 依赖、登录凭据或正在运行的会话。不要复制旧机器上的命令链接、技能链接或会话登记目录。链接指向旧机器的绝对路径，登记文件也无法恢复进程。`hd history` 只查询当前机器上原生工具已保存的项目历史。
