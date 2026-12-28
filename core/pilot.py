@@ -85,7 +85,7 @@ def remember(r,name=None):
             save_memory(r["id"],name,observed=receipt(r))
 
 
-def digest(r, detail=True, name=None):
+def digest(r, detail=True):
     out={k:v for k,v in r.items() if not k.startswith("_") and k not in (
         "styles","text","cursor","pane","bracketed","mouse","sgr_mouse","appkeys","alternate","unresolved","cols","rows")}
     i=r["_item"]
@@ -97,11 +97,15 @@ def digest(r, detail=True, name=None):
         out["next"]="key Enter / back"
     elif r.get("queued"):
         out["next"]="choose / answer"
+    elif r["view"] in ("menu","commands") and not r.get("options"):
+        out["next"]="key / back"
     elif r.get("options"):
         out["next"]="choose / answer / back" if r["view"]=="question" else "choose / back"
     elif r["state"]=="ended":
         out["next"]="reopen"
     if detail:
+        usage=surface.context(r)
+        if usage: out["context"]=usage
         out["status"]=surface.status_lines(r)
         if not out["status"]: del out["status"]
     reason,note=surface.problem(r["text"],r["state"])
@@ -122,7 +126,11 @@ def digest(r, detail=True, name=None):
                 note=r.get("question","")
         else:
             note=r.get("question","")
-    if r.get("submit"): note=""
+    if r["view"]=="menu" and r.get("options") and (r["kind"]=="opencode" or r.get("horizontal")):
+        note=r["question"]+"\n"+"\n".join(("› " if j==r["selected"] else "  ")+f"{j}. {s}" for j,s in enumerate(r["options"],1))
+    if r.get("submit"):
+        start=next((n for n in range(len(lines)-1,-1,-1) if lines[n]=="Questions" or lines[n].startswith("Ask  ")),None)
+        note="\n".join(lines[start:]) if start is not None else ""
     if not note:
         note="\n".join(lines[-(13 if detail else 3):])
     if detail and r["view"]=="attention":
@@ -136,7 +144,7 @@ def digest(r, detail=True, name=None):
 
 def inspect(key,detail=True,name=None):
     r=capture(key)
-    out=digest(r,detail,name)
+    out=digest(r,detail)
     remember(r,name)
     return out
 
@@ -247,7 +255,8 @@ def move(r,n):
     for _ in range(32):
         if n==r["selected"]: return r
         delta=1 if n>r["selected"] else -1
-        after,change=act(r,keys=["Down" if delta==1 else "Up"])
+        up,down=("Left","Right") if r.get("horizontal") else ("Up","Down")
+        after,change=act(r,keys=[down if delta==1 else up])
         check_step(r,after,change)
         if (after.get("question")!=r.get("question") or after.get("options")!=r.get("options")
                 or after.get("selected")!=r["selected"]+delta):
@@ -382,21 +391,28 @@ def event(r, stall, name):
             cause="error"
         elif state=="idle" and i.get("turn") and not r.get("unresolved"):
             cause="idle"
+        elif active and surface.problem(r["text"],state)[0]:
+            cause="issue"
         elif active and stall and now-rec.get("since",now)>=stall:
             cause="stalled"
             tag=rec["since"]
-        token=[turn,cause,tag]
+        token=e.revision(json.dumps([turn,cause,tag]))
+        if cause=="idle" and past.get("completed")==turn:
+            cause=None
         if cause is None or past.get("delivered")==token:
             cause=None
         if rec["human"] and rec["human"]!=past.get("human"):
             cause="human"
         elif cause:
             rec["delivered"]=token
+            if cause=="idle": rec["completed"]=turn
         if cause or rec!=past:
             save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
     if cause:
         report=digest(r)
-        if cause=="idle" and report.get("final"): cause="final"
+        if cause=="idle":
+            if report.get("final"): cause="final"
+            elif report.get("phase") in ("aborted","error"): cause=report["phase"]
         return dict(report,event=cause)
 
 
@@ -435,6 +451,105 @@ def back(key,expected=None):
 def interrupt(key,expected=None):
     r=frame(key)
     if expected and r["rev"]!=expected: raise Problem("状态已变，请重新 inspect")
-    if r["state"]!="busy" or r["view"]!="terminal" or r.get("draft"):
+    if r["state"]!="busy" or r["state_source"]!="native" or r["view"]!="terminal" or r["draft"] is not False:
         stop(r,"未确认正在生成，或输入框有草稿")
-    return feedback(r,controls.act(key,r["rev"],keys=["Escape"]))
+    saved=load_memory(key).get("observed",{})
+    if not expected and saved and (saved["target"]!=e.destination(r["_item"]) or saved["human"]!=r["_item"].get("human_input")):
+        raise Problem("目标或人工输入已变化，请先 inspect")
+    # Output can keep streaming. Check the native turn, focus and input
+    # epochs under the write lock instead of racing the spinner.
+    result=controls.act(key,r["rev"],keys=["Escape"],interrupt=None if expected else r)
+    if r["kind"]!="opencode": return feedback(r,result)
+    after,change=settle(r,.45)
+    if (change=="redrawn" and r["scope"]==after["scope"] and after["state"]=="busy"
+            and "esc again to interrupt" in after["text"].splitlines()[-1]):
+        result=controls.act(key,after["rev"],keys=["Escape"],interrupt=dict(after,second=True))
+        result.update(before=r["rev"],presses=2)
+        return feedback(after,result)
+    return response(after,feedback=change,sent=True,presses=1)
+
+
+def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
+    delivery=dict(meta or {})
+    saved=load_memory(key).get("observed",{})
+    target=e.destination(initial)
+    if not expected and saved and (saved["target"]!=target or saved["human"]!=initial.get("human_input")):
+        raise Problem("目标或人工输入已变化，请先 inspect")
+    if intent in ("steer","queue"): delivery["delivery"]=intent+"_requested"
+    try:
+        before=e.send(key,text,expected=expected,queue=legacy,target=target,intent=intent,
+                      human=initial.get("human_input",0),delivery=delivery)
+    except Problem as exc:
+        exc.details=dict(delivery,**getattr(exc,"details",{}))
+        raise
+    if intent=="draft":
+        try:
+            r=capture(key)
+            if e.destination(r["_item"])==target:
+                return response(r,before=before,**delivery)
+        except ERRORS: pass
+    return dict(id=key,before=before,**delivery)
+
+
+def retry(key,expected=None):
+    r=begin(key,expected,seen=True)
+    i=r["_item"]
+    if r["view"]!="terminal" or r["state"] not in ("error","idle") or r["draft"] is not False:
+        stop(r,"未确认可重试的错误或空输入框")
+    history=native.replies(i)
+    if not (i.get("turn") and i["turn"][0] and history.fresh(i) and history.user_text
+            and history.prompt==i["turn"][0] and (r["state"]=="error" or history.phase=="error")):
+        stop(r,"缺少同一轮的失败和原始任务记录，未重发")
+    return send(key,history.user_text,r["rev"],initial=i)
+
+
+def reopen(key):
+    i=e.load(key)
+    pane=e.panes().get(i["target"])
+    if pane and not pane["dead"]: raise Problem("会话仍在运行")
+    ident,reason=native.recovery(i,e.capture(i,e.EXIT_HISTORY,join=True) if pane else "")
+    if not ident or (i.get("native") and ident!=i["native"]):
+        raise Problem("未能核对原生历史，请用 history 查看。"+reason)
+    fresh=e.create(i["kind"],key,i["cwd"],i["title"],ident,i["model"],replace_target=i["target"])
+    with e.locked(key):
+        if e.load(key)["target"]==fresh["target"]: save_memory(key,observed={})
+    return fresh
+
+
+# Invoke only a known command currently highlighted by the client.
+MENUS={
+    "codex":dict(model="model",effort="model",mode="plan",new="new",resume="resume",context="status",status="status"),
+    "claude":dict(model="model",effort="effort",mode="plan",new="clear",resume="resume",context="context",status="status"),
+    "opencode":dict(model="models",effort="effort",mode="agents",new="new",resume="sessions",status="status"),
+    "agy":dict(model="model",effort="effort",mode="plan",new="clear",resume="resume",context="context"),
+}
+
+
+def menu(key,topic,expected=None,*,apply=False):
+    r=frame(key)
+    saved=load_memory(key).get("observed",{})
+    if expected and expected!=r["rev"]: raise Problem("画面已变，未输入")
+    if not expected and saved and (saved["target"]!=e.destination(r["_item"]) or saved["human"]!=r["_item"].get("human_input")):
+        raise Problem("目标或人工输入已变化，请先 inspect")
+    if r["view"]!="terminal" or r["state"] not in ("idle","unknown") or r["draft"] is not False:
+        stop(r,"未确认空闲输入框")
+    kind=r["kind"]
+    if topic=="sessions": topic="resume"
+    if topic=="commands" and kind=="opencode":
+        return feedback(r,controls.act(key,r["rev"],keys=["C-p"]))
+    if kind=="opencode" and topic=="context":
+        return response(r,context=surface.context(r) or "unknown")
+    slug="" if topic=="commands" else MENUS[kind].get(topic)
+    if slug is None: stop(r,"该客户端没有对应的已核实菜单，请用 commands")
+    typed,change=act(r,text="/"+slug,literal=True)
+    check_step(r,typed,change)
+    if typed.get("command")!="/"+slug: stop(typed,"未确认斜杠命令，未按回车")
+    if not slug or (not apply and (topic=="new" or slug=="plan")):
+        return response(typed,feedback="preview",next="确认后 key Enter / back")
+    if typed.get("highlight")!="/"+slug:
+        stop(typed,"高亮的命令不符，未按回车")
+    result=feedback(typed,controls.act(key,typed["rev"],keys=["Enter"]))
+    if (kind=="codex" and topic=="effort" and result.get("view")=="menu"
+            and result.get("selected") and "(current)" in result["options"][result["selected"]-result["first"]]):
+        return choose(key,[str(result["selected"])],result["rev"])
+    return result

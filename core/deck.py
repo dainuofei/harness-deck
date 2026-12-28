@@ -4,6 +4,7 @@ from engine import *
 import native
 import controls
 import pilot
+import messages
 
 COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
 
@@ -13,7 +14,12 @@ def parser():
     def cmd(name,desc,session=True):
         a=p.add_parser(name,help=desc)
         if session: a.add_argument("id")
-        if name in ("send","new","paste"):
+        if name in ("send","new","steer","queue","draft"):
+            a.add_argument("--file",action="append",default=[],metavar="PATH",help="附本机文件绝对路径，可重复")
+            mode=a.add_mutually_exclusive_group()
+            mode.add_argument("--inline",action="store_true",help="长文也直接粘贴")
+            mode.add_argument("--via-file",action="store_true",help="正文通过 /tmp 下的私有文件传递")
+        if name in ("send","new","paste","steer","queue","draft"):
             a.add_argument("--keep-eol",action="store_true",help="保留管道输入的全部末尾换行")
         a.add_argument("--json",action="store_true")
         return a
@@ -53,6 +59,10 @@ def parser():
     a.add_argument("text",nargs="?",default="-")
     a.add_argument("--if-rev")
     cmd("back","退出一层原生界面").add_argument("--if-rev")
+    a=cmd("menu","定位原生命令或打开已识别的菜单")
+    a.add_argument("topic",choices=("model","effort","mode","commands","status","context","sessions","resume","new"))
+    a.add_argument("--apply",action="store_true",help="提交会切换模式或清空上下文的命令，默认只定位")
+    a.add_argument("--if-rev")
     a=cmd("type","发送可打印字符，模拟直接输入，不包裹粘贴标记")
     a.add_argument("text",nargs="?",default="-")
     a.add_argument("--if-rev")
@@ -74,11 +84,16 @@ def parser():
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
     a.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
-    for op,desc in [("send","提交任务或追问"),("key","发送导航键"),("interrupt","发送一次 Esc")]:
+    cmd("reopen","按已保存的原生历史恢复退出的窗口")
+    cmd("retry","重发确认失败的原生任务").add_argument("--if-rev")
+    for op,desc in [("send","提交任务或追问"),("steer","向生成中的会话立即补充"),
+                    ("queue","用客户端的原生排队键提交"),("draft","填写空输入框，保留为草稿"),
+                    ("key","发送导航键"),("interrupt","对正在生成的会话发送一次 Esc")]:
         a=cmd(op,desc)
         a.add_argument("--if-rev",help="只在原终端且画面版本未改变时操作")
+        if op in ("send","steer","queue","draft"):
+            a.add_argument("text",nargs="?",help="- 从 stdin 读")
         if op=="send":
-            a.add_argument("text",nargs="?",default="-",help="- 从 stdin 读")
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
         if op=="key": a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
@@ -133,7 +148,8 @@ def execute(a):
         for i in items(): native.identify(i)
         return listing(True)
     if op=="new":
-        msg=clean(message(a.task,a.keep_eol)) if a.task is not None else None
+        msg,meta=messages.prepare(message(a.task,a.keep_eol) if a.task is not None else None,
+                                  a.file,inline=a.inline,via_file=a.via_file,kind=a.kind)
         if a.resume:
             # Only preflight IDs managed here. External resumes belong to the CLI.
             cwd=directory(a.cwd)
@@ -147,17 +163,18 @@ def execute(a):
             before=send(i["id"],msg,target=i["target"])
         except Problem as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
-            error.details=startup(i,False)|getattr(e,"details",{})
+            error.details=startup(i,False)|meta|getattr(e,"details",{})
             raise error from e
         current=load(i["id"])
         if current["target"]!=i["target"]: raise Problem("首条消息已提交，原会话随后被更换")
-        return dict(startup(current,True),before=before)
+        return dict(startup(current,True),before=before,**meta)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
     if op=="inspect":
         if len(a.ids)==1: return pilot.inspect(a.ids[0])
         keys=list(dict.fromkeys(a.ids)) or [i["id"] for i in items()]
         return pilot.many(keys,lambda k:pilot.inspect(k,False))
+    if op=="menu": return pilot.menu(a.id,a.topic,a.if_rev,apply=a.apply)
     if op=="choose": return pilot.choose(a.id,a.values,a.if_rev,mark=a.mark)
     if op=="answer": return pilot.choose(a.id,[message(a.text)],a.if_rev,write=True)
     if op=="back": return pilot.back(a.id,a.if_rev)
@@ -202,10 +219,13 @@ def execute(a):
         if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
             raise Problem("读取期间有新消息，请重新查看本轮答复")
         return dict(id=a.id,state=state,state_source=source,rev=screen_revision(i,s),**out)
-    if op=="send":
-        # Reading a message from stdin may itself block while the ID is reused.
-        target=destination(load(a.id))
-        return dict(id=a.id,before=send(a.id,message(a.text,a.keep_eol),queue=a.queue,expected=a.if_rev,target=target))
+    if op=="reopen": return startup(pilot.reopen(a.id),False)
+    if op=="retry": return pilot.retry(a.id,a.if_rev)
+    if op in ("send","steer","queue","draft"):
+        initial=load(a.id)
+        body="" if a.text is None and a.file and sys.stdin.isatty() else message(a.text if a.text is not None else "-",a.keep_eol)
+        msg,meta=messages.prepare(body,a.file,inline=a.inline,via_file=a.via_file,kind=initial["kind"])
+        return pilot.send(a.id,msg,a.if_rev,initial=initial,intent=op,legacy=getattr(a,"queue",False),meta=meta)
     if op=="wait":
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
@@ -253,6 +273,7 @@ def display(op,rows):
         if rows.get("selected"): head.append("选中 "+str(rows["selected"]))
         if rows.get("next"): head.append("→ "+rows["next"])
         print(" · ".join(dict.fromkeys(head)))
+        if rows.get("context"): print(rows["context"])
         if rows.get("status"): print(" / ".join(rows["status"]))
         if rows.get("text"): print(rows["text"])
         if rows.get("queued"):

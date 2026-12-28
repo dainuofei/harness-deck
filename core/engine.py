@@ -584,7 +584,7 @@ def manual_submit(item, *, chat=False):
     if chat: i["awaiting_input"]=True
     save(i)
 
-def verify_paste(i,original,field,text,queue,prior_state):
+def verify_paste(i,original,field,text,queue,prior_state,intent=None):
     """Check the live destination, focus and echo again before pressing Enter."""
     import native
     deadline=time.monotonic()+1.5
@@ -604,10 +604,17 @@ def verify_paste(i,original,field,text,queue,prior_state):
                 or (state=="busy" and not queue)
                 or (current["kind"]=="opencode" and native.opencode_pending(current,permission_first=True))):
             raise Problem("客户端状态变化或正在等待交互")
+        if intent in ("steer","queue") and state!="busy":
+            raise Problem("本轮已停止，未转为普通消息")
         after=editor(current)
         if pasted_in_editor(field,after,text):
             # Keep any freshly published native identity.
             i.update(current)
+            if intent=="draft": return None
+            if intent in ("steer","queue") and i["kind"]=="codex":
+                if not codex_queue_hint(after[0],after[2]): raise Problem("未发现 Codex 的排队提示")
+                return "Tab" if intent=="queue" else "Enter"
+            if intent=="queue" and i["kind"]=="opencode": return "C-x Enter"
             if queue and i["kind"]=="codex":
                 if codex_queue_hint(after[0],after[2]): return "Tab"
                 if state=="busy": raise Problem("无法确认排队快捷键")
@@ -617,9 +624,45 @@ def verify_paste(i,original,field,text,queue,prior_state):
         time.sleep(.06)
 
 
-def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
+def queue_hint(kind,text):
+    return {"claude":"Queued · ctrl+x ctrl+s to send now",
+            "agy":"(alt+m to send immediately)"}[kind] in text
+
+
+def confirm_busy_input(i,p,text,intent,delivery):
+    """Only promote a verified, newly queued line in the same native editor."""
+    kind=i["kind"]
+    if intent=="steer" and kind in ("codex","opencode"): return
+    if intent=="steer": delivery["delivery"]="queued_or_consumed"
+    deadline=time.monotonic()+.65
+    while time.monotonic()<deadline:
+        time.sleep(.07)
+        current=load(i["id"])
+        pane=getpane(current)
+        refresh_session(current,pane,under_lock=True)
+        if (destination(current)!=destination(i) or pane["pane"]!=p["pane"]
+                or current.get("turn")!=i.get("turn") or status(current,pane)!="busy"):
+            return
+        _,shown=screen_pair(current)
+        if kind=="codex": confirmed="⇧← edit last queued message" in shown
+        elif kind=="opencode": confirmed=bool(re.search(r"\b\d+ queued · ",shown))
+        else: confirmed=queue_hint(kind,shown)
+        if not confirmed or text not in shown: continue
+        if intent=="queue": delivery["delivery"]="queued"
+        elif not draft(current):
+            promote="C-x C-s" if kind=="claude" else "M-m"
+            tm("send-keys","-c","","-t",p["pane"],*promote.split())
+            delivery.update(keys="Enter "+promote,delivery="steer_requested")
+        return
+
+
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None):
     import native
     text=clean(text)
+    if delivery is None: delivery={}
+    active=intent in ("steer","queue")
+    queue=queue or active or intent=="draft"
+    if active and text.lstrip().startswith("/"): raise Problem("忙碌时无法保证斜杠命令的投递方式")
     initial=load(key)
     if target is None: target=destination(initial)
     link_pending(initial)
@@ -641,6 +684,10 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 import controls
                 before=controls._snapshot(key,i)[1]["rev"]
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
+            if human is not None and i.get("human_input",0)!=human:
+                raise Problem("用户已操作，请重新 inspect。未输入")
+            if active and (state!="busy" or classify(i,p)[1]!="native"):
+                raise Problem("未确认原生会话正在生成，未输入。空闲时请用 send")
             if state=="attention" or (i["kind"]=="opencode" and i.get("native")
                                       and native.opencode_pending(i,permission_first=True)):
                 raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
@@ -652,18 +699,27 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.
                 field=s.field() if isinstance(s,Screen) else editor(i)
+                if active and intent=="steer" and i["kind"] in ("claude","agy") and queue_hint(i["kind"],joined):
+                    raise Problem("已有排队消息，不能确保只提前发送本条")
                 i=invalidate_input(i)
                 paste(i,text.encode())
                 try:
-                    submit=verify_paste(i,p,field,text,queue,state)
+                    submit=verify_paste(i,p,field,text,queue,state,intent)
                 except (Problem,OSError,ValueError,subprocess.SubprocessError) as exc:
                     error=Problem(f"已粘贴，未提交。{exc}。请重新读屏，不要重复发送")
                     error.details=dict(pasted=True,submitted=False)
                     raise error from exc
+                delivery.update(pasted=True,submitted=False,keys=submit)
+                if not submit: return before
                 submitted=time.time()
-                tm("send-keys","-c","","-t",p["pane"],submit)
+                tm("send-keys","-c","","-t",p["pane"],*submit.split())
+                delivery["submitted"]=True
                 i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,text,submitted)
+                if active:
+                    try: confirm_busy_input(i,p,text,intent,delivery)
+                    except (Problem,OSError,ValueError,subprocess.SubprocessError):
+                        delivery.update(delivery="unknown",note="提交后回读失败，请核对现场，勿重复提交")
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
         time.sleep(.33)
@@ -719,6 +775,8 @@ def remove(key, *, confirmed_target=None, exited_target=None, expected=None):
         if p: tm("kill-session","-t","="+i["target"])
         path.unlink()
         clear_reads(path.with_name(i["id"]+".json"))
+        for cache in (workspace_dir()/".pilot").glob(i["id"].lower()+".*"):
+            cache.unlink(missing_ok=True)
         return True
 
 def compact(s):

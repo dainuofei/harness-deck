@@ -123,8 +123,11 @@ write=lambda s: os.write(1,s.encode())
 write("\033[?1049h\033[?2004h\033[?25l")
 def draw(n):
     write("\033[H\033[2J"+sys.argv[1]+"\r\n")
+    form=sys.argv[1].startswith("Question ")
     for k,choice in enumerate(sys.argv[2:]):
-        write(("\033[7m" if k==n else "")+choice+"\033[0m\r\n")
+        prefix=(("> " if k==n else "  ")+str(k+1)+". ") if form else ""
+        write(("\033[7m" if k==n else "")+prefix+choice+"\033[0m\r\n")
+    if form: write("↑/↓ Navigate · enter Select · esc Skip\r\n")
     write("\033[H")
 n=0
 draw(n)
@@ -157,7 +160,7 @@ class Terminals(unittest.TestCase):
         def hd(*params, fail=False):
             out=subprocess.run([CORE/"hdeck",*params,"--json"],cwd=home,env=env,capture_output=True,
                                text=True,timeout=12)
-            self.assertEqual(out.returncode, 2 if fail else 0, (params,out.stdout,out.stderr))
+            self.assertEqual(out.returncode, 3 if fail=="timeout" else 2 if fail else 0, (params,out.stdout,out.stderr))
             return json.loads(out.stdout)
         def read(k):
             return hd("read",k,"--screen")
@@ -167,6 +170,7 @@ class Terminals(unittest.TestCase):
                 target="hd-"+kind
                 labels=["PDF","CSV"] if j%2 else ["CSV","PDF"]
                 question=["形式を選ぶ","Welche Datei","选择格式","Formato"][j]
+                if kind=="agy": question,labels="Question 1/1: Formato",["CSV","PDF"]
                 tm("new-session","-d","-s",target,"-x","80","-y","20",
                    sys.executable,"-c",FAKE,question,*labels)
                 item=dict(id=kind,kind=kind,target=target,created=time.time()-10,cwd=str(home),native="")
@@ -189,7 +193,8 @@ class Terminals(unittest.TestCase):
         hd("key",k,"Enter",fail=True)
         batch=hd("wait","--any","--timeout","0")
         self.assertEqual({r["id"] for r in batch},set(e.KINDS))
-        self.assertTrue(all(r["event"]=="attention" for r in batch))
+        self.assertEqual({r["event"] for r in batch},{"attention","question"})
+        self.assertEqual(hd("wait","--any","--timeout","0",fail="timeout"),[{"event":"timeout"}])
         hd("key",k,"Down","Enter","--if-rev",rev,fail=True)
         hd("paste",k,"not\nsafe","--if-rev",rev,fail=True)
         hd("key",k,"Tab","--if-rev",rev)
@@ -211,6 +216,9 @@ class Terminals(unittest.TestCase):
         for row in screens:
             k=row["id"]
             self.assertFalse(row["cursor"]["visible"])
+            if k=="agy":
+                self.assertIn("ok PDF",hd("choose",k,"PDF")["text"])
+                continue
             selected=next(y for y, _, sgr in row["styles"] if sgr=="7")
             if row["text"].splitlines()[selected]!="PDF":
                 hd("key",k,"Down","--if-rev",row["rev"])

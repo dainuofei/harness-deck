@@ -118,6 +118,19 @@ class Test(unittest.TestCase):
         e.press("desk",["Escape"])
         self.assertIn("CANCELLED",e.read("desk")["text"])
 
+    def test_long_task_and_attachment_paths(self):
+        attachment=e.ROOT/"输入 图片.png"
+        attachment.write_bytes(b"fixture")
+        self.addCleanup(attachment.unlink)
+        task="abc\n"*300
+        msg,meta=deck.messages.prepare(task,[str(attachment)],kind="opencode")
+        path=Path(meta["message_file"])
+        self.addCleanup(shutil.rmtree,path.parent)
+        self.assertEqual(path.read_text(),task)
+        self.assertEqual(path.parent.stat().st_mode & 0o077,0)
+        self.assertIn(str(path),msg)
+        self.assertIn(str(attachment),msg if not meta.get("file_list") else Path(meta["file_list"]).read_text())
+
     def test_a_screen_version_cannot_be_used_on_an_identical_replacement(self):
         old=e.read("desk")
         e.remove("desk")

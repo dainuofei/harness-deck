@@ -174,7 +174,7 @@ def read(key):
 
 
 def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
-        mouse=None, size=None):
+        mouse=None, size=None, interrupt=None):
     """Consume one version. Never submit implicitly or run a sequence blind."""
     if not expected or not expected.startswith("screen-"):
         raise e.Problem("请先用 hd read --screen 读取完整画面")
@@ -197,7 +197,18 @@ def act(key, expected, *, keys=None, text=None, literal=False, multiline=False,
     initial = _prepare(key)
     with e.locked(key):
         item, info, raw = _snapshot(key, initial)
-        if info["rev"] != expected:
+        if interrupt is not None:
+            original=interrupt["_item"]
+            cursor=info["cursor"]
+            if (keys!=["Escape"] or info["state"]!="busy" or info["state_source"]!="native"
+                    or info["scope"]!=interrupt["scope"] or info["pane"]!=interrupt["pane"]
+                    or item.get("screen_input")!=original.get("screen_input")
+                    or item.get("entered")!=original.get("entered") or not info["bracketed"]
+                    or e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"])):
+                raise e.Problem("生成已结束，或任务、输入框已变化，未中断")
+            if interrupt.get("second") and "esc again to interrupt" not in _render(raw)["text"].splitlines()[-1]:
+                raise e.Problem("二次中断提示已消失，未再次按键")
+        elif info["rev"] != expected:
             raise e.Problem("目标、状态或画面已变，请重新读屏。未输入")
         if info["unresolved"]:
             raise e.Problem("暂时无法确认当前对话，请重新读屏")

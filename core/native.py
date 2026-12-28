@@ -527,7 +527,7 @@ class Replies:
     """Keep only the current public answer and its immediate predecessor."""
     def __init__(self):
         self.last=self.previous=None
-        self.started=self.prompt=self.turn_id=None
+        self.started=self.prompt=self.turn_id=self.user_text=None
         self.phase="unknown"
 
     def start(self,stamp,prompt=None,turn_id=None):
@@ -535,6 +535,7 @@ class Replies:
         self.last=None
         self.phase="pending"
         self.started=milliseconds(stamp)
+        self.user_text=prompt if isinstance(prompt,str) else None
         self.prompt=revision(prompt.strip()) if isinstance(prompt,str) and prompt.strip() else None
         self.turn_id=turn_id
 
@@ -592,7 +593,8 @@ def codex_events(path):
                             item.get("type")=="AgentMessage" and item.get("questions")):
                         boundary=dict(type=item["type"],id=item.get("id"),
                                       questions=bool(item.get("questions")))
-                        events.append(dict(type="event_msg",payload=dict(type=kind,item=boundary)))
+                        if item["type"]=="UserMessage": boundary["content"]=item.get("content")
+                        events.append(dict(type="event_msg",timestamp=row.get("timestamp"),payload=dict(type=kind,item=boundary)))
                     continue
                 if kind in ("task_started","user_message"): found=True
                 elif kind not in ("task_complete","turn_aborted","error"): continue
@@ -630,6 +632,10 @@ def codex_replies(path,r):
             if not isinstance(item,dict): continue
             if item.get("type")=="UserMessage":
                 queued.clear()
+                # Codex can steer within a turn without a second task_started.
+                # Keep the turn ID while dating the newly published input.
+                if state=="busy" and j.get("timestamp") and item.get("content"):
+                    r.start(j["timestamp"],text_parts(item["content"]),r.turn_id)
             elif (item.get("type")=="AgentMessage" and item.get("questions")
                   and isinstance(item.get("id"),str)):
                 queued.add(item["id"])

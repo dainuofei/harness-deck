@@ -1,6 +1,8 @@
 """Recognize actionable parts of native TUIs. Unknown layouts remain readable."""
 import re
 
+import preview
+
 RULE = re.compile(r"[─━═▔▀╹┃│╭╯╰╮ ]*")
 OPTION = re.compile(r"^\s*(?:[┃│]\s*)?([›❯>])?\s*(\d{1,3})[.)]\s+(.+?)\s*$")
 BOX = re.compile(r"^\[([ xX✓✔])\]\s*")
@@ -62,6 +64,62 @@ def selected_by_style(info, rows):
     return active[0] if len(active)==1 else None
 
 
+def command_line(info,lines):
+    cursor=info["cursor"]
+    y=cursor["y"]
+    if not cursor["visible"] or not 0<=y<len(lines): return None
+    prompt=re.fullmatch(r"\s*[┃│›»❯>]\s+(/[\w-]*)",lines[y])
+    if not prompt: return None
+    slug=prompt[1]
+    kind=info["kind"]
+    leader={"codex":"›","claude":"❯","agy":">","opencode":"┃"}[kind]
+    # OpenCode draws data from the underlying view outside the menu.
+    nearby=lines[y+1:y+9] if kind=="agy" else lines[max(0,y-14):y]
+    found=[m[1] for s in nearby if (m:=re.match(r"\s*"+leader+r"\s+(/[\w-]+)\s{2,}",s))]
+    return dict(view="commands",command=slug,highlight=found[0] if found else None)
+
+
+def overlay(info,lines):
+    """The transparent palette can show transcript text even between title words."""
+    x=info["cursor"]["x"]
+    y=info["cursor"]["y"]-2
+    if y<0 or x<3 or not info["cursor"]["visible"]: return None
+    styles={(row,col):style for row,col,style in info["styles"]}
+    if not styles.get((y,x),"").endswith(";1"): return None
+    def cells(row,bold=False):
+        col=0
+        label=[]
+        style=""
+        for c,w in preview.glyphs(lines[row]):
+            if col>=x+52: break
+            style=styles.get((row,col),style)
+            if col>=x:
+                label.append(c if not bold or style.endswith(";1") else " ")
+            col+=w
+        return "".join(label).strip()
+    title=cells(y,True)
+    if not cells(y).endswith("esc") or not re.fullmatch(
+            r"Select model(?: variant)?|Select variant|Select agent|Switch agent|Commands|Switch session",title,re.I):
+        return None
+    out=dict(view="menu",question=title)
+    if title.lower() in ("commands","switch session"): return out
+    options=[]
+    selected=[]
+    for row in range(y+4,len(lines)):
+        style=styles.get((row,x))
+        if not style: continue
+        active=(row,x-3) in styles and (row,x+55) in styles
+        if not active and style.endswith(";1"): continue
+        label=cells(row)
+        if "ctrl+" in label: break
+        name=label.split("  ")[0]
+        if not name: continue
+        options.append(name)
+        if active: selected.append(len(options))
+    if len(selected)==1: out.update(first=1,selected=selected[0],options=options)
+    return out
+
+
 def panel(info):
     """Only treat bounded native menus as choices. Never execute transcript prose."""
     lines = info["text"].split("\n")
@@ -72,8 +130,19 @@ def panel(info):
     attention = info["state"]=="attention"
     if info["request"]=="permission" or (attention and any(APPROVAL.match(s) for s in tail)):
         return dict(view="approval")
+    if ("esc close" in foot and not info["cursor"]["visible"]
+            and (kind=="agy" and "└ Context Usage" in clean or kind=="codex" and "usage settings" in foot)):
+        return dict(view="menu",question="Context")
+    if not attention:
+        command=command_line(info,lines)
+        if command: return command
+    if kind=="opencode" and not info["request"]:
+        palette=overlay(info,lines)
+        if palette: return palette
     if kind=="codex" and info["request"]=="form" and "⇧← to answer" in clean:
-        index=max((n for n,s in enumerate(clean) if s.startswith("? ") and not re.match(r"\? \d+ questions?",s)),default=-1)
+        count=next((int(m[1]) for line in reversed(clean) if (m:=re.match(r"\? (\d+) questions?",line))),1)
+        titles=[n for n,s in enumerate(clean) if s.startswith("? ") and not re.match(r"\? \d+ questions?",s)]
+        index=titles[-count] if count and len(titles)>=count else -1
         labels=[]
         for s in clean[index+1:]:
             if not s: continue
@@ -81,20 +150,33 @@ def panel(info):
             labels.append(s[2:].strip())
         return dict(view="question", queued=True, question=clean[index][2:] if index>=0 else "",
                     options=labels if index>=0 else [])
+    if kind in ("claude","agy") and not info["cursor"]["visible"]:
+        for j in range(max(0,len(lines)-12),len(lines)-1):
+            marker=re.search("[▲◉]",lines[j])
+            if not marker or not any(s in ("Set Effort","Effort") for s in tail): continue
+            opts=list(re.finditer(r"\b(?:low|medium|high|xhigh|max|ultra)\b",lines[j+1],re.I))
+            active=[n for n,m in enumerate(opts,1) if m.start()<=marker.start()<m.end()]
+            if len(active)==1 and "enter" in foot and "←/→" in foot:
+                return dict(view="menu",question="Effort",first=1,selected=active[0],
+                            options=[m[0] for m in opts],horizontal=True)
     boundary = -1
     menu = ""
     for j,s in enumerate(clean):
         if not s: continue
-        if ((kind=="claude" and s.startswith("Ask ·")) or
+        if ((kind=="claude" and (s.startswith("Ask ·") or s.startswith("Ask  ") and "Submit" in s)) or
             (kind=="agy" and re.match(r"Question \d+/\d+",s)) or
             (kind=="opencode" and s=="Questions" and info["request"]=="form")):
             boundary,menu=j,"question"
-        elif re.fullmatch(r"(?i)(?:select|switch|choose) (?:a )?(?:model(?: and effort)?|(?:reasoning )?effort|model variant|agent|session)(?:\s+esc)?",s):
+        elif re.fullmatch(r"(?i)(?:select|switch|choose) (?:a )?(?:model(?: and effort)?|reasoning level for .+|(?:reasoning )?effort|model variant|agent|session)(?:\s+esc)?",s):
             boundary,menu=j,"menu"
     action = bool(re.search(r"enter (?:to )?(?:select|submit|save|confirm|toggle)|[←↑]/[→↓] (?:to )?navigate|space (?:to )?(?:toggle|select)",foot))
-    if kind=="codex" and info["request"]=="form" and action and "⇧→ main prompt" in foot:
+    if (kind=="codex" and action and "⇧→ main prompt" in foot
+            and (info["request"]=="form" or ("• Queued follow-up inputs" in clean and "⌃] skip" in foot))):
+        attention=True
         menu="question"
         boundary=max((j for j,s in enumerate(clean) if "Working (" in s or s=="• Queued follow-up inputs"),default=-1)
+    if menu=="menu" and not attention and info["cursor"]["visible"]:
+        menu=""
     if menu=="question" and not attention:
         menu=""
     if menu and (action or (kind=="opencode" and menu=="menu" and clean[boundary].endswith("esc"))):
@@ -116,6 +198,8 @@ def panel(info):
             boxes=[BOX.match(s) for s in opts]
             multi=menu=="question" and any(boxes)
             out=dict(view=menu,question=question,options=[BOX.sub("",s) for s in opts],first=nums[0],selected=selected,multi=multi)
+            if kind=="claude" and opts==["Submit answers","Cancel"] and "Submit" in clean[boundary]:
+                out.update(question="Submit",submit=True)
             if multi:
                 out["checked"]=[n for n,b in zip(nums,boxes) if b and b[1]!=" "]
                 if kind=="claude" and any(re.fullmatch("❯ +Submit",s) for s in tail[-3:]):
@@ -151,3 +235,15 @@ def status_lines(info):
         "agy":r"(?i)(?:^|  )(?:plan|fast|planning|normal) · ",
     }
     return [s[:136] for s in (lines[:3]+lines[-5:]) if re.search(patterns[kind],s)][-2:]
+
+
+def context(info):
+    """Extract only a native usage readout. Percent can mean remaining or used."""
+    pattern={
+        "codex":r"Context window:\s*(?:\[[█░ ]+\]\s*)?([0-9.]+% left[^\n]*)",
+        "opencode":r"([\d.]+[kKmM]? \([\d.]+%\))\s+ctrl\+p commands",
+        "claude":r"([\d.]+[kKmM]?/[\d.]+[kKmM]? tokens \([\d.]+%\))",
+        "agy":r"([\d.]+[kKmM]?/[\d.]+[kKmM]? tokens \([\d.]+%\))",
+    }
+    matches=re.findall(pattern[info["kind"]],info["text"])
+    return matches[-1].strip() if matches else None
