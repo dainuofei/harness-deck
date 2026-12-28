@@ -11,6 +11,8 @@ def parser():
     def cmd(name,desc,session=True):
         a=p.add_parser(name,help=desc)
         if session: a.add_argument("id")
+        if name in ("send","new"):
+            a.add_argument("--keep-eol",action="store_true",help="保留管道输入的全部末尾换行")
         a.add_argument("--json",action="store_true")
         return a
     cmd("open","在 Ghostty 新窗口打开 TUI",False)
@@ -36,6 +38,7 @@ def parser():
     a.add_argument("-n","--lines",type=int,default=24,help="最后 n 行，0 表示全部")
     a.add_argument("--history",type=int,default=0,help="额外回看行数")
     a.add_argument("--delta",action="store_true",help="对比上次 --delta，按会话共享基线")
+    a.add_argument("--reader",help="独立的 --delta 观察者名称")
     a.add_argument("--raw",action="store_true")
     a=cmd("result","取最近原生答复，缺失时退回屏幕")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
@@ -57,10 +60,28 @@ def parser():
     a.add_argument("--yes",action="store_true",required=True)
     return r
 
-def message(text):
+def message(text,keep_eol=False):
     if text!="-": return text
     if sys.stdin.isatty(): raise Problem("请提供文本参数或通过管道传入消息")
-    return sys.stdin.read().rstrip("\n")
+    body=sys.stdin.read()
+    if keep_eol: return body
+    return body.removesuffix("\r\n") if body.endswith("\r\n") else body.removesuffix("\n")
+
+def startup(i,submitted):
+    """A point-in-time observation. Do not wait for an empty new session to boot."""
+    state="inspect"
+    ready=False
+    try:
+        p=panes().get(i["target"])
+        text=capture(i,join=True) if p else ""
+        state=status(i,p,text)
+        ready=bool(state in ("active","quiet") and p["paste"] and text.strip()
+                   and time.time()-i["created"]>2 and not submitted)
+        if ready:
+            ready=not observe_draft(i) and (i["kind"]!="agy" or p["x"]==2)
+    except COMMAND_ERRORS:
+        state,ready="inspect",False
+    return dict(id=i["id"],kind=i["kind"],created=True,state=state,ready=ready,submitted=submitted)
 
 def execute(a):
     op=a.op
@@ -73,7 +94,7 @@ def execute(a):
         for i in items(): native.identify(i)
         return listing(True)
     if op=="new":
-        msg=clean(message(a.task)) if a.task else None
+        msg=clean(message(a.task,a.keep_eol)) if a.task is not None else None
         if a.resume:
             # Only preflight IDs managed here. External resumes belong to the CLI.
             cwd=directory(a.cwd)
@@ -82,20 +103,23 @@ def execute(a):
                         and entry["cwd"]==cwd and native.missing_history(entry)):
                     raise Problem(f"{a.kind} 未保存这条对话或记录已不可用。请在原目录新建会话或用 hd history {a.kind} 选择历史")
         i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
-        out=dict(id=i["id"],kind=i["kind"],created=True)
-        if msg:
-            try: out["before"]=send(i["id"],msg,target=i["target"])
-            except Problem as e: raise Problem("已创建 "+i["id"]+"。"+str(e)) from e
-        return out
+        if msg is None: return startup(i,False)
+        try:
+            before=send(i["id"],msg,target=i["target"])
+        except Problem as e:
+            error=Problem("已创建 "+i["id"]+"。"+str(e))
+            error.details=startup(i,False)
+            raise error from e
+        return dict(startup(i,True),before=before)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
     if op=="read":
-        if len(a.ids)==1: return read(a.ids[0],a.history,a.delta,a.raw,a.lines)
+        if len(a.ids)==1: return read(a.ids[0],a.history,a.delta,a.raw,a.lines,a.reader)
         # Sample each window separately. Never hold the input lock for a batch
         # or advance a shared delta baseline twice for a repeated ID.
         out=[]
         for key in dict.fromkeys(a.ids):
-            try: out.append(read(key,a.history,a.delta,a.raw,a.lines))
+            try: out.append(read(key,a.history,a.delta,a.raw,a.lines,a.reader))
             except COMMAND_ERRORS as exc: out.append(dict(id=key,error=str(exc)))
         return out
     if op=="result":
@@ -115,7 +139,7 @@ def execute(a):
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
         target=destination(load(a.id))
-        return dict(id=a.id,before=send(a.id,message(a.text),queue=a.queue,expected=a.if_rev,target=target))
+        return dict(id=a.id,before=send(a.id,message(a.text,a.keep_eol),queue=a.queue,expected=a.if_rev,target=target))
     if op=="wait":
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
@@ -171,7 +195,7 @@ if __name__=="__main__":
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
         if args.op=="read" and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
     except COMMAND_ERRORS as e:
-        if "args" in locals() and args.json: print(json.dumps(dict(error=str(e)),ensure_ascii=False))
+        if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**getattr(e,"details",{})),ensure_ascii=False))
         else: print("hd:",e,file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt: sys.exit(130)

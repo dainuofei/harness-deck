@@ -118,6 +118,8 @@ hd list --json
 | 技能链接目标 | `~/.local/share/harness-deck/harness-deck/SKILL.md` 所在目录 |
 | 会话登记与增量屏幕缓存 | `~/Library/Application Support/Harness Deck/main/`，自定义实例用实例名替换 `main` |
 
+安装脚本先检查目标目录、程序文件和所有命令及技能链接。已知冲突会在写入前一起列出。若写入阶段中断，请根据已完成步骤处理错误并重跑。
+
 安装脚本会在 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`、`~/.config/opencode/skills`、`~/.gemini/antigravity-cli/skills` 和 `~/.gemini/config/skills` 下创建名为 `harness-deck` 的技能链接。它不会安装这些 AI 工具，也不会改写 Ghostty 或默认 tmux 配置。
 
 ## 常见问题

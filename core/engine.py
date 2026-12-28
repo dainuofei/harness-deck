@@ -130,7 +130,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         if replace_target is not None:
             # A fresh target keeps old views and pending close confirmations
             # from acting on the replacement. Retire the dead pane only now.
-            (ROOT/(key+".last")).unlink(missing_ok=True)
+            clear_reads(key)
             if replace_target in live:
                 tm("kill-session","-t","="+replace_target,check=False)
     return i
@@ -181,12 +181,12 @@ def screen_revision(i, screen):
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
     """Start a new input generation under locked(), preserving the pane and label."""
-    for key in ("probe","probe_end","probe_peers","sent","before","selecting","forked_at"):
+    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","selecting","forked_at"):
         i.pop(key,None)
     if selecting or forked_at is not None: i["selecting"]=i["native"]
     if forked_at is not None: i["forked_at"]=forked_at
     i.update(native=ident,conversation=uuid.uuid4().hex)
-    (ROOT/(i["id"]+".last")).unlink(missing_ok=True)
+    clear_reads(i["id"])
     save(i)
 
 def claude_session(i,p):
@@ -272,14 +272,23 @@ def paste(i,data,*,raw=False):
         tm("delete-buffer","-b",buf,check=False)
         raise
 
-def draft(i):
+def editor(i):
     # Read cursor and styled grid together, immediately before the paste.
     target="="+i["target"]+":"
     meta,_,raw=tm("display-message","-p","-t",target,"#{cursor_x} #{cursor_y} #{cursor_flag}",";",
                   "capture-pane","-p","-e","-N","-t",target).partition("\n")
     x,y,visible=map(int,meta.split())
+    return raw,x,y,visible
+
+def observe_draft(i):
+    """Unlike the send-side check, observation must never move the cursor."""
+    return has_draft(i["kind"],*editor(i))
+
+def draft(i):
+    raw,x,y,visible=editor(i)
     if has_draft(i["kind"],raw,x,y,visible): return True
     if i["kind"]!="claude" or visible: return False
+    target="="+i["target"]+":"
     before=claude_blank_cursor(raw)
     if not before or before[0]!=2: return False
     # At Home a spaces-only draft paints exactly the same grid as an
@@ -390,7 +399,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                 # The client can timestamp the turn before tmux returns.
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
-                i.update(sent=time.time(),before=before)
+                i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,message,submitted)
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
@@ -438,13 +447,36 @@ def remove(key, *, confirmed_target=None, exited_target=None):
                 check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
         if p: tm("kill-session","-t","="+i["target"])
         (ROOT/(key+".json")).unlink()
-        (ROOT/(key+".last")).unlink(missing_ok=True)
+        clear_reads(key)
         return True
 
 def compact(s):
     return "\n".join(x.rstrip() for x in s.splitlines() if x.strip() and not re.fullmatch(r"[ ─━═╭╮╰╯│┃▔▀╹╌]+",x))
 
-def read(key,history=0,delta=False,raw=False,lines=24):
+def clear_reads(key):
+    (ROOT/(key+".last")).unlink(missing_ok=True)
+    for path in ROOT.glob(key+".last.*"):
+        path.unlink(missing_ok=True)
+
+def observe(i,p,joined):
+    state=status(i,p,joined)
+    draft_present=observe_draft(i) if p and not p["dead"] and p.get("paste") else None
+    busy=state=="busy"
+    if busy and not i.get("busy_seen"):
+        i["busy_seen"]=True
+        save(i)
+    ready=bool(state in ("active","quiet") and draft_present is False and joined.strip()
+               and time.time()-i["created"]>2 and time.time()-i.get("sent",0)>=1.25
+               and (i["kind"]!="agy" or p["x"]==2))
+    return dict(state=state,ready=ready,draft=draft_present,
+                active=bool(p and not p["dead"] and time.time()-p["activity"]<2),
+                generation="busy" if busy else "ended" if state=="ended" else "unknown",
+                busy_seen=bool(i.get("busy_seen")))
+
+def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
+    if reader is not None:
+        if not delta: raise Problem("--reader 需与 --delta 一起使用")
+        validate(reader)
     with locked():
         i=load(key)
         p=getpane(i,allow_dead=True)
@@ -454,15 +486,19 @@ def read(key,history=0,delta=False,raw=False,lines=24):
         s=capture(i,history,join=True) if history else joined if raw else screen
         rev=screen_revision(i,screen)
         if not raw: s=compact(s)
+        out=observe(i,p,joined)
         if delta:
-            path=ROOT/(key+".last")
+            path=ROOT/(key+".last"+("."+revision(reader) if reader else ""))
             old=path.read_text().splitlines() if path.exists() else []
             rows=s.splitlines()
             path.write_text(s)
-            s="\n".join(v for op,_,_,j,k in difflib.SequenceMatcher(None,old,rows,autojunk=False).get_opcodes()
-                        if op in ("insert","replace") for v in rows[j:k])
-        if lines>0: s="\n".join(s.splitlines()[-lines:])
-        return dict(id=key,state=status(i,p,joined),rev=rev,text=s)
+            changes=difflib.SequenceMatcher(None,old,rows,autojunk=False).get_opcodes()
+            out.update(changed=old!=rows,deleted=sum(b-a for op,a,b,_,_ in changes if op in ("delete","replace")))
+            s="\n".join(v for op,_,_,j,k in changes if op in ("insert","replace") for v in rows[j:k])
+        rows=s.splitlines()
+        out["truncated"]=0<lines<len(rows)
+        if lines>0: s="\n".join(rows[-lines:])
+        return dict(id=key,**out,rev=rev,text=s)
 
 def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
     """Return observed events, never claim task success from silence."""
