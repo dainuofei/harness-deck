@@ -83,6 +83,16 @@ class Activity(unittest.TestCase):
         self.i["kind"]="claude"
         self.assertEqual(self.state("draft"),("unknown","none"))
 
+    def test_codex_splash_can_enable_paste_before_the_first_title(self):
+        del self.i["turn"]
+        self.i.update(native="",created=time.time()-3)
+        self.assertEqual(self.state("splash"),("starting","process"))
+        self.p["title"]=self.uid+" | Ready"
+        self.assertEqual(self.state("splash"),("idle","native"))
+        del self.p["title"]
+        self.i["created"]-=20
+        self.assertEqual(self.state("splash"),("unknown","none"))
+
     def test_codex_title_does_not_complete_an_unpublished_turn(self):
         self.p["title"]=self.uid[:29]+"... | Ready"
         self.append(4100,"task_started")

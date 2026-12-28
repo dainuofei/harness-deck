@@ -346,6 +346,10 @@ def classify(i,p,s):
         if time.time()*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
     elif signal=="idle":
         return "idle","native"
+    elif (i.get("kind")=="codex" and not i.get("codex_thread") and not i.get("busy_seen")
+          and not i.get("native") and time.time()-i["created"]<15):
+        # Codex enables bracketed paste during the splash, before its first title.
+        return "starting","process"
     elif not i.get("native") and not i.get("busy_seen") and native.welcome(i.get("kind"),s):
         return "idle","welcome"
     return "unknown","none"
@@ -510,7 +514,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and (i.get("turn") or i.get("busy_seen")) and not queue:
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
-            if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
+            if state!="starting" and p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.

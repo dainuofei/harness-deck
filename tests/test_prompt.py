@@ -38,6 +38,24 @@ class QueueHintTest(unittest.TestCase):
 
 
 class DraftTest(unittest.TestCase):
+    def test_codex_painted_decoration_still_needs_a_faint_hint(self):
+        margin = "\033[48;5;9;38;5;99m   \033[38;5;50m⠠  \033[0m"
+        hint = "\033[2m示例\033[22m"
+        dot = "\033[38;5;50m⠠"
+        def draft(content, border=margin):
+            row = "\033[48;5;9;38;5;99m» " + content + "\033[0m"
+            return has_draft("codex", "\n".join((border, row, border)), 2, 1, True)
+        self.assertFalse(draft(hint + "   " + dot))
+        self.assertTrue(draft("示例   " + dot))
+        self.assertTrue(draft(dot))
+        self.assertTrue(draft(hint + "⠠"))
+        self.assertTrue(draft(hint + "   " + dot, ""))
+        self.assertTrue(draft(hint + "   " + dot + "!"))
+        prefix = "\033[48;5;9;38;5;99m»" + dot
+        for text,expected in ((hint + dot,False),("未提交",True)):
+            raw = "\n".join((margin,prefix+text,margin))
+            self.assertEqual(has_draft("codex", raw, 2, 1, True),expected)
+
     def test_empty_enter_does_not_claim_the_first_title_from_a_hint(self):
         for kind, border, prefix, hint in (("codex", "────", "› ", "Ask Codex to do anything"),
                                             ("opencode", "  ┃", "  ┃  ", "Ask anything…")):

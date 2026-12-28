@@ -212,7 +212,20 @@ def _placeholder(kind, raw, x, y, text):
         return False
     grid = _grid(raw)
     # Everything before x matched PROMPT, so each prefix cell is one column.
-    styles = {style[0] for char, _, style in grid[y][x:] if char.strip()}
+    cells = grid[y][x:]
+    if kind == 'codex' and cells and x and 0 < y < len(grid)-1:
+        # On the empty composer the background animation extends across
+        # both margins. Only ignore decorative dots after a faint hint.
+        base = next((style for ch, _, style in grid[y-1] if ch == ' '), grid[y][x-1][2])
+        attrs = {}
+        _update(attrs, cells[0][2][0])
+        if base[1] and '2' in attrs:
+            def decoration(cell):
+                ch, _, style = cell
+                return ('\u2800' <= ch <= '\u28ff' and style[1] == base[1] and style != base)
+            if any(decoration(c) for row in (grid[y-1], grid[y+1]) for c in row):
+                cells = [c for c in cells if not decoration(c)]
+    styles = {style[0] for char, _, style in cells if char.strip()}
     for style in styles:
         attrs = {}
         _update(attrs, style)
@@ -243,6 +256,10 @@ def has_draft(kind, raw, x, y, visible):
     if y >= len(rows):
         return True
     row = rows[y].rstrip(' ')
+    if (kind == 'codex' and x == 2 and len(row) > 2 and row[0] in ('›','»')
+            and '\u2800' <= row[1] <= '\u28ff'):
+        # The animation can also cover the one cell of prompt padding.
+        return not _placeholder(kind, raw, x, y, row[x:])
     match = PROMPT.match(row.ljust(x))
     if not match and kind == 'opencode':
         # Compact layouts have a single cell of padding after the border.
