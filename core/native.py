@@ -917,14 +917,17 @@ def opencode_replies(db,ident,cwd,r):
         if kind=="user":
             if r.window and stamp<r.window[1]: break
             if not r.window and sum(row[0]=="user" for row in rows)==2: break
+    finish_on_idle=False
     for kind,stamp,data,mid in reversed(rows):
         if kind=="idle":
             event=json.loads(data) if data else {}
             outcome=event.get("outcome") if isinstance(event,dict) else None
             if outcome in ("failed","interrupted"):
                 r.phase="error" if outcome=="failed" else "aborted"
-            elif r.last and r.phase=="progress": r.phase="final"
+            elif finish_on_idle and outcome in (None,"succeeded") and r.last and r.phase=="progress":
+                r.phase="final"
             continue
+        finish_on_idle=False
         obj=json.loads(data)
         if not isinstance(obj,dict): continue
         if kind=="user": r.start(stamp,obj.get("text"))
@@ -934,8 +937,16 @@ def opencode_replies(db,ident,cwd,r):
                 blocks=db.execute("""SELECT data FROM session_part WHERE session_id=? AND message_id=?
                     AND type IN ('text','output_text') ORDER BY ordinal""",(ident,mid))
                 text=text_parts([json.loads(block) for block, in blocks])
-            finished=obj.get("finish") in ("stop","end_turn")
-            r.answer("assistant",text,"final" if finished else "progress")
+            # Older records omit finish. Only that same public message can
+            # use a subsequent idle as evidence. A tool call or an empty
+            # last step must never promote an earlier progress update.
+            finish=obj.get("finish")
+            if text.strip():
+                finish_on_idle=finish is None
+                r.answer("assistant",text,"final" if finish in ("stop","end_turn") else "progress")
+            else:
+                r.last=None
+                r.phase="pending"
             clock=obj.get("time")
             if obj.get("finish")=="error" and isinstance(clock,dict) and clock.get("completed") is not None:
                 error=obj.get("error")
