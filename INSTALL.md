@@ -107,9 +107,10 @@ hd list --json
 ## 配置模型、权限和会话
 
 - **账号和权限**由各个原生 CLI 管理。hd 沿用其默认模型、登录信息和审批设置，包括已开启的免确认模式。换机后在新机器登录，先检查各工具的权限。hd 没有需要填写密钥的配置文件。
-- **工作目录**默认是启动 hd 时的当前目录。例如 `hd new codex review --cwd "$PWD"` 会在这里创建名为 `review` 的会话。不同项目共用会话列表，ID 不能重名。
+- **会话归属**取决于启动 hd 时所在的实际目录。同一目录共用列表和 ID，其他目录可以重名。子目录单独分组，软链接指向同一目录时共用列表。路径变更后，新路径有自己的列表。
+- **工作目录**默认是启动 hd 的目录。`hd new codex review --cwd ./src` 会让 Codex 在 `src` 中工作。后续仍从创建它的目录运行 `hd read review`。这不会改变原生工具的文件权限。
 - **单次指定模型**可在 `hd new` 后追加 `--model 模型ID`，把「模型ID」换成该 CLI 支持的值。OpenCode 在原生界面里选模型。更改默认值也请在各自工具里设置。
-- **分开两组会话**时，在单独的终端标签页运行 `export HDECK_INSTANCE=demo`，再执行 `hd`。同组的主控和终端都要使用相同的值。实例名为 1–32 个小写英文字母、数字或连字符。`unset HDECK_INSTANCE` 回到默认的 `main`。各实例仍共用原生账号和历史。
+- **同一目录内另开一组会话**时，可在单独的终端标签页运行 `export HDECK_INSTANCE=demo`，再执行 `hd`。同组的主控和终端使用相同的目录和实例名。实例名为 1–32 个小写英文字母、数字或连字符。`unset HDECK_INSTANCE` 回到默认的 `main`。各实例仍共用原生账号和历史。
 
 ### 安装脚本写到哪里
 
@@ -118,7 +119,7 @@ hd list --json
 | 程序与技能副本 | `~/.local/share/harness-deck/` |
 | 命令链接 | `~/.local/bin/hd`、`~/.local/bin/hdeck` |
 | 技能链接目标 | `~/.local/share/harness-deck/harness-deck/SKILL.md` 所在目录 |
-| 会话登记与增量屏幕缓存 | `~/Library/Application Support/Harness Deck/main/`，自定义实例用实例名替换 `main` |
+| 会话登记与增量屏幕缓存 | `~/Library/Application Support/Harness Deck/main/workspaces/<目录路径摘要>/`，自定义实例用实例名替换 `main`。旧记录保留在原实例目录 |
 
 安装脚本先检查目标目录、程序文件和所有命令及技能链接。已知冲突会在写入前一起列出。若写入阶段中断，请根据已完成步骤处理错误并重跑。
 
@@ -150,6 +151,8 @@ env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh TERM=xterm-256color \
 如果依赖 nvm、fnm 等版本管理器，把初始化写入 `~/.zshrc`，确保工具有可执行文件，只有 alias 不够。优先用原生 CLI 保存登录设置。修改后新建会话再试。仅由 zsh 初始化提供的命令可能在 `doctor` 中显示 `null`，最终以新会话能否启动为准。
 
 ## 更新与换机
+
+从跨目录共享列表的旧版升级时，旧会话按登记的工作目录归组。曾用 `--cwd` 指定其他目录的旧会话，请到那个目录找。已有进程和草稿保留。要让已打开的旧列表使用新规则，先按 `Ctrl+\` 回到左侧，再连按两次 `Ctrl+C` 退出列表，进入目标目录重新运行 `hd`。
 
 - Git 安装的用户在源码根目录运行 `git pull --ff-only && ./install.sh`。源码包用户解压新版到新目录，在新版目录运行 `./install.sh`。重开 hd 后用 `hd doctor` 检查。单独修改源码不会更新已安装的副本。
 - 要把当前版本带到另一台 Mac，在原机器的 Git 仓库根目录运行下面的命令。它只打包最新本地提交，包括这份指南。传输生成的压缩包后，在新机器按第 1–3 步安装依赖并选择源码包方式。
