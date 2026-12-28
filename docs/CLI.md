@@ -88,7 +88,9 @@ hd send check --via-file - < task.md
 
 `new`、`send`、`steer`、`queue`、`draft` 都支持重复的 `--file`。按主控工作目录核对文件，发送绝对路径。图片也一样，是否能读由客户端、模型及目录权限决定。不会复制或上传附件。
 
-超过两行，或连同路径超过 480 字节（OpenCode 为 196）的正文默认写进 `/tmp/hdeck-*/task.txt`。路径列表过长时另写 `files.json`。返回值的 `message_file` 和 `file_list` 给出位置。目录仅当前用户可访问，等会话用完后自行清理。`--via-file` 强制写文件，`--inline` 强制直接粘贴。原生客户端可能折叠长粘贴，无法核对时 hd 会停在草稿。
+超过两行，或连同路径超过 480 个 UTF-8 字节的正文默认写进 `/tmp/hdeck-*/task.txt`。OpenCode 的上限更短，超过 196 个 UTF-8 字节或 150 个 UTF-16 码元就会转文件。正文转成路径后还会复核总长度，过长时另写路径清单 `files.json`。`--via-file` 强制写文件，`--inline` 强制直接粘贴。原生客户端可能折叠长粘贴，无法核对时 hd 会停在草稿。
+
+`message_file` 和 `file_list` 给出私有文件的位置。新建窗口失败时 hd 会清理刚暂存的文件。窗口已经创建或向现有窗口投递时，失败也可能留下仍被草稿引用的文件。按返回的路径核对，用完后自行清理。作为附件传入的原文件不会被清理。
 
 ## 主控问答
 
@@ -108,6 +110,8 @@ hd answer review 杭州                  # 自定义答案
 
 `hd menu ID model` 打开模型选择，`effort` 定位推理强度，`mode` 定位计划模式或代理选择，`new` 定位本窗口新对话，`sessions` 和 `resume` 查原生历史，`commands` 查命令，`context` 和 `status` 查客户端信息。会直接切换计划模式或清空对话的命令默认只定位，显式 `--apply` 才提交。`hd back ID` 退一层。客户端没有对应项时停下。Claude 显示仅本会话快捷键时 `choose` 优先使用它。其他客户端可能保存默认值，查看时只导航、退出。
 
+OpenCode 的 `context` 和 Antigravity 的 `status` 直接读取现有状态栏，返回 `feedback=read`，无需再 `back`。前者单独取上下文用量，忽略相邻的缓存命中率。后者不会执行会改变显示偏好的 `/statusline`。
+
 数字既可指编号，也可指选项文字。两种解释指向不同选项时会停下，显式用 `'#2'` 或 `'=1'` 区分。`back` 的 `returned` 表示退回编辑器 `editor`、上层菜单 `parent`、保留草稿 `draft` 或未确认 `unconfirmed`。只有本观察者从空输入框打开且未经改动的斜杠预览才会自动清除。
 
 先看 `inspect` 的 `view` 和 `next`。识别不足时用 `hd read ID --screen --json` 查看完整终端文字。登录、凭据、授权和危险操作确认交给用户。菜单识别依赖原生界面，即使没有识别出审批也要核对实际含义。
@@ -120,7 +124,7 @@ hd answer review 杭州                  # 自定义答案
 | `cursor`、`cols`、`rows` | 光标位置、是否可见和窗格尺寸。左上角坐标是 `(0,0)` |
 | `scope` | 窗口、已关联的原生对话、任务、hd 里人的输入和已确认的 Codex 或 OpenCode 请求。用户答复后重读比对，再核对具体问题 |
 | `rev` | 单次操作版本。保护目标、输入框、样式、高亮、光标、请求和状态。忽略部分已识别的计时和动画，返回的画面仍保留这些细节 |
-| `request` | Codex 或 OpenCode 已识别的 `form`，或 OpenCode 的 `permission`。空值仅表示没有取得这个信号 |
+| `request` | `form` 表示已识别的 Codex 或 OpenCode 提问。`permission` 包括 OpenCode 权限请求和已识别的 Claude、Antigravity 目录信任页。空值仅表示没有取得这个信号 |
 | `bracketed`、`mouse` | 客户端当前是否启用括号粘贴、原生鼠标事件 |
 
 ## 操作原生终端
@@ -209,7 +213,7 @@ hd 识别到原生对话切换后会清空旧基线。增量快照可能含对�
 `hd wait --any` 观察当前项目，返回首次命中的整批事件。`hd wait fix check --any` 和 `hd wait fix check --events` 都能限定窗口。首次调用可能读到已完成任务。每个观察者只收到一次同一变化，`inspect` 不消费事件。多个主控分别设置 `HDECK_READER`，默认 `lead`。`--reader` 只覆盖本次事件读取。
 
 - `question`、`menu`、`attention`、`approval` 分别提示提问、菜单、其他交互和需要用户的确认。
-- `final` 有本轮原生最终答复。`idle` 只确认空闲，`aborted` 是已识别的中断。`human` 表示有人通过 hd 在窗口输入。直接从外部 tmux 输入只能按实际画面变化识别。
+- `final` 有本轮原生最终答复。`idle` 只确认空闲，`aborted` 是已识别的中断。`human` 表示有人通过 hd 在窗口输入。如果同一次检查也有答复，先通知人工输入，继续等待可单独收取答复。直接从外部 tmux 输入只能按实际画面变化识别。
 - `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
 - `ended`、`removed`、`replaced`、`unavailable` 需核对目标或历史。`timeout` 退出码为 3。
 
@@ -257,7 +261,7 @@ hd result review --task "$task" -n 0 --json
 hd result review --task "$task" --via-file --json
 ```
 
-`new --task`、`send`、`steer`、`queue` 成功提交普通消息后会给出 `task`。单轮对话可直接用 `result ID`。连续派发时，保留发送返回的编号，用它核对 `wait` 或查询指定结果。`--task` 和 `--previous` 不能一起使用。
+`new --task`、`send`、`steer`、`queue` 成功提交普通消息后会给出 `task`。`answer` 在空闲聊天框追问时也返回新编号，填写当前原生表单时沿用原任务。单轮对话可直接用 `result ID`。连续派发时，保留发送返回的编号，用它核对 `wait` 或查询指定结果。`--task` 和 `--previous` 不能一起使用。
 
 除当前任务外，登记文件最多保留此前 16 次输入的时间和指纹。旧任务只从本对话可核对的记录取回，编号随对话切换或窗口重建失效。插话被合并处理、历史缺失或匹配有歧义时，可能没有可单独取回的答复。`historical=true` 时，`state` 仍指窗口此刻的状态。
 

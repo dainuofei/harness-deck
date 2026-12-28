@@ -1,5 +1,13 @@
 # 版本记录
 
+## 未发布
+
+- **脚本兼容性**　`hd wait A B --any` 现在和项目级 `wait --any` 一样，按观察者去重并返回新事件。需要原先三秒静默语义的脚本请写 `hd wait A B --any --idle 3`。显式 `--until-idle` 仍按状态等待。
+- 普通任务提交后返回 `task`。同一窗口连续派发时可用 `wait ID --task "$task"` 和 `result ID --task "$task"` 核对归属。`result --via-file` 生成私有答复文件，可用 `--file` 交给另一会话。
+- 修正原生提问、自定义回答、菜单退出和长文本投递。中断还原的草稿会保留，人工输入通知和最终答复分开交付。OpenCode 2.6 的公开回复可从分块记录读取。Antigravity 的终端答复标记为 `observed`。
+
+详见[命令行参考](docs/CLI.md)和[四端编排验收](docs/四端编排验收.md)。
+
 ## [v0.1.0](https://github.com/dainuofei/harness-deck/releases/tag/v0.1.0) · 首次发布
 
 Harness Deck 把同一个项目里的 AI 会话放在一个终端里。可以自己切换窗口，也可以让一个会话负责分工、追问和检查结果。支持 Claude Code、Codex、OpenCode 和 Antigravity CLI，装其中一个就能用。
