@@ -5,17 +5,18 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if 'engine' not in sys.modules:
     os.environ['HDECK_INSTANCE'] = 'test-' + uuid.uuid4().hex[:12]
 sys.path.insert(0, str(ROOT / 'core'))
 import engine as e
-from grid import capacity, layout
+from grid import GridOrder, capacity, layout
 from screen import Browser, Input, Paste, SGR, text_width
 
 
@@ -25,6 +26,13 @@ def item(j):
 
 
 class GridTest(unittest.TestCase):
+    def setUp(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        root = patch.object(e, 'ROOT', Path(storage.name))
+        root.start()
+        self.addCleanup(root.stop)
+
     def test_geometry(self):
         for w in (37, 38, 64, 75, 76, 80, 113, 114, 151, 200):
             for h in (8, 9, 15, 16, 17, 24, 35, 60):
@@ -47,8 +55,9 @@ class GridTest(unittest.TestCase):
     def browser(self, count=4, size=(119, 35)):
         self.items = {i['id']: i for i in map(item, range(count))}
         for mock in (patch.object(e, 'listing', side_effect=lambda *a, **kw: list(self.items.values())),
-                     patch.object(e, 'load', side_effect=self.items.__getitem__),
-                     patch('pane.subprocess.Popen'), patch.object(e, 'locked', new=contextlib.nullcontext)):
+                     patch.object(e, 'load', side_effect=lambda key: self.items[key]),
+                     patch('pane.subprocess.Popen', side_effect=lambda *a, **kw: Mock()),
+                     patch.object(e, 'locked', new=contextlib.nullcontext)):
             mock.start()
             self.addCleanup(mock.stop)
         self.paste = patch.object(e, 'paste')
@@ -94,7 +103,7 @@ class GridTest(unittest.TestCase):
         self.assertEqual(self.sent.call_args.args[0]['id'], 'agent2')
         b.event('list')
         self.assertEqual(b.selected, 'agent2')
-        self.assertEqual(b.marked, {'hd-0', 'hd-2'})
+        self.assertEqual(b.marked, ['hd-0', 'hd-2'])
         for k in (' ', 'home', ' ', 'g'):
             b.event(k)
         self.assertEqual(len(b.grid.visible), 4)
@@ -109,6 +118,128 @@ class GridTest(unittest.TestCase):
         self.assertEqual(len(b.grid.visible), 6)
         b.event(b'back')
         self.assertEqual(self.sent.call_args.args[0]['id'], 'agent4')
+
+    def test_selection_numbers_recheck_order_and_per_project_restore(self):
+        b = self.browser(5)
+        for pos in (2, 0, 3, 1, 3, 3):
+            b.choose(pos)
+            b.event(' ')
+        self.assertEqual(b.marked, ['hd-2', 'hd-0', 'hd-1', 'hd-3'])
+        b.size = None
+        with patch('screen.os.get_terminal_size', return_value=(120, 35)), \
+             patch('screen.sys.stdout'), patch.object(b, 'sample'):
+            b.draw()
+        for j, n in enumerate([2, 3, 1, 4]):
+            self.assertIn(f'{n} 任务 {j}', SGR.sub('', b.frame[3 + 3*j]))
+        b.event('g')
+        self.assertEqual([t.item['target'] for t in b.grid.tiles], b.marked)
+        b.event(b'\033[1;2Q')
+        expected = ['hd-2', 'hd-3', 'hd-1', 'hd-0']
+        self.assertEqual(b.marked, expected)
+        self.assertEqual(e.items(), [])  # The saved order isn't a registration.
+        self.assertEqual(GridOrder().marked, expected)
+        with patch.object(e, 'WORKSPACE', '/other-project'):
+            self.assertEqual(GridOrder().marked, [])
+        self.items['agent0']['title'] = 'new name'
+        self.items['agent1'] = dict(self.items['agent1'], target='new-terminal')
+        self.items['agent2']['state'] = 'ended'
+        restored = Browser()
+        self.addCleanup(restored.close_grid)
+        restored.index()
+        restored.size = b.size
+        restored.event('g')
+        self.assertEqual([t.item['target'] for t in restored.grid.tiles], ['hd-3', 'hd-0'])
+
+    def test_keyboard_swap_keeps_focus_and_passes_ctrl_g(self):
+        b = self.browser(6, (150, 39))
+        events = Input(lambda: bool(b.grid), lambda: bool(b.grid))
+        b.event('g')
+        original = b.grid.active
+        pane = original.pane
+        for chunk in (b'\x07\033[1;', b'2Rafter\033[15;2~\x07\033[17;2~last',
+                      b'\033[200~\033[1;2P\033[201~'):
+            for key in events.feed(chunk):
+                b.event(key)
+        self.assertIs(b.grid.active, original)
+        self.assertIs(b.grid.visible[5], original)
+        self.assertIs(original.pane, pane)
+        pane.client.stdin.write.assert_not_called()
+        self.assertEqual([c.args[1] for c in self.sent.call_args_list],
+                         [b'\x07', b'after', b'\x07', b'last', b'\033[1;2P'])
+        self.assertTrue(all(c.args[0]['id'] == 'agent0' for c in self.sent.call_args_list))
+        b.event(b'\033OP')
+        self.assertEqual(b.grid.active.item['id'], 'agent2')
+        b.event(b'\035')
+        self.assertEqual(b.grid.active.item['id'], 'agent1')
+
+    def test_page_swap_remembered_without_pinning_all_sessions(self):
+        b = self.browser(6, (80, 24))
+        b.choose(4)
+        b.event('g')
+        b.event(b'\033[1;2Q')
+        self.assertEqual(b.grid.page, 2)
+        self.assertEqual([t.item['id'] for t in b.grid.visible], ['agent5', 'agent4'])
+        self.assertEqual(GridOrder().automatic, ['hd-0','hd-1','hd-2','hd-3','hd-5','hd-4'])
+        b.event('list')
+        self.assertFalse(b.marked)
+        self.items = {'agent6': item(6), **self.items}
+        b.index()
+        b.event('g')
+        self.assertEqual([t.item['id'] for t in b.grid.tiles][-3:], ['agent5', 'agent4', 'agent6'])
+        b.event(b'\033[17;2~')  # No sixth slot on page two.
+        self.assertEqual(b.grid.active.item['id'], 'agent4')
+        self.sent.assert_not_called()
+
+    def test_title_drag_resize_cancel_and_body_is_not_a_drag_handle(self):
+        b = self.browser(3, (120, 35))
+        b.event('g')
+        first, second, third = b.grid.visible
+        for t in b.grid.visible:
+            t.next_frame = float('inf')
+            t.pane.mouse = True
+        with patch('viewport.subprocess.run') as copy:
+            b.event((0, 65, 1, b'M'))
+            b.event((32, 4, 8, b'M'))
+            frame, _ = b.grid.draw()
+            self.assertIn('Move F2 ↔ F1', frame[-1])
+            b.event((0, 4, 8, b'm'))
+            self.assertEqual(b.grid.visible, [second, first, third])
+            self.assertIs(b.grid.active, first)
+            first.pane.client.stdin.write.assert_called_once_with(b'refresh-client -C 58x15\n')
+            second.pane.client.stdin.write.assert_called_once_with(b'refresh-client -C 58x32\n')
+            b.event((0, 4, 1, b'M'))
+            b.event((32, 75, 28, b'M'))
+            b.event(b'\033')
+            b.event((0, 75, 28, b'm'))
+            self.assertEqual(b.grid.visible, [second, first, third])
+            b.event((0, 4, 1, b'M'))
+            b.event((0, 4, 1, b'm'))
+            self.assertIs(b.grid.active, second)
+            copy.assert_not_called()
+            self.sent.assert_not_called()
+        b.event((0, 5, 1, b'M'))
+        b.grid.resize((80, 24))
+        b.event((0, 60, 3, b'm'))
+        self.assertEqual(b.grid.visible, [second, first, third])
+
+    def test_bad_order_file_and_failed_save_leave_grid_usable(self):
+        b = self.browser(3)
+        path = b.order.path
+        path.parent.mkdir(parents=True)
+        path.write_text('{"all": ["hd-0", "hd-0", "missing"], "marked": [1]}')
+        saved = GridOrder()
+        self.assertEqual([i['id'] for i in saved.arrange(b.entries)], list(self.items))
+        path.write_text('{broken')
+        self.assertFalse(GridOrder().marked)
+        with patch.object(Path, 'write_text', side_effect=OSError('disk full')):
+            b.event(' ')
+            b.event('g')
+        self.assertTrue(b.order.dirty)
+        b.event(b'still here')
+        self.assertEqual(self.sent.call_args.args[0]['id'], 'agent0')
+        b.event('list')
+        b.event('g')
+        self.assertEqual(GridOrder().marked, ['hd-0'])
 
     def test_removed_replaced_and_missing_slots_never_redirect_input(self):
         b = self.browser(3)
@@ -229,7 +360,7 @@ class GridTest(unittest.TestCase):
             b.event('down')
             b.draw()
             b.event((0, 16, 36, b'M'))
-            self.assertEqual(b.marked, {'hd-0', 'hd-1'})
+            self.assertEqual(b.marked, ['hd-0', 'hd-1'])
             b.event((0, 3, 36, b'M'))
         a, c = b.grid.visible
         frame = (0, 0, 1, 0, 0, 'hello\n')
@@ -285,8 +416,9 @@ class GridTerminal(unittest.TestCase):
             e.tm('new-session', '-d', '-s', i['target'], '-x', '112', '-y', '30',
                  sys.executable, '-u', '-c', ECHO, str(e.ROOT / i['id']), f'READY{j}')
             e.save(i)
-        self.run_ui('new-session', '-d', '-s', 'ui', '-x', '150', '-y', '39', 'env', '-u', 'TMUX',
-                    '-u', 'TMUX_PANE', 'TERM=xterm-256color', str(ROOT / 'core/hdeck'))
+        self.launch = ['env', '-u', 'TMUX', '-u', 'TMUX_PANE', 'TERM=xterm-256color',
+                       str(ROOT / 'core/hdeck')]
+        self.run_ui('new-session', '-d', '-s', 'ui', '-x', '150', '-y', '39', *self.launch)
         self.run_ui('set-option', '-g', 'status', 'off')
         self.wait('g grid')
 
@@ -384,3 +516,29 @@ class GridTerminal(unittest.TestCase):
         self.wait('IN-SECOND')
         self.assertTrue(self.log(1).endswith(b'-IN-SECOND'))
         self.assertTrue(all(b'NOT-FOR-OTHERS' not in self.log(j) for j in range(1, 6)))
+
+    def test_custom_order_swaps_and_restart(self):
+        self.key('Down', 'Down', 'Space', 'Home', 'Space', 'Down', 'Down', 'Down', 'Space',
+                 'Up', 'Up', 'Space', 'g')
+        def check(order, *matches):
+            view = self.wait(*(f'F{n} Codex · 任务 {j}' for n, j in enumerate(order, 1)), *matches)
+            self.assertEqual(view.count('INPUT'), 1)
+            self.assertNotIn('READY4', view)
+            self.assertNotIn('READY5', view)
+        check([2, 0, 3, 1], 'Shift+F')
+        self.key('C-g', 'S-F1', 'a')
+        check([1, 0, 3, 2], 'READY1> a')
+        self.assertEqual(self.log(1), b'\x07a')
+        self.key('-l', '\033[<0;14;1M\033[<32;91;8M')
+        self.wait('Move F1 ↔ F2')
+        self.key('-l', '\033[<0;91;8mb')
+        check([0, 1, 3, 2], 'READY1> ab')
+        self.key('F1', 'c', 'C-]', 'd')
+        self.wait('READY0> c', 'READY1> abd')
+        self.assertEqual([self.log(j) for j in range(6)], [b'c', b'\x07abd', b'', b'', b'', b''])
+        self.key('C-\\')
+        self.wait('g grid (4)', '1 任务 0', '2 任务 1')
+        self.run_ui('respawn-pane', '-k', '-t', 'ui', *self.launch)
+        self.wait('g grid (4)', '3 任务 3', '4 任务 2')
+        self.key('g')
+        check([0, 1, 3, 2], 'READY1> abd')

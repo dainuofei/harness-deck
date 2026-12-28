@@ -7,6 +7,7 @@ import time
 
 import engine as e
 import native
+from grid import GridOrder
 from screen import Browser, NAMES, paint, safe, shortpath
 
 FZF = "/opt/homebrew/bin/fzf"
@@ -174,10 +175,10 @@ def menu(last="", focus=False):
             focus_target = e.destination(e.refresh_session(initial, e.panes().get(initial["target"])))
     note = ""
     query = None
-    marked = set()
+    order = GridOrder()
     while True:
         try:
-            browser = Browser(last, note, query, marked=marked)
+            browser = Browser(last, note, query, order=order)
             op, key = browser.run(focus_target)
             if op == "quit":
                 return

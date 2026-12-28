@@ -11,7 +11,7 @@ import tty
 
 import engine as e
 import native
-from grid import Grid
+from grid import Grid, GridOrder
 from pane import Pane
 from preview import RESET, SGR, view_lines, width
 from viewport import ACCENT, NAMES, PALETTE, STATES, Viewport, clip, paint, safe, text_width
@@ -156,7 +156,7 @@ class Input:
 
 
 class Browser(Viewport):
-    def __init__(self, last='', note='', query=None, *, picker='', marked=None):
+    def __init__(self, last='', note='', query=None, *, picker='', order=None):
         self.picker = picker
         self.selected = last
         self.notice = note
@@ -175,7 +175,8 @@ class Browser(Viewport):
         self.title = None
         self.pane = None
         self.grid = None
-        self.marked = marked if marked is not None else set()
+        self.order = order or GridOrder()
+        self.marked = self.order.marked
         self.cursor = None
         self.exit_prefix = {}
         self.exiting = {}
@@ -217,7 +218,7 @@ class Browser(Viewport):
                 if not entries:
                     self.query = None
         self.next_index = float('inf') if self.picker else time.monotonic() + 1.5
-        self.marked.intersection_update(i['target'] for i in entries if i['state'] != 'ended')
+        self.order.prune(entries)
         if self.grid:
             self.grid.sync(entries)
             return
@@ -295,14 +296,15 @@ class Browser(Viewport):
             self.next_frame = self.next_index = 0
 
     def open_grid(self):
-        items = [i for i in self.entries if i['state'] != 'ended'
-                 and (not self.marked or i['target'] in self.marked)]
+        items = self.order.arrange(self.entries)
         if not items:
             self.notice = 'No live sessions'
             return
         self.follow()
         self.click = (0, -1)
-        self.grid = Grid(items, self.selected, self.size)
+        if self.order.dirty:
+            self.order.save()
+        self.grid = Grid(items, self.selected, self.size, self.order)
 
     def close_grid(self):
         if self.grid:
@@ -417,15 +419,19 @@ class Browser(Viewport):
         left, right = {}, {}
         left[1] = '  ' + paint('Sessions', 245 if self.pane else ACCENT, True)
         left[1] += paint('  ' + str(len(self.entries)), 244)
+        numbers = {target: n for n, target in enumerate(self.marked, 1)}
         for j in range(self.first, min(len(self.shown), self.first + count)):
             item = self.shown[j]
             k = item['kind']
             y = 3 + (j - self.first) * stride
             focus = j == self.pos
             mark = paint('▎ ', 244 if self.pane else ACCENT, True) if focus else '  '
-            if item['target'] in self.marked:
-                mark = paint('▎' if focus else ' ', ACCENT) + paint('● ', ACCENT, True)
-            title = clip(item['title'], self.side - 4)
+            room = self.side - 4
+            if item['target'] in numbers:
+                number = str(numbers[item['target']])
+                mark = paint('▎' if focus else ' ', ACCENT) + paint(number + ' ', ACCENT, True)
+                room -= len(number)
+            title = clip(item['title'], room)
             left[y] = mark + paint(title, 255 if focus else 249, focus)
             self.targets[y] = j
             if stride > 1:
@@ -698,7 +704,7 @@ class Browser(Viewport):
             self.choose(self.pos + (1 if key == 'j' else -1))
         elif key == ' ' and not self.empty and self.item:
             if self.item['state'] != 'ended':
-                self.marked.symmetric_difference_update([self.item['target']])
+                self.order.toggle(self.item['target'])
         elif key == 'g' and not self.empty:
             self.open_grid()
         elif not self.picker:

@@ -1,4 +1,5 @@
-"""Interactive, fixed-order tiles over existing Harness Deck sessions."""
+"""Interactive, user-ordered tiles over existing Harness Deck sessions."""
+import json
 import subprocess
 import time
 from typing import NamedTuple
@@ -14,6 +15,62 @@ NEXT = (b'\035', b'\033[93;5u', b'\033[27;5;93~')
 F_KEYS = {b'\033O' + bytes([80 + j]): j for j in range(4)}
 F_KEYS.update({f'\033[{n}~'.encode(): j for j, n in enumerate((11, 12, 13, 14, 15, 17))})
 F_KEYS.update({f'\033[{57364 + j}u'.encode(): j for j in range(6)})
+SWAP_KEYS = {f'\033[1;2{letter}'.encode(): j for j, letter in enumerate('PQRS')}
+SWAP_KEYS.update({f'\033[{n};2~'.encode(): j for j, n in enumerate((11, 12, 13, 14, 15, 17))})
+SWAP_KEYS.update({f'\033[{57364 + j};2u'.encode(): j for j in range(6)})
+
+
+class GridOrder:
+    """Per-workspace terminal identities, never display names or reusable IDs."""
+    def __init__(self):
+        # The engine treats every *.json file here as a session registration.
+        self.path = e.workspace_dir() / 'grid-order'
+        self.marked = []
+        self.automatic = []
+        self.dirty = False
+        try:
+            data = json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if isinstance(data, dict):
+            for key, targets in (('marked', self.marked), ('all', self.automatic)):
+                saved = data.get(key)
+                if isinstance(saved, list) and all(isinstance(t, str) for t in saved):
+                    targets.extend(dict.fromkeys(saved))
+
+    def prune(self, entries):
+        live = {i['target'] for i in entries if i['state'] != 'ended'}
+        for targets in (self.marked, self.automatic):
+            targets[:] = [t for t in targets if t in live]
+
+    def toggle(self, target):
+        if target in self.marked:
+            self.marked.remove(target)
+        else:
+            self.marked.append(target)
+        self.dirty = True
+
+    def arrange(self, entries):
+        live = {i['target']: i for i in entries if i['state'] != 'ended'}
+        ordered = [live.pop(t) for t in self.marked or self.automatic if t in live]
+        if not self.marked:
+            ordered.extend(live.values())
+        return ordered
+
+    def save(self):
+        # Only explicit edits write. Closing another, older view must not
+        # overwrite an arrangement just made in a different terminal.
+        self.dirty = True
+        try:
+            with e.locked():
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                tmp = self.path.with_suffix('.tmp-order')
+                tmp.write_text(json.dumps({'marked': self.marked, 'all': self.automatic}),
+                               encoding='utf-8')
+                tmp.replace(self.path)
+        except OSError:
+            return
+        self.dirty = False
 
 
 class Box(NamedTuple):
@@ -76,8 +133,10 @@ class Tile(Viewport):
         self.follow()
 
     def place(self, box):
-        resized = self.box != box
+        resized = not self.box or self.box.width != box.width or self.box.height != box.height
         self.box = box
+        if not resized and self.pane:
+            return  # A move between equal cells preserves scrollback and the PTY.
         self.body_width, self.body_height = box.width - 2, box.height - 2
         if resized:
             self.follow()
@@ -137,7 +196,7 @@ class Tile(Viewport):
             pass
         self.stop('Disconnected')
 
-    def draw(self, frame, number, focused):
+    def draw(self, frame, number, focused, drop=False):
         x, y, w, h = self.box
         item = self.item
         kind = item['kind']
@@ -150,7 +209,7 @@ class Tile(Viewport):
             status, color = 'Copied', ACCENT
         elif self.scroll:
             status, color = '↑ History', 222
-        border = ACCENT if focused else color if color in (203, 215) else 240
+        border = 222 if drop else ACCENT if focused else color if color in (203, 215) else 240
         tl, line, tr, side, bl, br = '╔═╗║╚╝' if focused else '╭─╮│╰╯'
         label = f' F{number} '
         badge = (' INPUT · ' if focused else ' ') + status + ' '
@@ -178,11 +237,13 @@ class Tile(Viewport):
 
 class Grid:
     """Only explicit focus commands may change the keyboard destination."""
-    def __init__(self, items, selected, size):
+    def __init__(self, items, selected, size, order):
+        self.order = order
         self.tiles = [Tile(i) for i in items]
         self.active = next((t for t in self.tiles if t.item['id'] == selected), self.tiles[0])
         self.visible = []
         self.dragging = None
+        self.moving = self.drop = None
         self.paused = ''
         self.resize(size)
 
@@ -202,7 +263,7 @@ class Grid:
                 tile.stop('Replaced')
             else:
                 tile.item = item
-        if self.dragging and self.dragging.stopped:
+        if (self.dragging and self.dragging.stopped) or (self.moving and self.moving.stopped):
             self.cancel_drag()
 
     def resize(self, size):
@@ -228,6 +289,21 @@ class Grid:
             self.resize(self.size)
         if tile.pane:
             tile.pane.first_input = True
+
+    def swap(self, source, target):
+        if source is target or not source.pane or not target.pane:
+            return
+        # Keep the active terminal and its input state attached to the same
+        # object. Only positions change, including for a page after page one.
+        for tiles in (self.visible, self.tiles):
+            a, b = tiles.index(source), tiles.index(target)
+            tiles[a], tiles[b] = target, source
+        left, right = source.box, target.box
+        source.place(right)
+        target.place(left)
+        targets = self.order.marked if self.order.marked else self.order.automatic
+        targets[:] = [t.item['target'] for t in self.tiles if not t.stopped]
+        self.order.save()
 
     def readers(self):
         return [t for t in self.visible if t.pane]
@@ -261,20 +337,30 @@ class Grid:
         cursor = None
         for number, tile in enumerate(self.visible, 1):
             focused = tile is self.active and tile.pane is not None and not self.paused
-            tile.draw(frame, number, focused)
+            tile.draw(frame, number, focused, tile is self.drop)
             if focused and tile.frozen is None and tile.pane.cursor is not None:
                 x, y = tile.pane.cursor
                 cursor = tile.box.x + 1 + x, tile.box.y + 1 + y
         count = len(self.visible)
         keys = f'F1–F{count}' if count > 1 else 'F1'
         page = f'  {self.page}/{self.pages}' if self.pages > 1 else ''
-        if self.paused or not self.active.pane:
+        if self.moving:
+            label = f'Move F{self.visible.index(self.moving)+1}'
+            if self.drop:
+                label += f' ↔ F{self.visible.index(self.drop)+1}'
+            frame[-1] = paint(clip(label + '   Release to swap   Esc cancel', cols), 222, True)
+        elif self.paused or not self.active.pane:
             hint = (self.paused or self.active.stopped) + r'  Ctrl+] Next  Ctrl+\ List'
             frame[-1] = paint(clip(hint, cols), 215, True)
+        elif self.order.dirty:
+            frame[-1] = paint(clip(r'Order not saved  Ctrl+\ List', cols), 215)
         else:
-            hint = keys + r' Focus  Ctrl+] Next  Ctrl+\ List' + page
-            if text_width(hint) + 1 > cols:
-                hint = keys + r'  Ctrl+] Next  Ctrl+\ List' + page
+            tail = r'  Ctrl+] Next  Ctrl+\ List' + page
+            hint = keys + tail
+            for extra in (' Focus  Shift+F# Swap', '  ⇧F# Swap', ' Focus'):
+                if text_width(hint + extra) + 1 <= cols:
+                    hint = keys + extra + tail
+                    break
             frame[-1] = paint(clip(' ' + hint, cols), 248)
             room = cols - text_width(hint) - 5
             if room >= 6:
@@ -292,13 +378,13 @@ class Grid:
         if isinstance(key, tuple):
             self.mouse(*key)
             return
-        if self.dragging:
-            pending = self.dragging
-            click = pending.drag and pending.drag[1] is None
+        if self.dragging or self.moving:
+            pending = self.dragging or self.moving
+            click = (self.moving and not self.drop) or (pending.drag and pending.drag[1] is None)
             self.cancel_drag()
             if not paste and key == b'\033':
                 return
-            if click and (paste or (key not in NEXT and key not in F_KEYS)):
+            if click and (paste or (key not in NEXT and key not in F_KEYS and key not in SWAP_KEYS)):
                 # Text can arrive between mouse-down and mouse-up.
                 self.focus(pending)
         if not paste and key in NEXT:
@@ -308,6 +394,10 @@ class Grid:
                 if not tile.stopped:
                     self.focus(tile)
                     break
+        elif not paste and key in SWAP_KEYS:
+            index = SWAP_KEYS[key]
+            if not self.paused and index < len(self.visible):
+                self.swap(self.active, self.visible[index])
         elif not paste and key in F_KEYS:
             index = F_KEYS[key]
             if index < len(self.visible):
@@ -323,6 +413,7 @@ class Grid:
                 return tile.item['target']
 
     def cancel_drag(self):
+        self.moving = self.drop = None
         tile, self.dragging = self.dragging, None
         if tile:
             tile.drag = None
@@ -334,6 +425,20 @@ class Grid:
         if (button == 0 and action == b'M') or (self.dragging and not self.dragging.drag):
             self.cancel_drag()
         hit = next((t for t in self.visible if t.box.contains(x, y)), None)
+        if self.moving:
+            source = self.moving
+            if button == 32:
+                self.drop = hit if hit and hit is not source and hit.pane else None
+            elif button == 0 and action == b'm':
+                self.cancel_drag()
+                if hit is source:
+                    self.focus(source)
+                elif hit:
+                    self.swap(source, hit)
+            return
+        if button == 0 and action == b'M' and hit and y == hit.box.y and hit.pane:
+            self.moving = hit
+            return
         tile = self.dragging or hit
         if not tile:
             return
