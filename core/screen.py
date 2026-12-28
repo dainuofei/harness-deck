@@ -14,7 +14,7 @@ import native
 from grid import Grid, GridOrder
 from pane import Pane
 from preview import RESET, SGR, view_lines, width
-from viewport import ACCENT, NAMES, PALETTE, Viewport, clip, paint, safe, state_badge, text_width
+from viewport import ACCENT, NAMES, PALETTE, STATES, Viewport, clip, paint, safe, text_width
 
 LAUNCH_WIDTH = 30
 RESOLVED_HOME = str(e.HOME.resolve())
@@ -435,7 +435,7 @@ class Browser(Viewport):
             left[y] = mark + paint(title, 255 if focus else 249, focus)
             self.targets[y] = j
             if stride > 1:
-                state, color = state_badge(item)
+                state, color = STATES[item['state']]
                 tag = NAMES[k] if len(NAMES[k]) + len(state) + 5 <= self.side else k
                 caption = paint('  ' + state, color) if len(tag) + len(state) + 4 < self.side else paint(' ●', color)
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption

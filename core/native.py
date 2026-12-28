@@ -568,13 +568,21 @@ def codex_events(path):
             while f.tell()<end:
                 line=f.readline()
                 if not line: break
-                if b'"event_msg"' not in line: continue
+                if b'"event_msg"' not in line and b'"response_item"' not in line: continue
                 try: row=json.loads(line)
                 except (ValueError,UnicodeError): continue
-                if not isinstance(row,dict) or row.get("type")!="event_msg": continue
+                if not isinstance(row,dict): continue
                 payload=row.get("payload")
                 if not isinstance(payload,dict): continue
                 kind=payload.get("type")
+                if row.get("type")=="response_item":
+                    # Retain just the native call boundary, never tool arguments or answers.
+                    if (kind=="function_call_output" or
+                            kind=="function_call" and payload.get("name")=="request_user_input"):
+                        call=dict(type=kind,name=payload.get("name"),call_id=payload.get("call_id"))
+                        events.append(dict(type="response_item",payload=call))
+                    continue
+                if row.get("type")!="event_msg": continue
                 if kind in ("task_started","user_message"): found=True
                 elif kind not in ("task_complete","turn_aborted","error"): continue
                 events.append(row)
@@ -588,11 +596,21 @@ def codex_replies(path,r):
     # A completed turn can be empty. Its lifecycle and its public answer
     # are independent, particularly after an interrupt.
     state=None
+    waiting=set()
     for j in codex_events(path):
-        if not isinstance(j,dict) or j.get("type")!="event_msg": continue
+        if not isinstance(j,dict): continue
+        if j.get("type")=="response_item":
+            call=j.get("payload")
+            if not isinstance(call,dict) or not isinstance(call.get("call_id"),str): continue
+            if call.get("type")=="function_call_output": waiting.discard(call["call_id"])
+            elif call.get("type")=="function_call" and call.get("name")=="request_user_input":
+                waiting.add(call["call_id"])
+            continue
+        if j.get("type")!="event_msg": continue
         p=j.get("payload")
         if not isinstance(p,dict): continue
         event=p.get("type")
+        if event in ("task_started","user_message"): waiting.clear()
         if event=="task_started":
             r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
             state="busy"
@@ -611,7 +629,7 @@ def codex_replies(path,r):
             state="idle"
         elif event=="error":
             state="error"
-    return state
+    return "attention" if waiting and state=="busy" else state
 
 @lru_cache(maxsize=128)
 def _codex_state(path,version):
@@ -621,17 +639,29 @@ def _codex_state(path,version):
     state=codex_replies(path,r)
     return state,r.started
 
-def opencode_pending(i):
-    """Confirm native requests in a modal pane without inspecting the prompt."""
-    import forms
-    for resource in ("form","permission"):
+def opencode_requests(i, *, resource):
+    """Only session metadata. All actual interaction stays in the tmux pane."""
+    exe=shutil.which("opencode",path=ENV["PATH"])
+    if not exe: raise Problem("未找到 OpenCode")
+    out=subprocess.run([exe,"api",f"session.{resource}.list","--param","sessionID="+i["native"]],
+                       env=ENV,cwd=i["cwd"],stdin=subprocess.DEVNULL,
+                       capture_output=True,timeout=.4,check=True)
+    rows=json.loads(out.stdout)["data"]
+    return rows if isinstance(rows,list) else []
+
+def opencode_pending(i, *, permission_first=False):
+    """Scope a native signal to this conversation, never a different tab."""
+    if not i.get("native"): return None
+    resources=("permission","form") if permission_first else ("form","permission")
+    for resource in resources:
         try:
-            if any(isinstance(row,dict) and row.get("sessionID")==i["native"]
-                   for row in forms._api(i,resource=resource,timeout=.4)):
-                return True
-        except Problem:
-            break
-    return False
+            rows=opencode_requests(i,resource=resource)
+            ids=sorted(str(row.get("id","")) for row in rows
+                       if isinstance(row,dict) and row.get("sessionID")==i["native"])
+            if ids: return resource,ids
+        except (Problem,OSError,subprocess.SubprocessError,ValueError,TypeError,KeyError):
+            continue
+    return None
 
 def _opencode_state(db,ident,cwd):
     # time_busy can stay NULL throughout tool use, and time_idle can still
@@ -701,7 +731,8 @@ def lifecycle(i,p):
                 else: return None,None
         # Submission can precede publication of the new turn by seconds.
         # Neither a previous idle nor a previous failure may finish this one.
-        if i.get("turn") and state in ("idle","error") and (not started or started<i["turn"][1]):
+        dated=state in ("idle","error") or (kind=="codex" and state=="attention")
+        if i.get("turn") and dated and (not started or started<i["turn"][1]):
             return None,None
         return state,started
     except READ_ERRORS:

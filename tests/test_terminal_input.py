@@ -1,0 +1,196 @@
+"""Offline native event fixtures and a real isolated tmux with four fake TUIs."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+if "engine" not in sys.modules:
+    os.environ["HDECK_INSTANCE"] = "test-" + uuid.uuid4().hex[:12]
+CORE = Path(__file__).resolve().parents[1] / "core"
+sys.path.insert(0, str(CORE))
+import controls
+import engine as e
+import native
+
+
+class Signals(unittest.TestCase):
+    def test_codex_reconciles_native_calls_by_id_within_one_turn(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rollout"
+            def check(kind, expected, **payload):
+                with path.open("a") as f:
+                    f.write(json.dumps(dict(type=kind, timestamp=123, payload=payload))+"\n")
+                self.assertEqual(native.codex_replies(path, native.Replies()), expected)
+            check("event_msg", "busy", type="task_started", turn_id="one")
+            check("response_item", "busy", type="function_call", name="other", call_id="b",
+                  arguments="request_user_input")
+            check("response_item", "attention", type="function_call", name="request_user_input", call_id="a")
+            check("response_item", "attention", type="function_call_output", call_id="b")
+            check("response_item", "busy", type="function_call_output", call_id="a")
+            check("response_item", "attention", type="function_call", name="request_user_input", call_id="c")
+            check("event_msg", "idle", type="turn_aborted", turn_id="one")
+            check("event_msg", "busy", type="task_started", turn_id="two")
+
+    def test_opencode_probes_only_current_session_and_never_replies(self):
+        item = dict(kind="opencode", native="ses_one", cwd="/")
+        def result(sid):
+            data = json.dumps({"data":[dict(sessionID=sid,id="id")]})
+            return subprocess.CompletedProcess([], 0, stdout=data)
+        with patch.object(native.shutil, "which", return_value="/offline/opencode"), \
+                patch.object(native.subprocess, "run", side_effect=[result("other"), result("ses_one"),
+                                                                   result("ses_one")]) as call:
+            self.assertEqual(native.opencode_pending(item, permission_first=True), ("form", ["id"]))
+            self.assertEqual(native.opencode_pending(item, permission_first=True), ("permission", ["id"]))
+        self.assertEqual([x.args[0][2] for x in call.call_args_list],
+                         ["session.permission.list", "session.form.list", "session.permission.list"])
+
+    def test_visible_text_form_wakes_waiter(self):
+        i = dict(id="a", native="ses_one", kind="opencode", target="t", cwd="/", created=1)
+        p = dict(dead=False, visible=True, paste=True)
+        with patch.object(e, "panes", return_value={"t":p}), patch.object(e, "load", return_value=i), \
+                patch.object(e, "refresh_session", return_value=i), patch.object(e, "classify", return_value=("busy","native")), \
+                patch.object(e, "screen_pair", return_value=("","")), \
+                patch.object(native, "opencode_pending", return_value=("form", ["x"])):
+            result, = e.wait(["a"], timeout=0, until_idle=True)
+        self.assertEqual((result["event"], result["state_source"]), ("attention", "native"))
+
+    def test_scope_and_permission_guards(self):
+        i = dict(id="a", target="t", kind="opencode", native="ses_one", turn=["a",1])
+        p = dict(pane="%7", dead=False)
+        with contextlib.ExitStack() as stack:
+            for name, val in (("load", i), ("getpane", p), ("refresh_session", i),
+                              ("locked", contextlib.nullcontext()), ("classify", ("attention","native"))):
+                stack.enter_context(patch.object(e, name, return_value=val))
+            tm = stack.enter_context(patch.object(e, "tm", return_value="%7 0 80 24 3 4 1 1 1\ntext\n"))
+            probe = stack.enter_context(patch.object(native, "opencode_pending", return_value=("permission",["p"])))
+            r = controls.read("a")
+            with self.assertRaisesRegex(e.Problem,"权限"):
+                controls.act("a", r["rev"], keys=["Enter"])
+            probe.return_value=("form",["f"])
+            first = controls.read("a")
+            rev = first["rev"]
+            probe.return_value=("form",["other"])
+            self.assertNotEqual(first["scope"], controls.read("a")["scope"])
+            with self.assertRaises(e.Problem):
+                controls.act("a", rev, keys=["Enter"])
+            probe.return_value=("form",["f"])
+            for change in [dict(turn=["a",2]), dict(conversation="switched"), dict(target="replacement")]:
+                with patch.dict(i, change), self.assertRaises(e.Problem):
+                    controls.act("a", rev, keys=["Enter"])
+            tm.return_value="%7 0 80 24 4 4 1 1 1\ntext\n"
+            with self.assertRaises(e.Problem):
+                controls.act("a", rev, keys=["Down"])
+            self.assertTrue(all(c.args[0]=="display-message" for c in tm.call_args_list))
+
+
+# A row changes colour but not text. A real CLI may also reorder its choices.
+FAKE = r"""
+import os, sys, tty
+tty.setraw(0)
+write=lambda s: os.write(1,s.encode())
+write("\033[?1049h\033[?2004h\033[?25l")
+def draw(n):
+    write("\033[H\033[2J"+sys.argv[1]+"\r\n")
+    for k,choice in enumerate(sys.argv[2:]):
+        write(("\033[7m" if k==n else "")+choice+"\033[0m\r\n")
+    write("\033[H")
+n=0
+draw(n)
+while True:
+    data=os.read(0,8192)
+    if not data: break
+    if data.endswith(b"B"):
+        n=1-n
+        draw(n)
+    elif data == b" ":
+        write("\033[6;1H*")
+    elif data == b"2":
+        write("\033[8;1H2")
+    elif data == b"\r":
+        write("\033[7;1Hok "+sys.argv[2+n])
+    elif data.startswith(b"\033[200~"):
+        write("\033[5;1H"+data[6:-6].decode())
+"""
+
+
+class Terminals(unittest.TestCase):
+    def test_four_native_terminals_one_decision_no_special_child_tools(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = Path(folder.name).resolve()
+        suite = "test-"+uuid.uuid4().hex[:12]
+        env = dict(os.environ, HOME=str(home), HDECK_INSTANCE=suite)
+        args = ["/opt/homebrew/bin/tmux","-u","-L","hdeck-v1-"+suite,"-f",str(CORE/"tmux.conf")]
+        self.addCleanup(subprocess.run, [*args,"kill-server"], env=env, capture_output=True)
+        def tm(*params):
+            return subprocess.check_output([*args,*params],env=env,cwd=home,text=True)
+        def hd(*params, fail=False):
+            out=subprocess.run([CORE/"hdeck",*params,"--json"],cwd=home,env=env,capture_output=True,
+                               text=True,timeout=12)
+            self.assertEqual(out.returncode, 2 if fail else 0, (params,out.stdout,out.stderr))
+            return json.loads(out.stdout)
+        def read(k):
+            return hd("read",k,"--screen")
+        root=home/"Library/Application Support/Harness Deck"/suite
+        with patch.object(e,"ROOT",root), patch.object(e,"WORKSPACE",str(home)):
+            for j,kind in enumerate(e.KINDS):
+                target="hd-"+kind
+                labels=["PDF","CSV"] if j%2 else ["CSV","PDF"]
+                question=["形式を選ぶ","Welche Datei","选择格式","Formato"][j]
+                tm("new-session","-d","-s",target,"-x","80","-y","20",
+                   sys.executable,"-c",FAKE,question,*labels)
+                item=dict(id=kind,kind=kind,target=target,created=time.time()-10,cwd=str(home),native="")
+                if kind=="claude":
+                    pid=int(tm("display-message","-pt",target,"#{pane_pid}"))
+                    ident=str(uuid.uuid4())
+                    sessions=home/".claude/sessions"
+                    sessions.mkdir(parents=True)
+                    (sessions/f"{pid}.json").write_text(json.dumps(dict(pid=pid,cwd=str(home),
+                                                         sessionId=ident,status="needs_input")))
+                    item["native"]=ident
+                e.save(item)
+        events=hd("wait",*e.KINDS,"--until-idle","--timeout","3")
+        self.assertEqual([r["event"] for r in events],["attention"]*4)
+        screens=hd("read",*e.KINDS,"--screen")
+        for row in screens:
+            k,rev=row["id"],row["rev"]
+            self.assertFalse(row["cursor"]["visible"])
+            self.assertTrue(row["styles"])
+            hd("key",k,"Enter",fail=True)
+            hd("key",k,"2",fail=True)
+            hd("key",k,"Down","Enter","--if-rev",rev,fail=True)
+            hd("paste",k,"not\nsafe","--if-rev",rev,fail=True)
+            # Even a key ignored by the native client consumes the old read.
+            hd("key",k,"Tab","--if-rev",rev)
+            hd("key",k,"Enter","--if-rev",rev,fail=True)
+            rev=read(k)["rev"]
+            if row["text"].splitlines()[1]!="PDF":
+                # Another human moves the selection without changing any text.
+                tm("send-keys","-t",row["pane"],"Down")
+                changed=read(k)
+                self.assertEqual(row["text"],changed["text"])
+                self.assertNotEqual(row["styles"],changed["styles"])
+                hd("key",k,"Enter","--if-rev",rev,fail=True)
+                hd("key",k,"Down","--if-rev",changed["rev"])
+                hd("key",k,"Down","--if-rev",read(k)["rev"])
+                rev=read(k)["rev"]
+            hd("key",k,"Space","--if-rev",rev)
+            row=read(k)
+            self.assertIn("*",row["text"])
+            hd("key",k,"2","--if-rev",row["rev"])
+            row=read(k)
+            self.assertIn("2",row["text"])
+            hd("paste",k,"中文 /more","--if-rev",row["rev"])
+            row=read(k)
+            self.assertIn("中文 /more",row["text"])
+            self.assertNotIn("ok ",row["text"])
+            hd("key",k,"Enter","--if-rev",row["rev"])
+            hd("key",k,"Enter","--if-rev",row["rev"],fail=True)
+            self.assertIn("ok PDF",read(k)["text"])

@@ -13,12 +13,6 @@ STATES = {"attention": ("waiting", 215), "error": ("error", 203),
 ACCENT = 115
 
 
-def state_badge(item):
-    if item.get('state_source') == 'question' and item['state'] == 'attention':
-        return 'question', 215
-    return STATES[item['state']]
-
-
 def safe(s):
     return CONTROL.sub(' ', str(s))
 

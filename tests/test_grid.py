@@ -375,9 +375,6 @@ class GridTest(unittest.TestCase):
         frame, _ = b.grid.draw()
         self.assertIn('waiting', frame[0])
         self.assertIn('error', frame[0])
-        b.grid.tiles[1].item['state_source'] = 'question'
-        frame, _ = b.grid.draw()
-        self.assertIn('question', frame[0])
         self.assertEqual(text_width(SGR.sub('', frame[0])), 115)
         self.assertNotIn('\033[2J', ''.join(frame))
         self.assertEqual(sum('INPUT' in row for row in frame), 1)

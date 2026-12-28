@@ -63,6 +63,22 @@ class Activity(unittest.TestCase):
         self.i["cwd"]="/other"
         self.assertEqual(self.state(),("unknown","none"))
 
+    def test_codex_input_wait_ends_only_for_the_matching_call_or_new_turn(self):
+        def record(**payload):
+            with self.log.open("a") as f:
+                f.write(json.dumps(dict(type="response_item",payload=payload))+"\n")
+        self.append(5100,"task_started")
+        record(type="function_call",name="request_user_input",call_id="one")
+        record(type="function_call_output",call_id="other")
+        self.assertEqual(self.state(),("attention","native"))
+        record(type="function_call_output",call_id="one")
+        self.assertEqual(self.state(),("busy","native"))
+        record(type="function_call",name="request_user_input",call_id="two")
+        self.i["turn"]=["new",5800]
+        self.assertNotEqual(self.state()[0],"attention")
+        self.append(5900,"task_started","B")
+        self.assertEqual(self.state(),("busy","native"))
+
     def test_codex_identity_ignores_all_labels_and_requires_native_events(self):
         for label in ("Ready","Working ⠸","Thinking","Action Required","中文",""):
             self.p["title"]=self.uid[:29]+"... | "+label
@@ -161,7 +177,7 @@ class Activity(unittest.TestCase):
     def test_opencode_modal_checks_only_this_sessions_native_requests(self):
         self.i.update(kind="opencode")
         self.p.update(alternate=True,visible=False)
-        with patch.object(native,"lifecycle",return_value=("busy",5100)),patch("forms._api") as api:
+        with patch.object(native,"lifecycle",return_value=("busy",5100)),patch.object(native,"opencode_requests") as api:
             api.side_effect=[[dict(sessionID="other")],[dict(sessionID=self.uid)]]
             self.assertEqual(self.state(),("attention","native"))
             self.assertEqual([c.kwargs["resource"] for c in api.call_args_list],["form","permission"])

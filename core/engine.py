@@ -130,7 +130,7 @@ def codex_window_style():
         pass
     return "fg=#ffffff,bg=#282c34"  # Ghostty defaults for CLI-only installs.
 
-def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None,managed=False):
+def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None):
     if kind not in KINDS: raise Problem("不支持的 Harness")
     cwd=directory(cwd)
     key=validate(key or (kind+"-"+uuid.uuid4().hex[:6]))
@@ -162,9 +162,6 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None,
                     raise Problem("该会话已打开 "+i["id"])
         target="hd-"+uuid.uuid4().hex
         argv=[kind]
-        if managed:
-            from question_tools import launch_args
-            argv+=launch_args(kind,key,target)
         native=resume
         if kind=="codex":
             # Private tmux title only. Leave the user's config, status line
@@ -184,7 +181,6 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None,
                auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
         if kind=="opencode" and not resume: i["oc_reserved"]=reserved
-        if managed and kind in ("claude","codex"): i["question_tool"]=True
         # Set the colours in the same command queue, before the new program
         # can query them. Scope them to this pane even on an existing server.
         style=(";","set-option","-p","-t","="+target+":","window-style",codex_window_style()) if kind=="codex" else ()
@@ -249,16 +245,20 @@ def screen_revision(i, screen):
     # Scope display versions to the terminal, but leave prompt probes portable.
     return revision(destination(i)+"\0"+screen)
 
+def begin_turn(i):
+    # Retire obsolete data from older installations only at a real boundary.
+    for key in ("entered","relay","deferred_forms","question_tool"):
+        i.pop(key,None)
+
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
     """Start a new input generation under locked(), preserving the pane and label."""
-    i.pop("relay",None)
-    i.pop("deferred_forms",None)
+    begin_turn(i)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
     i.pop("codex_previous",None)
     if codex_thread: i["codex_thread"]=codex_thread
     elif previous and not ident: i["codex_previous"]=previous
-    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","entered","oc_reserved","oc_bound","agy_linked","selecting","forked_at"):
+    for key in ("probe","probe_end","probe_peers","sent","before","busy_seen","turn","oc_reserved","oc_bound","agy_linked","selecting","forked_at"):
         i.pop(key,None)
     if selecting or forked_at is not None: i["selecting"]=i["native"]
     if forked_at is not None: i["forked_at"]=forked_at
@@ -345,7 +345,7 @@ def _refresh_identity(i,p,*,under_lock=False):
         switch_conversation(i,ident,codex_thread=prefix)
     else:
         # First publication is not a switch: preserve revisions, submitted
-        # turns, pending questions and waiters attached before the first turn.
+        # turns and waiters attached before the first turn.
         if prefix: i["codex_thread"]=prefix
         if home: i["oc_home"]=home
         if bound: i["agy_linked" if kind=="agy" else "oc_bound"]=True
@@ -361,7 +361,7 @@ def refresh_session(i,p,*,under_lock=False):
     i=_refresh_identity(i,p,under_lock=under_lock)
     if not p or p["dead"] or p.get("unresolved"): return i
     if not i.get("entered") or not i.get("native"): return i
-    # Enter alone may be an editor action. Invalidate a previous mailbox,
+    # Enter alone may be an editor action. Invalidate a previous
     # reply and wait only after the client publishes a new input boundary.
     _,started=native.lifecycle(i,p)
     if not started or started<int(i["entered"]*1000): return i
@@ -370,8 +370,7 @@ def refresh_session(i,p,*,under_lock=False):
             cur=load(i["id"])
             if cur["target"]!=i["target"]: return i
             return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
-    for key in ("entered","relay","deferred_forms"):
-        i.pop(key,None)
+    begin_turn(i)
     i["turn"]=[None,started]
     save(i)
     return i
@@ -382,9 +381,6 @@ def classify(i,p):
     """Session state has no screen input. Only lifecycle and terminal metadata."""
     import native
     if not p or p["dead"]: return "ended","process"
-    if i.get("relay"):
-        from questions import pending
-        if pending(i): return "attention","question"
     kind=i.get("kind")
     # For example, the first Agy lock can appear before its workspace row.
     # Do not reuse the previous ID or discard a just-observed submission.
@@ -467,12 +463,12 @@ def clean(text):
     if len(text.encode())>100000: raise Problem("输入过长，请改用本地文件")
     return text
 
-def paste(i,data,*,raw=False):
+def paste(i,data,*,raw=False,pane=None):
     """Write under locked(). Keep key bytes out of argv and never parse them as commands."""
     buf="hdeck-"+uuid.uuid4().hex
     try:
         tm("load-buffer","-b",buf,"-",";","paste-buffer","-drS" if raw else "-dp",
-           "-b",buf,"-t","="+i["target"]+":",data=data)
+           "-b",buf,"-t",pane or "="+i["target"]+":",data=data)
     except Exception:
         tm("delete-buffer","-b",buf,check=False)
         raise
@@ -514,17 +510,14 @@ def unlinked_peers(i, entries):
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
             and not o["native"]}
 
-def record_submission(i,text,submitted,*,relay=None):
+def record_submission(i,text,submitted):
     """Track the latest submission separately from first-turn identity evidence."""
     command=chat_command(i["kind"],text.strip())
     if command:
         switch_conversation(i,forked_at=submitted if command=="/fork" else None)
         return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
-    i.pop("entered",None)
-    i.pop("deferred_forms",None)
-    i.pop("relay",None)
-    if relay: i["relay"]=relay
+    begin_turn(i)
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
     i["busy_seen"]=False
     if unlinked and i["kind"]!="claude" and not i.get("oc_reserved"):
@@ -544,18 +537,9 @@ def manual_submit(item):
     i["entered"]=entered
     save(i)
 
-def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=False,wake=None):
-    if wake is not None:
-        if not expected or queue or text is not None: raise Problem("提醒取答需要核对当前画面和问题编号")
-    else:
-        text=clean(text)
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
+    text=clean(text)
     initial=load(key)
-    relay=None
-    if managed or wake is not None:
-        from questions import briefing, reminder
-        if queue: raise Problem("主控任务不能排到另一轮中，请等当前轮结束")
-        relay=dict(token=uuid.uuid4().hex,requests=[])
-        if wake is None: text=briefing(initial,text,relay["token"])
     if target is None: target=destination(initial)
     link_pending(initial)
     end=time.monotonic()+timeout
@@ -573,12 +557,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=Fal
             state=status(i,p)
             before=screen_revision(i,s)
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
-            if wake is not None:
-                if state!="idle": raise Problem("只有确认空闲时才能提醒取答")
-                text,relay["requests"]=reminder(i,wake,relay["token"])
-            elif i.get("relay",{}).get("requests"):
-                raise Problem("仍有待答问题或未领取的答复，请用 hd questions 核对。未发送")
-            if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
+            if state=="attention": raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
@@ -601,12 +580,12 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,managed=Fal
                 submitted=time.time()
                 tm("send-keys","-c","","-t",pane,submit)
                 i.update(sent=time.time(),before=before,busy_seen=False)
-                record_submission(i,text,submitted,relay=relay)
+                record_submission(i,text,submitted)
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
         time.sleep(.33)
 
-KEYS=("Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
+KEYS=("Space","Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
 def press(key,keys,expected=None):
     if not keys or any(x not in KEYS for x in keys): raise Problem("可用按键 "+" ".join(KEYS))
     with locked():
@@ -711,6 +690,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
     deadline=time.monotonic()+timeout
     seen={}
     original={}
+    next_probe={}
     events={}
     def last_rev(key):
         # A switch can invalidate even the very first frame. Never tag text
@@ -738,6 +718,13 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
                     continue
                 s,joined=screen_pair(i) if p else ("","")
                 state,source=classify(i,p)
+                # An OpenCode form can focus a text field and keep the cursor
+                # visible. Probe the native session at most once per second.
+                if (i.get("kind")=="opencode" and i.get("native") and state in ("busy","unknown") and not p.get("unresolved")
+                        and time.monotonic()>=next_probe.get(k,0)):
+                    import native
+                    if native.opencode_pending(i): state,source="attention","native"
+                    next_probe[k]=time.monotonic()+1
                 # tmux reads can straddle /new or /clear. Recheck the saved
                 # generation and the live conversation before trusting this frame.
                 if p:
@@ -775,8 +762,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False
             # tmux IO can itself take us past the deadline, even mid-poll.
             if timeout and now>deadline: continue
             reason=None
-            if source=="question": reason="question"
-            elif state in ("ended","attention","error"): reason=state
+            if state in ("ended","attention","error"): reason=state
             # Only this read-only filter accepts pre-upgrade screen versions.
             elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in joined):
                 if until: reason="match"

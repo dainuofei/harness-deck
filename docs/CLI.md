@@ -43,7 +43,7 @@ hd wait install --until-idle --timeout 30 --json
 | 等待一个或多个会话 | [`hd wait`](#等待事件) |
 | 读取本轮回复或回看上轮 | [`hd result`](#核对回复) |
 | 发消息、按键或中断 | [`hd send`、`hd key`、`hd interrupt`](#发送和打断) |
-| 主控收集问题、转交用户和分发答复 | [`hd questions`、`hd defer`、`hd answer`](#主控问答) |
+| 在原生界面答疑 | [`hd read --screen`、`hd key`、`hd paste`](#主控问答) |
 | 结束会话并移除登记 | [`hd close ID --yes`](#结束会话) |
 
 ## 创建和恢复
@@ -78,48 +78,35 @@ printf '%s\n' '只读核对安装步骤。' | hd new codex setup --task - --json
 
 ## 主控问答
 
-让主控使用 `$harness-deck` 派任务即可。主控在当前对话中判断哪些问题已有依据、哪些需要问你。独立使用命令行时，给要跟进的任务加 `--managed`。
+用 `$harness-deck` 派任务，四种客户端都照常使用自己的提问界面。主控在原窗口读题、作答、检查结果。与其余任务无关的问题可以留在原窗口等你决定。一次询问合并多个窗口的共同决定，收到答复后按各自界面里的选项含义分别操作。
 
 ```sh
-hd new codex fix --managed --task '修复搜索框失焦。' --json
-hd new agy check --managed --task '只读复核搜索框行为。' --json
 hd wait fix check --any --until-idle --timeout 10 --json
-hd questions fix check --json
+hd read fix check --screen --json
 ```
 
-`hd questions` 不传 ID 时读取当前目录的所有存活会话。每个 `questions` 分组包含 `fields`、`context`、`user_only` 和 `requests`。字段、上下文和决策人相同才合并。每个来源保留会话 `id` 和问题 `qid`，回复只送给明确指定的来源。
+`attention` 提醒主控查看现场。Codex 在原生记录中发布 `request_user_input` 调用时，hd 按调用 ID 跟踪它是否已返回。Claude Code 提供会话等待状态，OpenCode 可以查询当前会话的待处理表单和权限请求，Antigravity 提供等待步骤标记。部分弹窗只有终端模式或光标发生变化。遇到超时、状态不明、普通回复里有提问时也要核对现场。hd 不根据屏幕文案猜选项或自动按键。
 
-- 主控能确定的，直接运行 `hd answer fix "$qid" '使用现有搜索栏的键盘规则'`。答案也可以从 stdin 传入。
-- 需要用户决定的，运行 `hd defer fix "$qid"`。主控调用 `hd questions fix check --user --json` 汇总后一次询问用户。子会话可以在提问时加 `--user` 直接标记。
-- 收到用户答复后，主控重新查询编号，运行 `hd answer --from-user fix "$qid" '保持当前焦点'`。未明确回答的题目继续等待。`--from-user` 是来源声明，主控应先取得用户答复。
+`--screen` 只读当前完整窗格，保留物理行。它不读取历史或写增量快照。每个结果包含以下信息。
 
-批量处理时把 JSON 数组交给 `hd answer --batch --from-user --json`。用实际返回的 `requests` 替换示例。只回答其中一个来源时只保留该目标。每个问题也可单独用 `id` 和 `qid` 指定。批量转交用 `hd defer --batch --json`，省略 `answer`。
-
-```json
-[
-  {"requests":[{"id":"fix","qid":"问题编号一"},{"id":"check","qid":"问题编号二"}],"answer":"保持当前焦点"},
-  {"id":"check","qid":"另一张表单编号","answer":{"format":"pdf","pages":["list","grid"]}}
-]
-```
-
-多字段表单用字段的 `key` 组织对象，多选用数组。OpenCode 选项传 `value`。批量命令退出码 2 时仍要逐项检查，过期的目标不会自动重试。`queued` 表示答案还在等子会话取走，`submitted` 表示已提交原生表单。`hd questions` 的 `queued`、`manual`、`errors` 分别列出未取走的答复、仍需核对的原生交互和查询失败项。
-
-如果子会话已停止等待，主控重新用 `hd read fix --json` 确认空闲、没草稿且原任务仍需继续，再用 `hd wake fix "$qid" --if-rev "$rev"` 提醒取答。有多条时列出这个会话的全部待取编号。提醒只发送取答命令，画面变化或已有答复被取走时会拒绝发送。仍有问题或答复未处理时，普通 `hd send` 也会拒绝覆盖。
-
-### 提问从哪里来
-
-| 客户端 | 新建主控任务的提问路径 |
+| 字段 | 含义 |
 | --- | --- |
-| Codex | 本次进程的 MCP 工具 `ask_controller` |
-| Claude Code | 本次进程的 `PreToolUse` 钩子只处理 `AskUserQuestion`，把主控答复返回给模型并阻止重复弹窗 |
-| OpenCode 2 | 主控查询原生 `session.form.list`，用 `session.form.reply` 回答普通文本和多选表单 |
-| Antigravity CLI | 通过客户端的命令工具调用 `hd ask` |
+| `text`、`styles` | 画面正文和每行的样式变化。`[行, 列, SGR]` 从零开始，以终端单元格计数。每行从默认样式开始，空串恢复默认样式。用颜色、反显和正文一起判断选中项 |
+| `cursor`、`cols`、`rows` | 光标位置、是否可见和窗格尺寸。左上角坐标是 `(0,0)` |
+| `scope` | 窗口、已关联的原生对话、任务和已确认的 OpenCode 请求。用户答复后重读比对，再核对具体问题 |
+| `rev` | 这次完整画面的操作版本。文本、样式、光标、任务、请求或状态变动都能使其失效 |
+| `request` | OpenCode 能确认的 `form` 或 `permission`。空值仅表示没有取得这个信号 |
 
-四端都可以使用 `hd ask`。每次 `--managed` 发送会在正文末尾附上本轮专用命令。已有会话可以用 `hd send ID '任务' --managed --if-rev "$rev"`，无法在旧进程中补装启动时的工具。普通发送保持原样。`--managed` 和 `--queue` 不能同时用。
+例如，确认需要下移一项时，把刚读到的版本代入 `rev`，执行以下命令。
 
-子会话在命令后带上问题，可加 `--context`、多个 `--option`、`--user`。默认等 25 秒，返回 `pending` 后按 `resume` 继续取答。提问和未取走的答复暂存在本机的会话登记文件，取走后移除。切换对话、提交下一轮或关闭会话会使旧问题失效。客户端也可能把提问和答复记入原生历史，不要用来传密码或验证码。
+```sh
+hd key fix Down --if-rev "$rev"
+hd read fix --screen --json
+```
 
-原生登录、权限审批、特殊表单和未接入的内置弹窗需要在原窗口处理。主控应在每次等待后查询问题，尤其是直接通过 OpenCode 表单提问时。普通正文中的问题仍由主控阅读回复来判断。主控结束后没有常驻进程替它做决定。
+每次只发一个键，再读屏检查焦点、选项或下一题。多选可用 `Space`，界面支持数字快捷键时可传 `0` 到 `9`。明确是空白文本框时，可用 `hd paste fix '答复内容' --if-rev "$rev"` 粘贴一行文字。它要求终端已开启括号粘贴，拒绝换行和制表符，不自动提交。重读并确认无误后，才用新版本单独按 `Enter`。操作成功仅说明已经投递，仍要核对界面是否继续。
+
+`--screen` 的版本仅用于 `key` 和 `paste`，每个版本最多用一次。画面变化、用户接手、原任务更换、交互含义不清时停下核对。登录、密码和授权留给用户。hd 会拦截已识别的 OpenCode 权限请求，其他界面的含义由主控判断。主控停止后 hd 不会自己作答。
 
 ## 读取终端
 
@@ -142,15 +129,14 @@ hd read review --delta --reader lead --json
 | 界面 | `state` | 含义 |
 | --- | --- | --- |
 | working | `busy` | 刚提交、正在生成或使用工具 |
-| waiting | `attention` | 需要检查授权、登录等交互提示 |
-| question | `attention` | 本轮有待主控处理的提问，`state_source=question` |
+| waiting | `attention` | 需要检查提问、授权、登录等交互提示 |
 | idle | `idle` | 已确认空闲。新会话欢迎页和中断后回到输入框也可能是此状态 |
 | starting | `starting` | 客户端还在启动，或正在等待按键对应的原生事件 |
 | error | `error` | 检测到错误，查看原生界面了解原因 |
 | unknown | `unknown` | 证据不足，例如还没有关联到原生对话 |
 | ended | `ended` | 终端已退出或已不在运行 |
 
-`state_source` 记录依据，取值为主控提问 `question`、原生记录 `native`、提交过程 `submission`、进程或终端模式 `process`、证据不足 `none`。状态判断不读取终端正文。草稿和答复里出现授权问题、报错文案或停止快捷键，都不会改变运行状态。
+`state_source` 记录依据，取值为原生记录 `native`、提交过程 `submission`、进程或终端模式 `process`、证据不足 `none`。状态判断不读取终端正文。草稿和答复里出现授权问题、报错文案或停止快捷键，都不会改变运行状态。
 
 | 客户端 | 关联和状态依据 |
 | --- | --- |
@@ -200,7 +186,6 @@ hd wait review --idle 3 --timeout 15 --json
 | `--until 文字` | `match` | 字面匹配可见内容，接回自动折行，保留显式换行。自己的提示词回显也能命中 |
 | 不指定上面两项 | `quiet` | 客户端未显示忙碌或启动中，终端已启用粘贴且画面保持稳定。`--idle` 默认 3 秒 |
 | 所有模式 | `attention`、`error`、`ended`、`timeout` | 分别检查交互提示、错误、退出或超时 |
-| 所有模式 | `question` | 有主控问答请求。用 `hd questions` 核对来源和内容 |
 
 `--until` 和 `--until-idle` 不能同时使用。`--after` 可以传入 `send` 返回的 `before`，要求观察到不同的画面版本才报告满足条件。交互、报错和退出仍会提前报告。旧版 `before` 仍可用于 `wait --after`，发消息时请重新取 `rev`。
 
@@ -236,7 +221,7 @@ hd send review '只复查刚才提到的第二步。' --if-rev 28afa30e7a11 --js
 
 - **追问**　`hd send` 默认拒绝向正在生成、已发现草稿或需要人工确认的会话发送。已观察到本轮任务但无法确认停止时，也会暂停发送。
 - **排队**　`--queue` 允许在生成时追加输入，仍检查草稿和确认提示。Codex 粘贴后显示 `tab to queue` 时会用 Tab 排到下一轮。其他情况用 Enter，具体行为取决于客户端。
-- **按键**　`hd key ID Up` 等命令支持 `--if-rev`。可用按键见 `hd key --help`。已识别到确认界面时只允许 `Escape` 和 `C-c`，需要授权的操作留给用户。
+- **按键**　`hd key ID Up` 等命令支持 `--if-rev`。可用按键见 `hd key --help`。等待交互时普通按键只允许 `Escape` 和 `C-c`。原生答疑要用[完整画面版本](#主控问答)逐键操作。
 - **中断**　`hd interrupt ID` 支持 `--if-rev`，只发一次 Escape。部分客户端需要再次确认，先看界面再决定下一步。
 
 ## 结束会话
