@@ -6,7 +6,7 @@ import native
 COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
 
 def parser():
-    r=argparse.ArgumentParser(prog="hd",description="Harness Deck · 操作同一批原生 AI 会话")
+    r=argparse.ArgumentParser(prog="hd",description="Harness Deck · 管理从当前目录创建的 AI 会话")
     p=r.add_subparsers(dest="op",required=True)
     def cmd(name,desc,session=True):
         a=p.add_parser(name,help=desc)
@@ -24,7 +24,7 @@ def parser():
     a=cmd("new","新建或恢复原生会话",False)
     a.add_argument("kind",choices=KINDS)
     a.add_argument("id",nargs="?",default="")
-    a.add_argument("--cwd",default="")
+    a.add_argument("--cwd",default="",help="子进程的工作目录，会话仍归启动 hd 的目录")
     a.add_argument("--title",default="")
     a.add_argument("--model",default="")
     a.add_argument("--resume",default="",metavar="NATIVE_ID")

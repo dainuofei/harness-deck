@@ -8,6 +8,8 @@ HOME = Path.home()
 BASE = Path(__file__).resolve().parent
 SUITE = os.environ.get("HDECK_INSTANCE","main")
 ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
+# Bind once, before resolving any child's --cwd. getcwd follows directory symlinks.
+WORKSPACE = os.getcwd()
 TM = ["/opt/homebrew/bin/tmux", "-u", "-L", "hdeck-v1-"+SUITE, "-f", str(BASE/"tmux.conf")]
 KINDS = ("claude","codex","opencode","agy")
 # tmux can scroll the last diagnostic off the grid when adding its exit banner.
@@ -45,24 +47,50 @@ def validate(key):
         raise Problem("会话 ID 需为 1–56 位英文字母、数字、_ 或 -，首位为字母或数字")
     return key
 
+def workspace_dir():
+    return ROOT/"workspaces"/hashlib.sha256(os.fsencode(WORKSPACE)).hexdigest()
+
+def registration(key):
+    """Resolve an ID only here. Keep old files in place for already attached viewers."""
+    name=validate(key)+".json"
+    path=workspace_dir()/name
+    try: return path,json.loads(path.read_text())
+    except FileNotFoundError: pass
+    legacy=ROOT/name
+    try: old=json.loads(legacy.read_text())
+    except FileNotFoundError: return path,None
+    if old["cwd"]==WORKSPACE: return legacy,old
+    return path,None
+
 def load(key):
-    path=ROOT/(validate(key)+".json")
-    try: return json.loads(path.read_text())
-    except FileNotFoundError: raise MissingSession("没有此会话 "+key) from None
+    _,item=registration(key)
+    if item is None: raise MissingSession("当前目录没有此会话 "+key)
+    return item
 
 def save(item):
-    path=ROOT/(validate(item["id"])+".json")
+    path,_=registration(item["id"])
+    path.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
     tmp=path.with_suffix(".tmp")
     # Discard the obsolete ownership flag as old registrations are updated.
     tmp.write_text(json.dumps({k:v for k,v in item.items() if k!="manual"},ensure_ascii=False))
     tmp.replace(path)
 
-def items():
-    entries=[]
-    for f in ROOT.glob("*.json"):
-        try: entries.append(json.loads(f.read_text()))
+def _records(paths):
+    for f in paths:
+        try: yield json.loads(f.read_text())
         except FileNotFoundError: continue  # Another view just removed an exited pane.
+
+def items():
+    folder=workspace_dir()
+    entries=list(_records(folder.glob("*.json")))
+    entries.extend(i for i in _records(ROOT.glob("*.json"))
+                   if i["cwd"]==WORKSPACE and not (folder/(i["id"]+".json")).exists())
     return sorted(entries,key=lambda x:-x["created"])
+
+def native_sessions():
+    """Only for native-ID conflicts and ambiguous history, never for routing commands."""
+    yield from _records(ROOT.glob("*.json"))
+    yield from _records((ROOT/"workspaces").glob("*/*.json"))
 
 def panes():
     fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status}"
@@ -92,8 +120,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
     if model and (kind=="opencode" or model.startswith("-")):
         raise Problem("请在原生界面选择模型")
     with locked():
-        old=items()
-        previous=next((i for i in old if i["id"]==key),None)
+        _,previous=registration(key)
         live=panes() if resume or replace_target else {}
         if replace_target is not None:
             if not previous or previous["target"]!=replace_target:
@@ -104,12 +131,15 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
             title=previous["title"]
         # On a case-insensitive volume, Desk and desk can name the same
         # registration. Check under the creation lock before starting a pane.
-        elif previous or (ROOT/(key+".json")).exists():
+        elif previous:
             raise Problem("ID 已使用，请打开原会话或换一个 ID")
         if resume:
-            for i in old:
+            # All workspaces share native histories and the instance creation lock.
+            for i in native_sessions():
                 if i["kind"]!=kind or i.get("native")!=resume: continue
                 if not live.get(i["target"],{"dead":True})["dead"]:
+                    if i.get("workspace",i["cwd"])!=WORKSPACE:
+                        raise Problem("这条原生历史已在其他目录打开")
                     raise Problem("该会话已打开 "+i["id"])
         target="hd-"+uuid.uuid4().hex
         argv=[kind]
@@ -120,7 +150,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
             native=str(uuid.uuid4())
             argv += ["--session-id",native]
         if model: argv+=["--model",model]
-        i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,created=time.time(),
+        i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,workspace=WORKSPACE,created=time.time(),
                auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
         # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
@@ -332,7 +362,7 @@ def record_submission(i,text,submitted,*,manual=False):
     if unlinked and i["kind"]!="claude":
         i["probe"]=[i["turn"][0],submitted]
         i["probe_end"]=time.time()
-        peers=unlinked_peers(i,items())
+        peers=unlinked_peers(i,native_sessions())
         if peers: i["probe_peers"]=sorted(peers)
     save(i)
 
@@ -455,16 +485,18 @@ def remove(key, *, confirmed_target=None, exited_target=None):
             if p and not p["dead"]:
                 check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
         if p: tm("kill-session","-t","="+i["target"])
-        (ROOT/(key+".json")).unlink()
-        clear_reads(key)
+        path,_=registration(i["id"])
+        clear_reads(i["id"])
+        path.unlink()
         return True
 
 def compact(s):
     return "\n".join(x.rstrip() for x in s.splitlines() if x.strip() and not re.fullmatch(r"[ ─━═╭╮╰╯│┃▔▀╹╌]+",x))
 
 def clear_reads(key):
-    (ROOT/(key+".last")).unlink(missing_ok=True)
-    for path in ROOT.glob(key+".last.*"):
+    file,_=registration(key)
+    file.with_suffix(".last").unlink(missing_ok=True)
+    for path in file.parent.glob(key+".last.*"):
         path.unlink(missing_ok=True)
 
 def observe(i,p,joined):
@@ -497,7 +529,8 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if not raw: s=compact(s)
         out=observe(i,p,joined)
         if delta:
-            path=ROOT/(key+".last"+("."+revision(reader) if reader else ""))
+            file,_=registration(i["id"])
+            path=file.with_suffix(".last"+("."+revision(reader) if reader else ""))
             old=path.read_text().splitlines() if path.exists() else []
             rows=s.splitlines()
             path.write_text(s)

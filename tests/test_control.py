@@ -80,7 +80,7 @@ class Control(unittest.TestCase):
         self.assertEqual(self.read("1\n3",delta=True,reader="b")["text"],"1\n3")
         self.assertFalse(self.read("1\n3",delta=True,reader="a")["changed"])
         e.switch_conversation(self.i)
-        self.assertFalse(list(self.home.glob("*.last*")))
+        self.assertFalse(list(e.workspace_dir().glob("*.last*")))
 
     def test_draft_can_hide_busy_without_a_completion(self):
         self.assertEqual(self.read("Esc to interrupt")["generation"],"busy")

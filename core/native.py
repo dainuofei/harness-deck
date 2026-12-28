@@ -3,8 +3,8 @@ import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from engine import (HOME, ROOT, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
-                    auto_title, compact, items, panes, unlinked_peers)
+from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
+                    auto_title, compact, native_sessions, panes, unlinked_peers)
 from preview import CONTROL
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
@@ -446,7 +446,7 @@ def identify(i):
         cur=load(i["id"])
         if cur["target"]!=i["target"]: return i
         if cur.get("probe")!=i["probe"] or cur["native"]!=i["native"]: return cur
-        others=[o for o in items() if o["target"]!=i["target"] and o["kind"]==i["kind"]]
+        others=[o for o in native_sessions() if o["target"]!=i["target"] and o["kind"]==i["kind"]]
         # A client may need time to record a key. Only allow that delay
         # when an unlinked sibling couldn't have submitted it instead.
         pending=unlinked_peers(i,others)

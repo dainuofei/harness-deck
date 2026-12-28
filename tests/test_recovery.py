@@ -137,7 +137,7 @@ class Recovery(unittest.TestCase):
                     pass
                 fingerprint, submitted = e.load("desk")["probe"]
                 self.assertEqual(fingerprint, e.revision("首条提交"))
-                self.assertNotIn("首条提交", (self.home / "desk.json").read_text())
+                self.assertNotIn("首条提交", (e.workspace_dir() / "desk.json").read_text())
                 browser = tui.Browser()
                 events.return_value = [("mine", submitted*1000+5), ("ambiguous", submitted*1000+6)]
                 browser.index()

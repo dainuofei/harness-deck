@@ -53,7 +53,7 @@ class Switching(unittest.TestCase):
 
     def test_same_welcome_after_clear_rejects_stale_input_and_clears_old_delta(self):
         before = e.screen_revision(self.item, "Welcome")
-        last = e.ROOT / "desk.last"
+        last = e.workspace_dir() / "desk.last"
         last.write_text("old transcript")
         with patch.object(e, "panes", return_value={"one": self.pane}), \
              patch.object(e, "claude_session", return_value=self.new), \
@@ -155,7 +155,7 @@ class Switching(unittest.TestCase):
              e.manual_submit(original):
             pass
         self.assertEqual(e.load("desk")["probe"][0], e.revision("新问题"))
-        self.assertNotIn("新问题", (e.ROOT / "desk.json").read_text())
+        self.assertNotIn("新问题", (e.workspace_dir() / "desk.json").read_text())
         e.save(dict(current, target="two"))
         with self.assertRaises(e.Problem), e.manual_submit(original):
             self.fail("must not send to a replacement")

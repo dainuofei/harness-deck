@@ -31,7 +31,7 @@ class Test(unittest.TestCase):
         e.save(self.i)
         self.assertEqual(e.wait(["desk"],timeout=3,until="READY")[0]["event"],"match")
     def tearDown(self):
-        if (e.ROOT/"desk.json").exists():
+        if (e.workspace_dir()/"desk.json").exists():
             e.remove("desk")
     def end_pane(self,command="exit 0"):
         e.tm("respawn-pane","-k","-t","="+self.target+":","/bin/sh","-c",command)
@@ -94,8 +94,8 @@ class Test(unittest.TestCase):
             key("C-d")
             until("New session")
             self.assertNotIn(self.target,e.panes())
-            self.assertFalse((e.ROOT/"desk.json").exists())
-            self.assertFalse((e.ROOT/"desk.last").exists())
+            self.assertFalse((e.workspace_dir()/"desk.json").exists())
+            self.assertFalse((e.workspace_dir()/"desk.last").exists())
 
     def test_auto_cleanup_requires_exact_target_and_clean_exit(self):
         self.assertFalse(e.remove("desk",exited_target=self.target))
@@ -190,7 +190,7 @@ class Test(unittest.TestCase):
                 self.assertEqual(tui.perform("open","desk"), e.load("desk"))
             self.assertEqual(launches,[("claude","--resume",self.i["native"],"--model","example")])
             self.assertNotIn(self.target,e.panes())
-            self.assertFalse((e.ROOT/"desk.last").exists())
+            self.assertFalse((e.workspace_dir()/"desk.last").exists())
             self.assertRaisesRegex(e.Problem,"已更换",tui.reopen,self.i,"")
             current=e.load("desk")
             self.assertRaisesRegex(e.Problem,"仍在运行",tui.reopen,current,"")
@@ -364,8 +364,8 @@ class Test(unittest.TestCase):
             key("Down","Enter")
             until("New session")
             self.assertNotIn(self.target,e.panes())
-            self.assertFalse((e.ROOT/"desk.json").exists())
-            self.assertFalse((e.ROOT/"desk.last").exists())
+            self.assertFalse((e.workspace_dir()/"desk.json").exists())
+            self.assertFalse((e.workspace_dir()/"desk.last").exists())
             key("C-c","C-c")
 
     def test_confirmed_close_with_viewer(self):
@@ -439,7 +439,7 @@ class Test(unittest.TestCase):
 
     def test_create_respects_registration_volume_case_sensitivity(self):
         # Never launch a real client, including on a case-sensitive volume.
-        alias=e.ROOT/"Desk.json"
+        alias=e.workspace_dir()/"Desk.json"
         with patch.object(e,"tm") as launch:
             if alias.exists():
                 with self.assertRaisesRegex(e.Problem,"ID 已使用"):
@@ -453,7 +453,7 @@ class Test(unittest.TestCase):
         self.assertEqual(set(e.panes()),{self.target})
 
     def test_legacy_manual_session(self):
-        (e.ROOT/"desk.json").write_text(json.dumps(dict(self.i,manual=True)))
+        (e.workspace_dir()/"desk.json").write_text(json.dumps(dict(self.i,manual=True)))
         self.assertNotIn("manual",e.listing()[0])
         self.assertNotEqual(e.wait(["desk"],timeout=0)[0]["event"],"manual")
         e.send("desk","usable")

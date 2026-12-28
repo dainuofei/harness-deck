@@ -105,7 +105,7 @@ class Linking(unittest.TestCase):
         with patch.object(native, "prompt_events", return_value=[("foreign",self.submitted*1000+125)]):
             self.assertEqual(self.identify(), "")
             self.item["probe_peers"] = ["B"]
-            (engine.ROOT / "other.json").unlink()
+            (engine.workspace_dir() / "other.json").unlink()
             self.assertEqual(self.identify(), "")
 
     def test_a_later_hd_followup_does_not_identify_a_manual_first_turn(self):
@@ -119,7 +119,7 @@ class Linking(unittest.TestCase):
                 ("from_B", self.submitted*1000+326)]):
             self.assertEqual(self.identify(), "")
             # B's registration can disappear while a history read is pending.
-            (engine.ROOT / "other.json").unlink()
+            (engine.workspace_dir() / "other.json").unlink()
             self.assertEqual(self.identify(), "")
 
     def test_a_peer_with_a_probe_is_still_unlinked_until_its_id_is_known(self):
