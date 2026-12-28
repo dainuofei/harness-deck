@@ -666,13 +666,13 @@ def verify_paste(i,original,field,text,queue,prior_state,intent=None):
                 or any(i.get(k)!=current.get(k) for k in ("turn","entered","screen_input"))
                 or (i.get("native") and current.get("native")!=i["native"])):
             raise Problem("原终端、焦点或任务已变")
-        state=status(current,p)
+        state,source=classify(current,p)
         if (state in ("attention","ended") or (state=="error" and prior_state!="error")
                 or (state=="busy" and not queue)
                 or (current["kind"]=="opencode" and native.opencode_pending(current,permission_first=True))):
             raise Problem("客户端状态变化或正在等待交互")
-        if intent in ("steer","queue") and state!="busy":
-            raise Problem("本轮已停止，未转为普通消息")
+        if intent in ("steer","queue") and (state,source)!=("busy","native"):
+            raise Problem("未能再次确认本轮正在生成，未转为普通消息")
         after=editor(current)
         if pasted_in_editor(field,after,text):
             # Keep any freshly published native identity.
@@ -778,6 +778,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
     if target is None: target=destination(initial)
     link_pending(initial)
     end=time.monotonic()+timeout
+    waiting=None
     while True:
         with locked(key):
             i=load(key)
@@ -811,15 +812,24 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if human is not None and i.get("human_input",0)!=human:
                 raise Problem("用户已操作，请重新 inspect。未输入")
-            if active and (state!="busy" or source!="native"):
+            if waiting and waiting!=(i.get("turn"),i.get("screen_input")):
+                raise Problem("等待原生状态期间任务或输入已变，请先 inspect。未输入")
+            if (active and not expected and state=="busy" and source=="submission"
+                    and i.get("turn") and time.monotonic()<end):
+                # Immediate follow-up: wait for the client's own busy signal.
+                # Release the input lock and revalidate the pane on each poll.
+                waiting=(i["turn"],i.get("screen_input"))
+            elif active and (state!="busy" or source!="native"):
                 raise Problem("未确认原生会话正在生成，未输入。空闲时请用 send")
+            else:
+                waiting=None
             if state=="attention" or (i["kind"]=="opencode" and i.get("native")
                                       and native.opencode_pending(i,permission_first=True)):
                 raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
-            ready=state!="starting" and p["paste"] and s.strip() and time.time()-i["created"]>2
+            ready=not waiting and state!="starting" and p["paste"] and s.strip() and time.time()-i["created"]>2
             if ready and i["kind"]=="agy" and p["x"]!=2 and not queue:
                 # Agy also moves its cursor away from column 2 during
                 # startup. An actual composer draft should fail immediately.
@@ -846,6 +856,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 submitted=time.time()
                 tm("send-keys","-c","","-t",p["pane"],*submit.split())
                 delivery["submitted"]=True
+                if active: delivery["delivery"]=intent+"_requested"
                 i.update(sent=time.time(),before=before,busy_seen=False)
                 record_submission(i,text,submitted)
                 if not text.lstrip().startswith("/") and task_id(i): delivery["task"]=task_id(i)
@@ -855,7 +866,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                         delivery.update(delivery="unknown",note="提交后回读失败，请核对现场，勿重复提交")
                 return before
         if time.monotonic()>=end: raise Problem("尚未发现可输入的终端，请先 read 检查。未发送")
-        time.sleep(.33)
+        time.sleep(.09 if waiting else .33)
 
 KEYS=("Space","Enter","Escape","Tab","BTab","Up","Down","Left","Right","BSpace","Home","End","PageUp","PageDown","C-c","C-u","C-l","C-r")
 

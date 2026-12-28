@@ -6,7 +6,10 @@ import preview
 RULE = re.compile(r"[─━═▔▀╹┃│╭╯╰╮ ]*")
 OPTION = re.compile(r"^\s*(?:[┃│]\s*)?([›❯>])?\s*(\d{1,3})[.)]\s+(.+?)\s*$")
 BOX = re.compile(r"^\[([ xX✓✔])\]\s*")
-WRITE_IN = re.compile(r"^(?:other|type (?:something else|your own answer)|write.in|其他|自定义)(?:\W.*)?$", re.I)
+# Only the trailing, client-supplied row opens the write-in editor.
+# Ordinary labels (even "Other" in a menu) are arbitrary user data.
+WRITE_IN = {"codex":"Other", "claude":"Type something else",
+            "opencode":"Type your own answer", "agy":"Write-in..."}
 APPROVAL = re.compile(
     r"(?i)^(?:permission (?:required|request)|do you (?:want to (?:allow|proceed)|trust)|"
     r"trust (?:the |this )?(?:directory|folder)|allow (?:once|always|this|execution)|"
@@ -266,6 +269,10 @@ def panel(info):
             boxes=[BOX.match(s) for s in opts]
             multi=menu=="question" and any(boxes)
             out=dict(view=menu,question=question,options=[BOX.sub("",s) for s in opts],first=nums[0],selected=selected,multi=multi)
+            if menu=="question" and out["options"][-1]==WRITE_IN.get(kind):
+                forms=info.get("_forms")
+                if not forms or ((nums[-1]-1,True) in forms and (nums[-1],False) not in forms):
+                    out["custom"]=nums[-1]
             if kind=="claude" and opts==["Submit answers","Cancel"] and "Submit" in clean[boundary]:
                 out.update(question="Submit",submit=True)
             if multi:

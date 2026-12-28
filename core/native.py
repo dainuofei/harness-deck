@@ -715,15 +715,20 @@ def opencode_requests(i, *, resource):
     rows=json.loads(out.stdout)["data"]
     return rows if isinstance(rows,list) else []
 
-def opencode_pending(i, *, permission_first=False):
+def opencode_pending(i, *, permission_first=False, forms=None):
     """Scope a native signal to this conversation, never a different tab."""
     if not i.get("native"): return None
     resources=("permission","form") if permission_first else ("form","permission")
     for resource in resources:
         try:
             rows=opencode_requests(i,resource=resource)
-            ids=sorted(str(row.get("id","")) for row in rows
-                       if isinstance(row,dict) and row.get("sessionID")==i["native"])
+            current=[row for row in rows if isinstance(row,dict) and row.get("sessionID")==i["native"]]
+            ids=sorted(str(row.get("id","")) for row in current)
+            if resource=="form" and forms is not None:
+                for row in current:
+                    for field in row.get("fields") or []:
+                        if isinstance(field,dict) and isinstance(field.get("options"),list):
+                            forms.append((len(field["options"]),field.get("custom") is True))
             if ids: return resource,ids
         except (Problem,OSError,subprocess.SubprocessError,ValueError,TypeError,KeyError):
             continue

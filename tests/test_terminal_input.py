@@ -91,6 +91,8 @@ class Signals(unittest.TestCase):
                   text="  ┃  Questions\n  ┃  城市\n  ┃  1. 杭州\n  ┃  2. Type your own answer\n  ┃  enter submit  esc close",
                   styles=[(2,5,"dim"), (2,8,"plain"), (3,5,"accent"), (3,8,"dim")],
                   cursor=dict(visible=True, x=8, y=3))
+        self.assertEqual(surface.panel(form)["custom"],2)
+        self.assertNotIn("custom",surface.panel(dict(form,_forms=[(2,False)])))
         self.assertEqual(surface.panel(form)["selected"],2)
         form["cursor"]["x"]+=1
         self.assertIsNone(surface.panel(form)["selected"])
@@ -189,7 +191,7 @@ class Terminals(unittest.TestCase):
                 target="hd-"+kind
                 labels=["PDF","CSV"] if j%2 else ["CSV","PDF"]
                 question=["形式を選ぶ","Welche Datei","选择格式","Formato"][j]
-                if kind=="agy": question,labels="Question 1/1: Formato",["CSV","PDF"]
+                if kind=="agy": question,labels="Question 1/1: Formato",["CSV","Other cities","Write-in..."]
                 tm("new-session","-d","-s",target,"-x","80","-y","20",
                    sys.executable,"-c",FAKE,question,*labels)
                 item=dict(id=kind,kind=kind,target=target,created=time.time()-10,cwd=str(home),native="")
@@ -236,7 +238,9 @@ class Terminals(unittest.TestCase):
             k=row["id"]
             self.assertFalse(row["cursor"]["visible"])
             if k=="agy":
-                self.assertIn("ok PDF",hd("choose",k,"PDF")["text"])
+                form=next(r for r in hd("inspect") if r["id"]==k)
+                self.assertEqual((form["custom"],form["options"][1]),(3,"Other cities"))
+                self.assertIn("ok Other cities",hd("choose",k,"Other cities")["text"])
                 continue
             selected=next(y for y, _, sgr in row["styles"] if sgr=="7")
             if row["text"].splitlines()[selected]!="PDF":

@@ -140,8 +140,9 @@ def _snapshot(key, initial, *, details=False):
     if _scope(initial) != _scope(item):
         raise SnapshotChanged("窗口、对话或任务已更换，请重新读屏")
     request = None
+    forms = []
     if item["kind"] == "opencode" and not pane.get("unresolved"):
-        request = native.opencode_pending(item, permission_first=True)
+        request = native.opencode_pending(item, permission_first=True, forms=forms)
     if request:
         state, source = "attention", "native"
     else:
@@ -171,7 +172,7 @@ def _snapshot(key, initial, *, details=False):
         # A key consumes a revision even if it was ignored. Feedback must
         # compare actual terminal cells independently of that input counter.
         info.update(_paint=e.revision(repr((position,grid,info["rows"],info["cols"]))),
-                    _turn=pane.get("codex_turn"),_item=item)
+                    _turn=pane.get("codex_turn"),_item=item,_forms=forms)
     return item, info, raw
 
 

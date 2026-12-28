@@ -99,6 +99,8 @@ def remember(r,name=None,**extra):
 
 
 def digest(r, detail=True):
+    # A batch must be actionable without a second, potentially stale read.
+    detail=detail or r["view"] in ("question","approval","menu","attention","commands")
     out={k:v for k,v in r.items() if not k.startswith("_") and k not in (
         "styles","text","cursor","pane","bracketed","mouse","sgr_mouse","appkeys","alternate","unresolved","cols","rows")}
     i=r["_item"]
@@ -394,7 +396,7 @@ def mark_choices(r,numbers,mark):
         if n in checked: continue
         r=move(r,n)
         toggle="Enter" if r["kind"]=="opencode" else "Space"
-        if surface.WRITE_IN.match(r["options"][n-r["first"]]) or not re.search(toggle+" (?:to )?toggle",r["text"],re.I):
+        if n==r.get("custom") or not re.search(toggle+" (?:to )?toggle",r["text"],re.I):
             stop(r,"无法核对多选快捷键")
         after=step(r,toggle)
         checked.add(n)
@@ -424,16 +426,15 @@ def choose(key,values,expected=None,*,mark=False,write=False):
         stop(r,"未识别到可操作的选项")
     if write:
         if r["view"]!="question": stop(r,"当前不是普通提问")
-        matched=[i for i,s in enumerate(r["options"],r["first"]) if surface.WRITE_IN.match(s)]
-        if len(matched)!=1: stop(r,"没有唯一的自由回答入口")
-        return write_in(move(r,matched[0]),values[0])
+        if not r.get("custom"): stop(r,"没有确认自由回答入口")
+        return write_in(move(r,r["custom"]),values[0])
     if len(values)!=1 and not r.get("multi"):
         stop(r,"本题未确认允许多选")
     numbers=[choice(r,v) for v in values]
     if len(set(numbers))!=len(numbers): stop(r,"选项重复")
     r=mark_choices(r,numbers,mark) if r.get("multi") else move(r,numbers[0])
     if mark: return response(r,feedback="selected")
-    if r.get("options") and not r.get("multi") and surface.WRITE_IN.match(r["options"][r["selected"]-r["first"]]):
+    if r.get("custom") and r.get("selected")==r["custom"] and not r.get("multi"):
         stop(r,"这是自由回答入口，请用 answer")
     confirm="Enter"
     if r["kind"]=="claude" and "s to use this session only" in r["text"]:
@@ -598,13 +599,12 @@ def interrupt(key,expected=None):
 
 
 def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
-    delivery=dict(meta or {})
+    delivery=dict(meta or {},submitted=False)
     try:
         saved=load_memory(key).get("observed",{})
         target=e.destination(initial)
         if not expected and saved and (saved["target"]!=target or saved["human"]!=initial.get("human_input")):
             raise Problem("目标或人工输入已变化，请先 inspect")
-        if intent in ("steer","queue"): delivery["delivery"]=intent+"_requested"
         before=e.send(key,text,expected=expected,queue=legacy,target=target,intent=intent,
                       human=initial.get("human_input",0),delivery=delivery)
     except ERRORS as exc:
