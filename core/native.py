@@ -4,7 +4,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
-                    auto_title, compact, native_sessions, panes, unlinked_peers)
+                    auto_title, compact, native_sessions, owner, panes, unlinked_peers)
 from preview import CONTROL
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
@@ -329,7 +329,7 @@ def welcome_screen(i):
 def timely_ids(events, start):
     return {uid for uid,t in events if uid and isinstance(t,(int,float)) and start<=t<=start+1000}
 
-def distinct_peers(pending, others, found):
+def distinct_peers(pending, others, found, workspace):
     """Several independent tasks can be submitted before the first result read."""
     peers={o["target"]:o for o in others}
     reserved=found | {o["native"] for o in others}
@@ -337,7 +337,8 @@ def distinct_peers(pending, others, found):
         peer=peers.get(target)
         if not peer: return False
         if not peer.get("probe"):
-            if not welcome_screen(peer): return False
+            # The other project may share this native history, but never inspect its pane.
+            if owner(peer)!=workspace or not welcome_screen(peer): return False
             continue
         # Do not recursively bind the peer. Its own timed record must
         # explain a different conversation, independent of read order.
@@ -456,8 +457,11 @@ def identify(i):
         pending.update(set(i.get("probe_peers",()))-resolved)
         if pending and len(found)==1:
             end=int(i.get("probe_end",ts)*1000)
-            if (not any(uid in found and start<=t<=end for uid,t in events)
-                    and not distinct_peers(pending,others,found)):
+            immediate=any(uid in found and start<=t<=end for uid,t in events)
+            # Two workspaces can launch into the same cwd. Timing alone must
+            # not attribute the other project's first message to this one.
+            shared=any(o["target"] in pending and owner(o)!=owner(i) for o in others)
+            if (shared or not immediate) and not distinct_peers(pending,others,found,owner(i)):
                 found.clear()
         occupied=any(o["native"] in found or (o["cwd"]==i["cwd"] and o.get("probe") and
                      o["probe"][0]==fingerprint and abs(o["probe"][1]-ts)<6) for o in others)

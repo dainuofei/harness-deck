@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -104,6 +105,34 @@ class Workspaces(unittest.TestCase):
         self.hd(self.a, "close", "worker", "--yes")
         self.assertTrue(self.hd(self.b, "new", "codex", "local", "--resume", "native-id")["created"])
 
+    def test_two_open_lists_keep_their_own_preview(self):
+        outer = [self.tm[0], "-L", self.env["HDECK_INSTANCE"] + "-ui", "-f", "/dev/null"]
+        self.addCleanup(subprocess.run, [*outer, "kill-server"], capture_output=True)
+        def run(*args):
+            return subprocess.check_output([*outer, *args], env=self.env, text=True)
+        def wait(name, expected, excluded):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                screen = run("capture-pane", "-p", "-t", name)
+                self.assertNotIn(excluded, screen)
+                if expected in screen:
+                    return
+                time.sleep(.06)
+            self.fail(screen)
+        for name, folder in (("alpha", self.a), ("beta", self.b)):
+            self.hd(folder, "new", "opencode", "review", "--title", name)
+            run("new-session", "-d", "-s", name, "-c", folder, "-x", "115", "-y", "33",
+                "env", "-u", "TMUX", "-u", "TMUX_PANE", "TERM=xterm-256color", CORE / "hdeck")
+        wait("alpha", "READY one", "beta")
+        wait("beta", "READY 子目录", "alpha")
+        run("send-keys", "-t", "alpha", "d")
+        wait("alpha", "End alpha?", "beta")
+        run("send-keys", "-t", "alpha", "Down", "Enter")
+        wait("alpha", "New session", "beta")
+        wait("beta", "READY 子目录", "alpha")
+        self.assertEqual(self.hd(self.a, "list"), [])
+        self.assertEqual(self.hd(self.b, "list")[0]["title"], "beta")
+
     def test_old_live_session_stays_in_place_with_its_cache(self):
         self.hd(self.a, "new", "opencode", "review")
         self.hd(self.a, "wait", "review", "--until", "READY", "--timeout", "4")
@@ -119,6 +148,7 @@ class Workspaces(unittest.TestCase):
         self.assertEqual(self.hd(self.b, "list"), [])
         self.hd(self.b, "close", "review", "--yes", status=2)
         self.hd(self.b, "new", "opencode", "review")
+        self.hd(self.b, "wait", "review", "--until", "READY", "--timeout", "4")
         self.assertTrue(self.hd(self.b, "read", "review", "--delta")["changed"])
         self.assertFalse(self.hd(self.alias, "read", "review", "--delta")["changed"])
         self.assertFalse(self.hd(self.a, "read", "review", "--delta", "--reader", "main")["changed"])

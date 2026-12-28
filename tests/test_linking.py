@@ -162,6 +162,25 @@ class Linking(unittest.TestCase):
                 (row["target"].lower(), stamp)]):
             self.assertEqual(self.identify(), "a")
 
+    def test_shared_worker_directory_does_not_allow_reading_another_projects_pane(self):
+        self.item["workspace"] = engine.WORKSPACE
+        other = dict(self.item, target="B", workspace=str(native.HOME / "other"))
+        del other["probe"]
+        with patch.object(engine, "WORKSPACE", other["workspace"]):
+            engine.save(other)
+        for delay in (1, 50):
+            with patch.object(native, "prompt_events", return_value=[("ambiguous", self.submitted*1000+delay)]):
+                self.assertEqual(self.identify(), "")
+                self.screen.assert_not_called()
+        self.assertEqual(engine.items(), [self.item])
+        other["probe"] = [engine.revision("另一个问题"), self.submitted]
+        with patch.object(engine, "WORKSPACE", other["workspace"]):
+            engine.save(other)
+        with patch.object(native, "prompt_events", side_effect=lambda row: [
+                (row["target"]+"-answer", self.submitted*1000+50)]):
+            self.assertEqual(self.identify(), "A-answer")
+            self.screen.assert_not_called()
+
     def test_an_unused_welcome_screen_does_not_hide_the_other_reply(self):
         for kind,screen in (
             ("codex", ">_ OpenAI Codex\nTo get started, describe a task or try one of these commands:\n"

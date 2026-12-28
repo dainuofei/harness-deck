@@ -50,7 +50,7 @@ def validate(key):
 def workspace_dir():
     return ROOT/"workspaces"/hashlib.sha256(os.fsencode(WORKSPACE)).hexdigest()
 
-def registration(key):
+def registration(key, *, missing_ok=False):
     """Resolve an ID only here. Keep old files in place for already attached viewers."""
     name=validate(key)+".json"
     path=workspace_dir()/name
@@ -58,18 +58,21 @@ def registration(key):
     except FileNotFoundError: pass
     legacy=ROOT/name
     try: old=json.loads(legacy.read_text())
-    except FileNotFoundError: return path,None
-    if old["cwd"]==WORKSPACE: return legacy,old
-    return path,None
+    except FileNotFoundError: old=None
+    if old and owner(old)==WORKSPACE: return legacy,old
+    if missing_ok: return path,None
+    raise MissingSession("当前目录没有此会话 "+key)
+
+def owner(item):
+    # Old flat registrations predate --cwd being separate from the owning directory.
+    return item.get("workspace") or item["cwd"]
 
 def load(key):
-    _,item=registration(key)
-    if item is None: raise MissingSession("当前目录没有此会话 "+key)
-    return item
+    return registration(key)[1]
 
 def save(item):
-    path,_=registration(item["id"])
-    path.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
+    path,previous=registration(item["id"],missing_ok=True)
+    if previous is None: path.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
     tmp=path.with_suffix(".tmp")
     # Discard the obsolete ownership flag as old registrations are updated.
     tmp.write_text(json.dumps({k:v for k,v in item.items() if k!="manual"},ensure_ascii=False))
@@ -84,7 +87,7 @@ def items():
     folder=workspace_dir()
     entries=list(_records(folder.glob("*.json")))
     entries.extend(i for i in _records(ROOT.glob("*.json"))
-                   if i["cwd"]==WORKSPACE and not (folder/(i["id"]+".json")).exists())
+                   if owner(i)==WORKSPACE and not (folder/(i["id"]+".json")).exists())
     return sorted(entries,key=lambda x:-x["created"])
 
 def native_sessions():
@@ -120,7 +123,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
     if model and (kind=="opencode" or model.startswith("-")):
         raise Problem("请在原生界面选择模型")
     with locked():
-        _,previous=registration(key)
+        path,previous=registration(key,missing_ok=True)
         live=panes() if resume or replace_target else {}
         if replace_target is not None:
             if not previous or previous["target"]!=replace_target:
@@ -138,7 +141,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
             for i in native_sessions():
                 if i["kind"]!=kind or i.get("native")!=resume: continue
                 if not live.get(i["target"],{"dead":True})["dead"]:
-                    if i.get("workspace",i["cwd"])!=WORKSPACE:
+                    if owner(i)!=WORKSPACE:
                         raise Problem("这条原生历史已在其他目录打开")
                     raise Problem("该会话已打开 "+i["id"])
         target="hd-"+uuid.uuid4().hex
@@ -165,7 +168,7 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         if replace_target is not None:
             # A fresh target keeps old views and pending close confirmations
             # from acting on the replacement. Retire the dead pane only now.
-            clear_reads(key)
+            clear_reads(path)
             if replace_target in live:
                 tm("kill-session","-t","="+replace_target,check=False)
     return i
@@ -221,7 +224,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
     if selecting or forked_at is not None: i["selecting"]=i["native"]
     if forked_at is not None: i["forked_at"]=forked_at
     i.update(native=ident,conversation=uuid.uuid4().hex)
-    clear_reads(i["id"])
+    clear_reads(registration(i["id"])[0])
     save(i)
 
 def claude_session(i,p):
@@ -471,7 +474,7 @@ def press(key,keys,expected=None):
 def remove(key, *, confirmed_target=None, exited_target=None):
     """Check the displayed conversation or the exact exited terminal under the removal lock."""
     with locked():
-        try: i=load(key)
+        try: path,i=registration(key)
         except MissingSession:
             if exited_target is not None: return False
             raise
@@ -485,18 +488,16 @@ def remove(key, *, confirmed_target=None, exited_target=None):
             if p and not p["dead"]:
                 check_destination(refresh_session(i,p,under_lock=True),confirmed_target)
         if p: tm("kill-session","-t","="+i["target"])
-        path,_=registration(i["id"])
-        clear_reads(i["id"])
         path.unlink()
+        clear_reads(path.with_name(i["id"]+".json"))
         return True
 
 def compact(s):
     return "\n".join(x.rstrip() for x in s.splitlines() if x.strip() and not re.fullmatch(r"[ ─━═╭╮╰╯│┃▔▀╹╌]+",x))
 
-def clear_reads(key):
-    file,_=registration(key)
+def clear_reads(file):
     file.with_suffix(".last").unlink(missing_ok=True)
-    for path in file.parent.glob(key+".last.*"):
+    for path in file.parent.glob(file.stem+".last.*"):
         path.unlink(missing_ok=True)
 
 def observe(i,p,joined):
@@ -519,7 +520,7 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if not delta: raise Problem("--reader 需与 --delta 一起使用")
         validate(reader)
     with locked():
-        i=load(key)
+        file,i=registration(key)
         p=getpane(i,allow_dead=True)
         refresh_session(i,p,under_lock=True)
         screen,joined=screen_pair(i)
@@ -529,8 +530,7 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if not raw: s=compact(s)
         out=observe(i,p,joined)
         if delta:
-            file,_=registration(i["id"])
-            path=file.with_suffix(".last"+("."+revision(reader) if reader else ""))
+            path=file.with_name(i["id"]+".last"+("."+revision(reader) if reader else ""))
             old=path.read_text().splitlines() if path.exists() else []
             rows=s.splitlines()
             path.write_text(s)
