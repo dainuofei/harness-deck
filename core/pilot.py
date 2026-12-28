@@ -74,15 +74,26 @@ def capture(key):
 
 def receipt(r):
     i=r["_item"]
-    return dict(rev=r["rev"],scope=r["scope"],target=e.destination(i),paint=r["_paint"],state=r["state"],
+    panel=None
+    if r["kind"]=="opencode" and r.get("request")=="form" and r.get("selected"):
+        # The activity bar above OpenCode's form may redraw after the question.
+        # Pin the complete form (including descriptions, colours and footer),
+        # native request, cursor mode and selection, not the old transcript.
+        lines=r["text"].split("\n")
+        start=max((j for j,line in enumerate(lines) if surface.content(line)=="Questions"),default=-1)
+        if start>=0:
+            panel=e.revision(repr((r["pane"],r["cols"],r["rows"],start,lines[start:],
+                                   [s for s in r["styles"] if s[0]>=start],r["selected"],
+                                   r["cursor"] if r["cursor"]["visible"] else False)))
+    return dict(rev=r["rev"],scope=r["scope"],target=e.destination(i),paint=r["_paint"],state=r["state"],panel=panel,entered=i.get("entered"),
                 human=i.get("human_input"),epoch=i.get("screen_input"))
 
 
-def remember(r,name=None):
+def remember(r,name=None,**extra):
     with e.locked(r["id"]):
         i=e.load(r["id"])
         if e.destination(i)==e.destination(r["_item"]) and i.get("screen_input")==r["_item"].get("screen_input"):
-            save_memory(r["id"],name,observed=receipt(r))
+            save_memory(r["id"],name,observed=receipt(r),**extra)
 
 
 def digest(r, detail=True):
@@ -172,6 +183,9 @@ def settle(old, timeout=1.0):
         time.sleep(.055)
         r=capture(old["id"])
         if not same_owner(old,r): return r,"interrupted"
+        if (old["view"]=="question" and r["view"]=="attention" and time.monotonic()<end):
+            # The form can disappear before its native waiting flag clears.
+            continue
         if r["_paint"]!=old["_paint"]:
             if previous==r["_paint"] or time.monotonic()>=end: return r,"redrawn"
         elif time.monotonic()>=end:
@@ -183,6 +197,7 @@ def begin(key,expected=None,*,seen=False):
     r=frame(key)
     if expected and expected!=r["rev"]:
         raise Problem("目标、状态或画面已变，请重新 inspect。未输入")
+    r["_strict"]=bool(expected)
     if not expected:
         saved=load_memory(key).get("observed")
         # A slash command briefly sets the submission barrier even when
@@ -190,6 +205,8 @@ def begin(key,expected=None,*,seen=False):
         seen_now=receipt(r)
         if saved and saved.get("state")=="starting" and r["state"]=="idle" and r["view"]=="menu":
             saved=dict(saved,state=r["state"],rev=r["rev"])
+        if seen and saved and saved.get("panel") and saved["panel"]==seen_now["panel"]:
+            saved=dict(saved,paint=seen_now["paint"],rev=seen_now["rev"])
         if saved and saved!=seen_now:
             raise Problem("上次观察后窗口、人工输入或画面已变化，请重新 inspect。未输入")
         if not saved and seen:
@@ -202,8 +219,18 @@ def response(r, **meta):
     return dict(digest(r),**meta)
 
 
+def form_input(r,**action):
+    previous=receipt(r)
+    def same_form(item,info,raw):
+        fresh=dict(info,_item=item,_paint="",**controls._render(raw))
+        fresh.update(surface.panel(fresh))
+        return dict(previous,paint="",rev=info["rev"])==receipt(fresh)
+    guard=same_form if previous["panel"] and not r.get("_strict") else None
+    return controls.act(r["id"],r["rev"],same_form=guard,**action)
+
+
 def act(r, **action):
-    controls.act(r["id"],r["rev"],**action)
+    form_input(r,**action)
     return settle(r)
 
 
@@ -222,6 +249,17 @@ def operate(key,expected=None,**action):
 def feedback(old,result):
     try:
         r,change=settle(old)
+        if (old["view"]=="question" and change=="redrawn" and r["view"]=="attention"
+                and r.get("request")=="form" and r["scope"]==old["scope"] and r["cursor"]["visible"]):
+            # Codex removes an answered panel before publishing its input.
+            # A different request/input or any visible panel always wins.
+            remember(r,answered=dict(scope=r["scope"],epoch=r["_item"].get("screen_input"),at=time.time()))
+            out=digest(r,False)
+            out.update(next="wait --any",text="已离开问题，等待客户端更新",feedback=change,**result)
+            return out
+        if old["view"]=="question" and r["view"]=="terminal" and r["state"]=="busy":
+            remember(r)
+            return dict(digest(r,False),feedback=change,**result)
         return response(r,feedback=change,**{k:v for k,v in result.items() if k!="id"})
     except ERRORS as exc:
         return dict(result,feedback="unknown",note=f"已投递，回读失败。{exc}。请检查现场，勿重复发送")
@@ -298,7 +336,7 @@ def write_in(r,text):
     if (after.get("question")!=r.get("question") or after["view"]!="question"
             or not after["cursor"]["visible"] or value(after)!=text):
         stop(after,"未核对到完整回答，未提交",pasted=True,submitted=False)
-    return feedback(after,controls.act(r["id"],after["rev"],keys=["Enter"]))
+    return feedback(after,form_input(after,keys=["Enter"]))
 
 
 def step(r,key):
@@ -359,10 +397,10 @@ def choose(key,values,expected=None,*,mark=False,write=False):
     confirm="Enter"
     if r["kind"]=="claude" and "s to use this session only" in r["text"]:
         confirm="s"
-    return feedback(r,controls.act(key,r["rev"],keys=[confirm]))
+    return feedback(r,form_input(r,keys=[confirm]))
 
 
-def event(r, stall, name):
+def event(r, stall, name, *, immediate=False):
     """Deliver each state transition once per reader. Navigation isn't a new question."""
     i=r["_item"]
     key=r["id"]
@@ -375,7 +413,8 @@ def event(r, stall, name):
         if (e.destination(current)!=e.destination(i) or current.get("screen_input")!=i.get("screen_input")
                 or current.get("turn")!=i.get("turn")):
             return None
-        past=load_memory(key,name).get("events",{})
+        memory_data=load_memory(key,name)
+        past=memory_data.get("events",{})
         rec=dict(past)
         rec["human"]=i.get("human_input")
         if r["_paint"]!=past.get("paint") or past.get("turn")!=turn:
@@ -396,6 +435,15 @@ def event(r, stall, name):
         elif active and stall and now-rec.get("since",now)>=stall:
             cause="stalled"
             tag=rec["since"]
+        if cause=="attention":
+            answered=memory_data.get("answered",{})
+            if (answered.get("scope")==r["scope"] and answered.get("epoch")==i.get("screen_input")
+                    and r.get("request")=="form" and r["cursor"]["visible"] and now-answered["at"]<8):
+                cause=None
+            if not rec.get("attention_since"): rec["attention_since"]=now
+            if not immediate and now-rec["attention_since"]<.7: cause=None
+        else:
+            rec.pop("attention_since",None)
         token=e.revision(json.dumps([turn,cause,tag]))
         if cause=="idle" and past.get("completed")==turn:
             cause=None
@@ -426,7 +474,7 @@ def wait(keys,timeout,stall,name=None):
             r=capture(k)
             if r["_item"]["target"]!=targets[k]:
                 return dict(id=k,event="replaced")
-            return event(r,stall,name)
+            return event(r,stall,name,immediate=timeout==0)
         except e.MissingSession:
             return dict(id=k,event="removed")
     while True:
