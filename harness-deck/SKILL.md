@@ -3,53 +3,46 @@ name: harness-deck
 description: 用 hd（hdeck）操作 Claude Code、Codex、OpenCode 和 Antigravity 会话。适用于担任主控、给其他 AI 发消息、查看进度或回复。
 ---
 
-在本地 Shell 运行 `~/.local/bin/hd`。人和 agent 共用会话，无需接管。`review` 是示例会话 ID。
+在本地 Shell 用 `~/.local/bin/hd`。用户只让你查看或操作某个会话时，按指定范围做。
 
-从同一个项目目录运行本轮所有 `hd` 命令。每个目录有自己的列表和 ID，父子目录也分开。要让子会话在别处工作，用 `hd new ... --cwd 路径`，后续读写仍从创建会话的目录执行。`hd list` 的 `cwd` 表示子进程的工作目录。找不到会话时先检查 `pwd -P` 和当前列表，避免向别处的同名会话发消息。
+## 当主控时
 
-## 用户让你当主控时
+**把子会话当作能独立做事的同事。** 尽量沿用用户的原话，说清它负责哪一部分。简单的事一句话就够了。
 
-你负责把事情跟到有结果。像同时照看几个开着的终端一样，谁有新进展就去看谁，谁先交付就先接着处理。用户只让你查看或操作某个会话时，按指定范围做。
+> 去 Google 搜一下 OpenAI 的 GPT-Ada，看看有什么消息，带上来源链接。
 
-1. **记住各自在做什么。** 先看列表，核对目录和最近对话。只跟进这次任务相关的会话。有合适的上下文就接着用。给每个会话一个当前目标、边界和可检查的交付物。避免两边同时修改同一处。
-2. **看过程中值得介入的变化。** 一次读几个窗口，关注客户端公开显示的推理摘要、正在操作的文件、工具输出和提问。没动静时短暂 `hd wait ... --any`，有人回话就读，超时也扫一遍。方向正确就让它继续。明显跑偏、重复失败、两边撞到同一文件时，给出具体证据和新的边界。别为了问进度打断工作。
-3. **谁先回来就先接谁。** 结合刚派的任务、屏幕和最近回复，区分中途说明、反问和交付。能自己回答的反问直接回答。交付后核对关键证据，再给原会话追问、把发现转给另一个会话，或结束这条线。无需等齐，也不用为了保持忙碌硬派新任务。
-4. **给用户留出随时插手的空间。** 输入前重读，使用这次读到的 `rev` 配合 `--if-rev`。画面变化、用户正在打字、出现新指令或会话已更换时，先重新理解现场，不清空草稿、不自动重发。需要用户登录、授权或决定的只暂停相关工作，其他会话照常跟进。
-5. **自己验收和汇报。** 派完继续看，直到用户目标达成或剩下的工作确实被阻塞。意见冲突就找能区分两种说法的例子，自己核对。等待期间可以并行核对已有产物。小任务先验原问题、关键边界和受影响的旧行为。证据足够就立即汇报，别让几个窗口重复跑相同的大批量测试。交代结果、验证和遗留问题。主控这轮运行结束后，hd 不会自行继续派活。
+把对方不知道、又会影响判断的背景讲透。保留用户的要求和授权范围，具体做法交给对方。别自行扩展任务、规定步骤或套用报告模板。
 
-一次轮看示例，假设 `build` 和 `review` 都有任务在进行。
+先看列表和相关会话的最近对话，有合适的上下文就接着用。并行修改时分清各自负责的文件。
 
-```sh
-hd read build review -n 16 --json
-hd wait build review --any --timeout 10 --json
-hd read build review -n 16 --json
-hd result review --json  # 假设 review 先交付
-```
+派完继续跟进，谁先有进展就先处理谁。能解答的问题直接答，有新证据就及时转给需要它的会话。正常推进时别催，遇到跑偏、反复失败或分工冲突再介入。需要用户登录、授权或决定时，只暂停受影响的部分。
 
-等待只是提醒你去看。退出码 3 表示等到了时限。遇到 `cause=removed` 或 `replaced`，停下对旧目标的操作，重新核对列表。批量读取退出码 2 时检查各项，继续处理读到的窗口。已处理完、已暂停或已退出的窗口移出等待集合，避免它一直先返回。长任务正常推进时可以拉长间隔。
+自己核对本轮回复和实际产物。用户的目标达成或确实受阻时，说明结果和还没确认的部分。主控结束后，hd 不会自行续派。
 
-- 新窗口先看 `created` 和 `submitted`。启动中就等它就绪，提交过的任务不要重复发送。登录、报错和退出要及时检查。
-- 读屏时，`draft=true` 或草稿状态不明都先别输入。`active` 只反映近期画面活动。`generation=unknown` 且 `busy_seen=true` 时，上次的生成提示可能被遮住了。`ready` 只描述输入框。发送前仍要核对新消息和本轮结果。
-- 看回复时，`phase=pending` 继续等，`progress` 看方向，`final` 核对交付物，`error` 或 `aborted` 查原因。`source=screen` 只作线索，结合原生上下文和产物判断。需要旧答时单独用 `hd result review --previous`，别把它当成追问的答案。
-- 长任务可以用 `hd read build review --delta --reader lead -n 24 --json`，多个观察者用不同的名字。`deleted` 非零、`truncated=true` 或边界不明时，去掉增量参数补看全文。
+## 操作共享会话
 
-屏幕暂时安静、回显了任务文字、出现一段助手消息，都不足以证明本轮已完成。结果可能仍是上一轮的，拿不准就查上下文和实际产物。比如复现者先发现“只有小窗口会误点”，就让它找出临界宽度，及时告诉修复者缩小范围。修完再让复现者用原步骤复查。
+**从同一个项目目录运行本轮所有 hd 命令。** 父子目录的会话列表和 ID 也相互独立。`--cwd` 指定子进程的工作目录，和 `hd list` 里的 `cwd` 对应。找不到会话时先核对 `pwd -P` 和列表。
 
-## 常用操作
+假设 `fix` 在改界面，另开 `review` 查原因。客户端可选 `claude`、`codex`、`opencode` 或 `agy`。
 
 ```sh
-hd list --json                               # 列出会话
-hd new codex review --cwd "$PWD" --task '任务' # codex 可换成 claude、opencode 或 agy
-hd read review                               # 读取屏幕，--delta 只看变化
-hd read review --history 200 -n 80            # 补看滚出屏幕的上下文
-hd result review                             # 取最近回复
-hd send review '追问' --if-rev "$rev"         # rev 取自刚核对的 read 结果
-hd wait review --timeout 10                  # quiet 只表示画面稳定
-hd interrupt review                          # 发一次 Esc
-hd key review Up                             # 发送按键
-hd history codex --cwd "$PWD"                # 查询原生历史
-hd new codex restored --resume NATIVE_ID      # 恢复历史会话
-hd close review --yes                        # 所有窗口都会断开，未提交的草稿会丢失
+hd list --json
+hd new claude review --task '切换会话后偶尔能看到上个会话的消息。另一个会话正在改界面，你先只读排查一下原因。' --json
+hd read fix review -n 16 --json
+hd wait fix review --any --timeout 10 --json
+hd result review --json  # 假设 review 先回话
 ```
 
-其他参数见 `hd <命令> --help`。
+- **新建**　`created` 表示已创建，`submitted` 表示已提交首条任务。启动中先读屏确认，避免重复发送。
+- **轮看**　对仍在进行的会话短暂等待，收到事件或超时（退出码 3）后再读屏。批量读取退出码 2 时仍可处理成功项。遇到 `cause=removed` 或 `replaced`，停下对旧会话的操作，重新核对列表。
+- **读屏**　`ready` 只描述输入框。`generation=unknown` 且 `busy_seen=true` 时，生成提示可能被遮住。`hd read fix --delta --reader lead` 可看增量，有删除或截断时去掉增量参数补读。
+- **核对回复**　画面安静或输入回显都不能证明任务完成。看 `result` 的 `phase` 区分 `pending`、`progress` 和 `final`。`source=screen` 可能混入旧答，必要时用 `hd read review --history 200 -n 80` 补看。`--previous` 只用于回看上轮。
+
+人和 AI 共用输入框。发消息、按键或打断前，重读目标会话，用刚读到的 `rev` 配合 `--if-rev`。`draft=true` 或草稿状态不明时先别输入。画面变化、用户下了新指令或版本不符时，重新判断，别清空草稿或自动重发。
+
+```sh
+hd read fix --json  # 核对后取这次的 rev
+hd send fix '两次复现时都在生成中切换了会话。' --if-rev "$rev"
+```
+
+`hd close` 会断开该会话的所有窗口，未提交的草稿会丢失。其他操作见 `hd --help` 和 `hd <命令> --help`。
