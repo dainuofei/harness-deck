@@ -18,6 +18,7 @@ sys.path.insert(0, str(CORE))
 import controls
 import engine as e
 import native
+import surface
 
 
 class Signals(unittest.TestCase):
@@ -86,6 +87,13 @@ class Signals(unittest.TestCase):
                 patch.object(native, "opencode_pending", return_value=("form", ["x"])):
             result, = e.wait(["a"], timeout=0, until_idle=True)
         self.assertEqual((result["event"], result["state_source"]), ("attention", "native"))
+        form=dict(kind="opencode", request="form", state="attention",
+                  text="  ┃  Questions\n  ┃  城市\n  ┃  1. 杭州\n  ┃  2. Type your own answer\n  ┃  enter submit  esc close",
+                  styles=[(2,5,"dim"), (2,8,"plain"), (3,5,"accent"), (3,8,"dim")],
+                  cursor=dict(visible=True, x=8, y=3))
+        self.assertEqual(surface.panel(form)["selected"],2)
+        form["cursor"]["x"]+=1
+        self.assertIsNone(surface.panel(form)["selected"])
 
     def test_scope_and_permission_guards(self):
         i = dict(id="a", target="t", kind="opencode", native="ses_one", turn=["a",1])

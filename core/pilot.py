@@ -358,12 +358,17 @@ def write_in(r,text):
                 or after.get("selected")!=r["selected"]):
             stop(after,"未确认自由输入框")
         r=after
-    def value(row):
-        line=row["text"].splitlines()[row["cursor"]["y"]]
+    def value(row,*,empty=False):
+        lines=row["text"].split("\n")
+        y=row["cursor"]["y"]
+        if not 0<=y<len(lines): return None
+        line=lines[y]
         if row["kind"]=="agy": return line.strip()
         m=surface.OPTION.match(line)
+        if empty and r["kind"]=="opencode" and m and row["cursor"]["x"]!=m.start(3):
+            return None
         return m[3] if m and int(m[2])==r["selected"] else None
-    if not r["cursor"]["visible"] or value(r)!=("" if r["kind"]=="agy" else r["options"][r["selected"]-r["first"]]):
+    if not r["cursor"]["visible"] or value(r,empty=True)!=("" if r["kind"]=="agy" else r["options"][r["selected"]-r["first"]]):
         stop(r,"未确认空白输入焦点")
     after,change=act(r,text=text)
     check_step(r,after,change)
@@ -412,7 +417,7 @@ def mark_choices(r,numbers,mark):
 def choose(key,values,expected=None,*,mark=False,write=False):
     r=expand(begin(key,expected,seen=True))
     if write and r["view"]=="terminal" and r["state"]=="idle":
-        return dict(id=key,before=e.send(key,values[0],expected=r["rev"],target=e.destination(r["_item"])))
+        return send(key,values[0],r["rev"],initial=r["_item"])
     if r["view"] not in ("menu","question") or not r.get("options"):
         stop(r,"未识别到可操作的选项")
     if write:

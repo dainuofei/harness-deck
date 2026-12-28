@@ -71,6 +71,8 @@ def selected_by_style(info, rows):
         return None
     active = []
     paired = []
+    focused = None
+    cursor = info["cursor"]
     for n, number in rows:
         styles = [(x,s) for y,x,s in info["styles"] if y == n]
         line = info["text"].split("\n")[n]
@@ -86,6 +88,13 @@ def selected_by_style(info, rows):
             box=BOX.match(option[3])
             label=option.start(3)+(box.end() if box else 0)
             if by_x[start]==by_x.get(label): paired.append(number)
+            # OpenCode 2.6 dims the placeholder when Enter opens the editor.
+            # Its visible insertion point then replaces the label accent.
+            if (not box and option[3]=="Type your own answer" and cursor["visible"]
+                    and (cursor["y"],cursor["x"])==(n,label)):
+                focused=number
+    if focused is not None:
+        return focused if set(active+paired)<={focused} else None
     if not active and len(rows)>1 and len(paired)==1: return paired[0]
     return active[0] if len(active)==1 else None
 
