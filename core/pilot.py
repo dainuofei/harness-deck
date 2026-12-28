@@ -56,6 +56,8 @@ def frame(key):
     info["draft"]=e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"]) if info["bracketed"] else None
     info.update(surface.panel(info))
     if info["view"]!="terminal": info["draft"]=None
+    if item.get("interrupted_at") and info["draft"]:
+        info["_field"]=raw,cursor["x"],cursor["y"],cursor["visible"]
     return info
 
 
@@ -79,14 +81,19 @@ def capture(key):
 def receipt(r):
     i=r["_item"]
     panel=None
-    if r["kind"]=="opencode" and r.get("request")=="form" and r.get("selected"):
+    if r["kind"]=="opencode" and (r.get("request")=="form" or r.get("queue_menu")) and r.get("selected"):
         # The activity bar above OpenCode's form may redraw after the question.
         # Pin the complete form (including descriptions, colours and footer),
         # native request, cursor mode and selection, not the old transcript.
         lines=r["text"].split("\n")
-        start=max((j for j,line in enumerate(lines) if surface.content(line)=="Questions"),default=-1)
+        if r.get("queue_menu"):
+            inbox=native.opencode_inbox(i)
+            start=max(0,r["cursor"]["y"]-1) if inbox else -1
+        else:
+            inbox=None
+            start=max((j for j,line in enumerate(lines) if surface.content(line)=="Questions"),default=-1)
         if start>=0:
-            panel=e.revision(repr((r["pane"],r["cols"],r["rows"],start,lines[start:],
+            panel=e.revision(repr((r["pane"],r["cols"],r["rows"],start,inbox,lines[start:],
                                    [s for s in r["styles"] if s[0]>=start],r["selected"],
                                    r["cursor"] if r["cursor"]["visible"] else False)))
     return dict(rev=r["rev"],scope=r["scope"],target=e.destination(i),paint=r["_paint"],state=r["state"],panel=panel,entered=i.get("entered"),
@@ -94,15 +101,17 @@ def receipt(r):
 
 
 def remember(r,name=None,**extra):
+    batch=schedule(r) if r["_item"].get("interrupted_at") else None
     with e.locked(r["id"]):
         i=e.load(r["id"])
         if e.destination(i)==e.destination(r["_item"]) and i.get("screen_input")==r["_item"].get("screen_input"):
+            if batch: batch.remember_stop(i)
             save_memory(r["id"],name,observed=receipt(r),**extra)
 
 
 def schedule(r):
     if "_batch" not in r and tasks.queued(r["_item"]):
-        r["_batch"]=tasks.Batch(r["_item"],r["state"],unresolved=r.get("unresolved"))
+        r["_batch"]=tasks.Batch(r["_item"],r["state"],unresolved=r.get("unresolved"),field=r.get("_field"))
     return r.get("_batch")
 
 
@@ -182,8 +191,9 @@ def digest(r, detail=True):
         out["next"]="read --screen / key"
     out["text"]=note[-(1500 if detail else 200):]
     if not detail:
-        for k in ("state_source","options","multi","first","selected","scope","next"):
+        for k in ("state_source","options","multi","first","selected","scope"):
             out.pop(k,None)
+        if not out.get("restored") and not out.get("paused_tasks"): out.pop("next",None)
     return out
 
 
@@ -254,7 +264,7 @@ def begin(key,expected=None,*,seen=False):
         seen_now=receipt(r)
         if saved and saved.get("state")=="starting" and r["state"]=="idle" and r["view"]=="menu":
             saved=dict(saved,state=r["state"],rev=r["rev"])
-        if seen and saved and saved.get("panel") and saved["panel"]==seen_now["panel"]:
+        if (seen or r.get("queue_menu")) and saved and saved.get("panel") and saved["panel"]==seen_now["panel"]:
             saved=dict(saved,paint=seen_now["paint"],rev=seen_now["rev"])
         if saved and saved!=seen_now:
             raise Problem("上次观察后窗口、人工输入或画面已变化，请重新 inspect。未输入")
@@ -268,6 +278,18 @@ def response(r, **meta):
     return dict(digest(r),**meta)
 
 
+def resumes_queue(r,action):
+    """Only the exact, unedited pending prompt or a native queue selection."""
+    if action.get("keys") not in (["Enter"],["C-m"],["Return"]): return False
+    if r.get("queue_menu"): return dict(menu=True)
+    if not r.get("_field") or r["state"]!="idle": return False
+    batch=schedule(r)
+    if not batch or not batch.restored or batch.restored[-1]!=batch.latest: return False
+    # A fresh retry gets a new task. Inputs that never ran keep theirs.
+    retry=any(key not in batch.holds for key in batch.restored)
+    return dict(tasks=batch.restored,fp=batch.restored_fp,retry=retry)
+
+
 def form_input(r,**action):
     previous=receipt(r)
     def same_form(item,info,raw):
@@ -275,7 +297,7 @@ def form_input(r,**action):
         fresh.update(surface.panel(fresh))
         return dict(previous,paint="",rev=info["rev"])==receipt(fresh)
     guard=same_form if previous["panel"] and not r.get("_strict") else None
-    return controls.act(r["id"],r["rev"],same_form=guard,**action)
+    return controls.act(r["id"],r["rev"],same_form=guard,resuming=resumes_queue(r,action),**action)
 
 
 def act(r, **action):
@@ -291,7 +313,7 @@ def operate(key,expected=None,**action):
         raise Problem("请由用户处理授权")
     if not expected and r["draft"] and r["view"]=="terminal" and not load_memory(key).get("observed"):
         raise Problem("可能有草稿，请先 inspect 核对")
-    result=controls.act(key,r["rev"],**action)
+    result=controls.act(key,r["rev"],resuming=resumes_queue(r,action),**action)
     return feedback(r,result)
 
 
@@ -465,6 +487,7 @@ def completion(r,batch,ids,task=None):
     out.update(batch.report(task or ids[0],650,explicit=bool(task)))
     phase=out["phase"]
     out["event"]="idle" if phase=="observed" and r["state"]=="idle" else phase
+    if phase=="unknown": out["event"]="unconfirmed"
     if out["truncated"]: out["next"]=f"result {r['id']} --task {task or ids[0]} -n 0"
     return out
 
@@ -493,7 +516,7 @@ def event(r,stall,name,*,immediate=False,task=None):
         # Read outside the input lock. Idle may precede the final history row.
         if batch:
             if task:
-                if not any(task in ids for ids in batch.finished):
+                if task not in batch.holds and not any(task in ids for ids in batch.finished):
                     report=dict(id=key,kind=i["kind"],state=state,**batch.report(task,650))
             elif not batch.active or not any(batch.active==ids for ids in batch.finished):
                 report=digest(r)
@@ -513,12 +536,20 @@ def event(r,stall,name,*,immediate=False,task=None):
             rec.update(paint=r["_paint"],since=now,turn=turn)
         human=bool(rec["human"] and rec["human"]!=past.get("human"))
         if batch and not human:
+            batch.remember_stop(current)
             seen=set(past.get("completed",[])).intersection(batch.group)
             for ids in batch.finished:
                 if task in ids or (not task and not seen.issuperset(ids)):
                     completed.append(completion(r,batch,ids,task))
                     seen.update(ids)
             rec["completed"]=sorted(seen)
+            holds={tid:phase for tid,phase in past.get("holds",{}).items() if batch.holds.get(tid)==phase}
+            for key_id,phase in batch.holds.items():
+                if task==key_id or (not task and key_id not in holds):
+                    completed.append(completion(r,batch,(key_id,),key_id))
+                    holds[key_id]=phase
+            if holds: rec["holds"]=holds
+            else: rec.pop("holds",None)
         cause=None
         tag=None
         if task and completed:
@@ -617,7 +648,7 @@ def back(key,expected=None):
     # Only erase an exact preview that this reader typed into an empty
     # composer. A fresh inspect alone never transfers draft ownership.
     owned=(r["view"]=="commands" and load_memory(key).get("preview")==receipt(r))
-    result=feedback(r,controls.act(key,r["rev"],keys=["C-u" if owned else "Escape"]))
+    result=feedback(r,form_input(r,keys=["C-u" if owned else "Escape"]))
     if (result.get("view")=="terminal" and result.get("draft") is False
             and result.get("state") in ("idle","unknown")):
         result["returned"]="editor"
@@ -715,6 +746,11 @@ def menu(key,topic,expected=None,*,apply=False):
     if expected and expected!=r["rev"]: raise Problem("画面已变，未输入")
     if not expected and saved and (saved["target"]!=e.destination(r["_item"]) or saved["human"]!=r["_item"].get("human_input")):
         raise Problem("目标或人工输入已变化，请先 inspect")
+    if topic=="queue":
+        if (r["kind"]!="opencode" or r["view"]!="terminal" or r["state"] not in ("idle","busy")
+                or r["draft"] is not False or not native.opencode_inbox(r["_item"])):
+            stop(r,"未确认 OpenCode 原生队列或空输入框")
+        return feedback(r,controls.act(key,r["rev"],keys=["C-x","q"],chord=True))
     if r["view"]!="terminal" or r["state"] not in ("idle","unknown") or r["draft"] is not False:
         stop(r,"未确认空闲输入框")
     kind=r["kind"]

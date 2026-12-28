@@ -31,7 +31,17 @@ def assign(group,links,records,end,*,agy=False):
         observed=inputs[fp]
         remaining=[]
         for task in tasks:
-            uid=links.get(task,{}).get("native_id")
+            link=links.get(task,{})
+            uid=link.get("native_id")
+            if not uid and link.get("steer_turn"):
+                # A Codex steer joins its current turn after the original
+                # prompt. It can be published before an earlier queued copy.
+                extra=[row for row in observed if row[2]==link["steer_turn"]
+                       and row[0][1]>0 and row[1]>=group[task][1]]
+                if len(extra)==1:
+                    matched[extra[0][0]]=task
+                    observed.remove(extra[0])
+                    continue
             if not uid:
                 remaining.append(task)
                 continue
@@ -41,8 +51,13 @@ def assign(group,links,records,end,*,agy=False):
                 observed.remove(exact[0])
         if len(observed)==len(remaining):
             # Equal counts are insufficient if a candidate predates its send.
-            if all(stamp>=group[t][1] for t,(_,stamp,_) in zip(remaining,observed)):
-                for t,(pos,_,_) in zip(remaining,observed): matched[pos]=t
+            if not all(stamp>=group[t][1] for t,(_,stamp,_) in zip(remaining,observed)): continue
+            # Different delivery modes have no common FIFO guarantee.
+            modes={links.get(t,{}).get("mode") for t in remaining}
+            if ("steer" in modes and "queue" in modes and
+                    any(row[1]>=group[t][1] for row,t in zip(observed,remaining[1:]))):
+                continue
+            for t,(pos,_,_) in zip(remaining,observed): matched[pos]=t
         elif len(observed)<len(remaining):
             # A later duplicate is still queued. Only the unambiguous prefix
             # can be resolved before the other records are published.
@@ -73,9 +88,56 @@ def label(ids,task=None):
     return meta
 
 
+def restored_inputs(item,group,field):
+    """Compare the entire reflowed editor with submitted fingerprints.
+
+    Only the submitted task IDs and a fingerprint of the combined input
+    survive this read. Never save draft text or guess between duplicates.
+    """
+    if not field or not item.get("interrupted_at") or item["interrupted_at"]!=item.get("screen_input"):
+        return [],None
+    focused=e.focused_lines(*field)
+    if not focused or focused[0] not in ("»","›","❯",">","┃","│"): return [],None
+    rows=[line.strip() for line in focused[1]]
+    known=defaultdict(list)
+    for key,(fp,_) in group.items(): known[fp].append(key)
+    found=[]
+    bodies=[]
+    start=0
+    while start<len(rows):
+        matches=set()
+        for end in range(start+1,len(rows)+1):
+            for sep in (""," ","\n"):
+                value=sep.join(rows[start:end]).strip()
+                body=native.AGY_MODE.sub("",value,1) if item["kind"]=="agy" else value
+                for key in known.get(e.revision(body),()):
+                    matches.add((key,end,value if start else body))
+        if len(matches)!=1: return [],None
+        key,start,value=matches.pop()
+        if key in found: return [],None
+        found.append(key)
+        bodies.append(value)
+    return found,e.revision("\n".join(bodies))
+
+
+def resumed_records(group,links,records):
+    """A native client may restore several queued prompts into one draft."""
+    for key in group:
+        resume=links.get(key,{}).get("resume")
+        if not resume or len(resume["tasks"])<2: continue
+        for j,record in enumerate(records):
+            if len(record.inputs)!=1: continue
+            fp,stamp,uid=record.inputs[0]
+            if stamp<resume["at"] or fp!=resume["fp"]: continue
+            inputs=tuple((group[t][0],stamp,uid) for t in resume["tasks"])
+            records[j]=record._replace(inputs=inputs)
+            break
+    return records
+
+
 class Batch:
     """One read-only snapshot. Rebuild from client records, never cache answer bodies."""
-    def __init__(self,item,state,*,task=None,unresolved=False):
+    def __init__(self,item,state,*,task=None,unresolved=False,field=None):
         self.group,end=e.task_group(item,task)
         self.historical=end is not None
         self.state=state
@@ -83,6 +145,9 @@ class Batch:
         self.active=()
         self.by_task={}
         self.finished=[]
+        self.holds={}
+        self.restored=[]
+        self.key=item["id"]
         self.pending=list(self.group)
         if not self.group or not item.get("native") or unresolved: return
         try:
@@ -93,29 +158,77 @@ class Batch:
                 records=native.agy_records(item,e.capture(item,30000,join=True),idle=closed or state=="idle")
             else:
                 since=next(iter(self.group.values()))[1]
-                records=native.replies(item,since).records
+                replies=native.replies(item,since)
+                records=replies.records
         except native.READ_ERRORS+(e.Problem,subprocess.SubprocessError):
             return
-        for ids,record in assign(self.group,item.get("followups",{}),records,end,agy=item["kind"]=="agy"):
+        links=item.get("followups",{})
+        stopped={tid for key in self.group for tid in links.get(key,{}).get("aborted",())}
+        if not self.historical and state=="idle":
+            self.restored,self.restored_fp=restored_inputs(item,self.group,field)
+        records=resumed_records(self.group,links,records)
+        for ids,record in assign(self.group,links,records,end,agy=item["kind"]=="agy"):
             current=not self.historical and record is records[-1]
+            if current and item["kind"]=="codex" and replies.turn_id and record.inputs[-1][2]!=replies.turn_id:
+                current=False  # next task_started has arrived without its user message
+            if stopped.intersection(ids):
+                record=record._replace(phase="aborted",answer=None)
             if current:
                 self.active=ids
                 # Some clients publish the final text before closing the step.
                 if record.phase=="final" and state in ("busy","attention","error"):
                     record=record._replace(phase="progress")
+                if record.phase in ("pending","progress") and self.restored and set(ids)<=set(self.restored):
+                    record=record._replace(phase="aborted",answer=None)
             for key in ids:
                 self.by_task[key]=ids,record
                 self.pending.remove(key)
             if record.phase in DONE: self.finished.append(ids)
+        # Claude may join the retried user row to the interrupted input
+        # without ever writing a cancellation row for the old attempt.
+        for key in self.group:
+            if key in stopped and key not in self.by_task:
+                self.by_task[key]=(key,),native.Record((),"aborted",None)
+                self.pending.remove(key)
+                self.finished.append((key,))
+        if not self.historical and state=="idle" and self.pending:
+            inbox=native.opencode_inbox(item)
+            for key in self.pending:
+                if key in self.restored: self.holds[key]="restored"
+                elif links.get(key,{}).get("native_id") in inbox: self.holds[key]="paused"
+                elif not inbox and self.latest in self.active and self.active in self.finished:
+                    self.holds[key]="unconfirmed"
+
+    def remember_stop(self,item):
+        # Agy removes its stop marker on the next Enter. Never later
+        # export the unfinished body as a usable historical answer.
+        if (not self.active or not item.get("interrupted_at") or self.latest!=e.task_id(item)
+                or self.by_task[self.active[0]][1].phase!="aborted"): return
+        link=item["followups"][self.latest]
+        aborted=set(link.get("aborted",()))
+        if not aborted.issuperset(self.active):
+            link["aborted"]=sorted(aborted.union(self.active))
+            e.save(item)
+
+    def recovery(self):
+        if self.restored:
+            return dict(restored=True,restored_tasks=self.restored,next="核对原生草稿，确认后 key Enter，勿重复发送")
+        paused=[key for key,phase in self.holds.items() if phase=="paused"]
+        return dict(paused_tasks=paused,next=f"menu {self.key} queue") if paused else {}
 
     def activity(self):
         out=label(self.active)
+        out.update(self.recovery())
         if self.pending: out["pending_tasks"]=self.pending
         if not self.active:
             out.update(ambiguous=True,note="尚不能确认当前原生输入属于哪项任务")
         return out
 
     def report(self,task,limit,*,explicit=True):
+        if self.holds.get(task) in ("restored","paused"):
+            phase=self.holds[task]
+            return dict(task=task,phase=phase,final=False,source="none",text="",ambiguous=False,
+                        truncated=False,note="已还原到输入框" if phase=="restored" else "仍在原生队列中",**self.recovery())
         if task not in self.by_task:
             waiting=not self.historical and self.state in ("starting","attention","busy","unknown")
             return dict(task=task,phase="pending" if waiting else "unknown",final=False,
@@ -129,6 +242,9 @@ class Batch:
         out.update(phase=record.phase,final=record.phase=="final",source=source,ambiguous=False,
                    text="[…]"+text[-limit:] if clipped else text,truncated=clipped)
         if self.latest not in ids: out["historical"]=True
+        if record.phase=="aborted":
+            out["note"]="本轮已中断"
+            if ids==self.active: out.update(self.recovery())
         if record.phase=="observed":
             out["note"]=(out["note"]+"。" if "note" in out else "")+"已核对原生输入与回显，终端文字可能不完整"
         return out

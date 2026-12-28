@@ -305,9 +305,14 @@ def begin_turn(i,*,follow=False):
         recent=i.get("recent_turns",[])+[i["turn"]]
         # Never cut a live queue in half. Trim at independent boundaries.
         if not follow and len(recent)>64:
-            recent=recent[-64:]
             links=i.get("followups",{})
-            while recent and task_id(i,recent[0]) in links: recent.pop(0)
+            start=len(recent)-64
+            while start<len(recent) and task_id(i,recent[start]) in links: start+=1
+            if start==len(recent):
+                # The last batch alone exceeded the normal retention limit.
+                start-=1
+                while start and task_id(i,recent[start]) in links: start-=1
+            recent=recent[start:]
             keep={task_id(i,t) for t in recent}
             i["followups"]={k:v for k,v in links.items() if k in keep}
         i["recent_turns"]=recent
@@ -490,7 +495,7 @@ def classify(i,p):
     if state=="idle": return state,"native"
     if i.get("retracted") and not p.get("unresolved"): return "idle","native"
     if i.get("turn"):
-        if now*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
+        if now*1000-max(i["turn"][1],i.get("sent",0)*1000)<SUBMISSION_GRACE_MS: return "busy","submission"
         return "unknown","none"
     if p.get("unresolved"): return "unknown","none"
     fresh=not (i.get("native") or i.get("probe") or "selecting" in i)
@@ -538,6 +543,9 @@ def uncertain_turn(i,p):
                 or (p.get("unresolved") and i.get("native")))
 
 def input_candidate(i,p,state):
+    if state=="idle" and i["kind"]=="opencode":
+        import native
+        if native.opencode_inbox(i): return False
     return state=="idle" or (state=="unknown" and not uncertain_turn(i,p))
 
 def link_pending(i):
@@ -723,13 +731,34 @@ def queue_hint(kind,text):
             and any(s.startswith("▸ ") and s.endswith("(alt+m to send immediately)") for s in rows))
 
 
+def codex_queue_count(shown,text,steer=False):
+    """Count complete copies in this queue, including indented path wraps."""
+    heading=("• Messages to be submitted after next tool call" if steer else "• Queued follow-up inputs")
+    _,sep,tail=shown.rpartition(heading)
+    if not sep: return 0
+    if not steer:
+        tail,sep,_=tail.partition("⇧← edit last queued message")
+        if not sep: return 0
+    matches=0
+    parts=[]
+    for line in tail.splitlines()+[""]:
+        if parts and line.startswith("    ") and line.strip():
+            parts.append(line.strip())
+            continue
+        if parts:
+            rest=text
+            for part in parts:
+                if not rest.startswith(part): break
+                rest=rest[len(part):].lstrip()
+            else:
+                if not rest: matches+=1
+        parts=[line.strip()[2:]] if line.strip().startswith("↳ ") else []
+    return matches
+
+
 def queue_preview(kind,shown,text,already):
     """Require a queue-specific echo, not a matching string in the transcript."""
-    if kind=="codex":
-        _,sep,tail=shown.rpartition("• Queued follow-up inputs")
-        rows,_,_=tail.partition("⇧← edit last queued message")
-        if sep and rows!=tail and any(s.strip()=="↳ "+text for s in rows.splitlines()): return "queue_line"
-    elif kind=="opencode":
+    if kind=="opencode":
         if any(re.fullmatch(r"[┃│]?\s*\d+ queued · "+re.escape(text),s.strip()) for s in shown.splitlines()):
             return "queue_line"
     elif kind=="claude":
@@ -747,7 +776,7 @@ def queue_preview(kind,shown,text,already):
     return None
 
 
-def confirm_busy_input(i,p,text,intent,delivery,already):
+def confirm_busy_input(i,p,text,intent,delivery,already,before):
     """Only promote a verified, newly queued line in the same native editor."""
     import native
     kind=i["kind"]
@@ -777,10 +806,15 @@ def confirm_busy_input(i,p,text,intent,delivery,already):
         if status(current,pane)!="busy": return
         if intent=="steer" and kind=="opencode": continue
         _,shown=screen_pair(current)
-        if intent=="steer" and kind=="codex":
-            _,sep,tail=shown.rpartition("• Messages to be submitted after next tool call")
-            if sep and any(s.strip()=="↳ "+text for s in tail.splitlines()):
-                delivery.update(delivery="steer_pending",evidence="queue_line")
+        if kind=="codex":
+            steer=intent=="steer"
+            if codex_queue_count(shown,text,steer)>codex_queue_count(before,text,steer):
+                # A later Enter can overtake an identical Tab. Bind the
+                # steering line to the turn on both sides of the keystroke.
+                if steer and p.get("codex_turn") and p["codex_turn"]==pane.get("codex_turn"):
+                    current["followups"][task_id(current)]["steer_turn"]=p["codex_turn"]
+                    save(current)
+                delivery.update(delivery="steer_pending" if steer else "queued",evidence="queue_line")
                 return
             continue
         evidence=queue_preview(kind,shown,text,already)
@@ -846,6 +880,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 raise Problem("用户已操作，请重新 inspect。未输入")
             if waiting and waiting!=(i.get("turn"),i.get("screen_input")):
                 raise Problem("等待原生状态期间任务或输入已变，请先 inspect。未输入")
+            if state=="idle" and native.opencode_inbox(i):
+                raise Problem(f"原生队列仍有消息，先用 hd menu {key} queue 核对。未输入")
             if (active and not expected and state=="busy" and source=="submission"
                     and i.get("turn") and time.monotonic()<end):
                 # Immediate follow-up: wait for the client's own busy signal.
@@ -902,7 +938,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 record_submission(i,text,submitted,follow=follow)
                 if not text.lstrip().startswith("/") and task_id(i): delivery["task"]=task_id(i)
                 if active:
-                    try: confirm_busy_input(i,p,text,intent,delivery,already)
+                    try: confirm_busy_input(i,p,text,intent,delivery,already,joined)
                     except (Problem,OSError,ValueError,subprocess.SubprocessError):
                         delivery.update(delivery="unknown",note="提交后回读失败，请核对现场，勿重复提交")
                 return before

@@ -63,7 +63,7 @@ def parser():
     a.add_argument("--if-rev")
     cmd("back","退出一层原生界面").add_argument("--if-rev")
     a=cmd("menu","定位原生命令或打开已识别的菜单")
-    a.add_argument("topic",choices=("model","effort","mode","commands","status","context","sessions","resume","new"))
+    a.add_argument("topic",choices=("model","effort","mode","commands","status","context","sessions","resume","new","queue"))
     a.add_argument("--apply",action="store_true",help="提交会切换模式或清空上下文的命令，默认只定位")
     a.add_argument("--if-rev")
     a=cmd("type","发送可打印字符，模拟直接输入，不包裹粘贴标记")
@@ -171,7 +171,8 @@ def result_snapshot(i,p,requested,limit,previous):
     task=task_id(i)
     out=None
     if tasks.queued(i) or (requested is not None and requested!=task):
-        batch=tasks.Batch(i,state,task=requested,unresolved=p and p.get("unresolved"))
+        batch=tasks.Batch(i,state,task=requested,unresolved=p and p.get("unresolved"),
+                          field=s.field() if isinstance(s,Screen) and i.get("interrupted_at") else None)
         if previous:
             for ids in reversed(batch.finished):
                 if task not in ids and batch.by_task[ids[0]][1].answer:

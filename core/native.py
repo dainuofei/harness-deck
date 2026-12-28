@@ -761,6 +761,17 @@ def opencode_retracted(i):
     except READ_ERRORS:
         return False
 
+def opencode_inbox(i):
+    """Queued native message IDs survive some interruptions, even when idle."""
+    if not i.get("native") or i["kind"]!="opencode": return []
+    try:
+        with database("opencode") as db:
+            return [uid for uid, in db.execute("""SELECT q.id FROM session_inbox q
+                JOIN session_v2 s ON s.id=q.session_id WHERE q.session_id=? AND s.directory=?
+                AND q.type='user' ORDER BY q.time_created""",(i["native"],i["cwd"]))]
+    except READ_ERRORS:
+        return []
+
 def _opencode_state(db,ident,cwd):
     # time_busy can stay NULL throughout tool use, and time_idle can still
     # describe the previous turn. Dismissing a native form can terminate
@@ -834,7 +845,7 @@ def lifecycle(i,p):
         if started: p["native_start"]=started
         dated=state in ("idle","error") or (kind=="codex" and state=="attention")
         boundary=i["turn"][1] if i.get("turn") else None
-        if state in ("attention","error") and i.get("followups"):
+        if (state in ("attention","error") or state=="idle" and i.get("interrupted_at")) and i.get("followups"):
             group,_=task_group(i)
             if group: boundary=next(iter(group.values()))[1]
         if dated and boundary is not None and (not started or started<boundary):
@@ -1089,6 +1100,15 @@ def agy_records(i,screen,*,idle):
     separate bodies. A newer echo closes an earlier block even while busy.
     """
     entries=list(agy_inputs(i))
+    # A restored, unexecuted prompt is logged again on Enter but only the
+    # resubmission receives a transcript block. Do not drop real repeats.
+    for key,link in i.get("followups",{}).items():
+        resume=link.get("resume")
+        if not resume: continue
+        group,_=task_group(i,key)
+        for tid in resume["tasks"]:
+            fp,first=group[tid]
+            entries=[row for row in entries if not (first<=row[0]<resume["at"] and revision(row[2].strip())==fp)]
     lines=[s.rstrip() for s in screen.splitlines()]
     blocks={}
     for j,line in enumerate(lines):

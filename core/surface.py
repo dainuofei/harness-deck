@@ -149,7 +149,7 @@ def overlay(info,lines):
         return "".join(label).strip()
     title=cells(y)
     current=((y,x-4) in styles and (y,x) in styles and re.fullmatch(
-        r"Search (?:commands|models|agents|sessions)\s+esc" if searching else r"Select variant\s+esc",title))
+        r"Search (?:commands|models|agents|sessions|queued prompts)\s+esc" if searching else r"Select variant\s+esc",title))
     if current:
         title=title.removesuffix("esc").rstrip()
         start=y+2
@@ -162,6 +162,7 @@ def overlay(info,lines):
             return None
         start=y+4
     out=dict(view="menu",question=title)
+    if title=="Search queued prompts": out["queue_menu"]=True
     if title.lower() in ("commands","switch session","search commands","search sessions"): return out
     options=[]
     selected=[]

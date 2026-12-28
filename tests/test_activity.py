@@ -261,6 +261,40 @@ class Activity(unittest.TestCase):
         self.assertEqual(pilot.event(dict(frame),0,"read",task=ids[1])[0]["text"],"B")
         e.record_submission(self.i,"same",8)
         self.assertEqual(tasks.Batch(self.i,"busy",task=ids[1]).report(ids[1],0)["text"],"B")
+        # An identical later steer can overtake Tab and join the first turn.
+        turns,_=e.task_group(self.i,ids[0])
+        links=self.i["followups"]
+        links[ids[2]]=dict(mode="steer",steer_turn="A")
+        records=[native.Record(((turns[ids[0]][0],1010,"A"),(turns[ids[2]][0],3500,"A")),"final",None),
+                 native.Record(((turns[ids[1]][0],5000,"B"),),"final",None)]
+        self.assertEqual([group for group,_ in tasks.assign(turns,links,records,None)],
+                         [(ids[0],ids[2]),(ids[1],)])
+        del links[ids[2]]["steer_turn"]
+        self.assertFalse(tasks.assign(turns,links,records,None))
+
+    def test_restored_queue_keeps_abort_and_reconciles_one_native_retry(self):
+        self.i.update(kind="agy",turn=[e.revision("a"),1000])
+        ids=[e.task_id(self.i)]
+        for j,body in enumerate("bc",2):
+            e.record_submission(self.i,body,j,follow="queue")
+            ids.append(e.task_id(self.i))
+        self.i.update(screen_input=5,interrupted_at=5)
+        history=[(j*1000+1,"/plan ",body) for j,body in enumerate("abc",1)]
+        screen="> /plan a\n\n  partial\n"
+        with patch.object(native,"agy_inputs",return_value=history), \
+                patch.object(e,"capture",return_value=screen+"  "+native.AGY_STOP+"\n>") as capture, \
+                patch.object(e,"focused_lines",return_value=(">",["/plan b","  /plan c"])):
+            batch=tasks.Batch(self.i,"idle",field=("raw",2,3,True))
+            self.assertEqual(batch.restored,ids[1:])
+            self.assertEqual(batch.report(ids[1],0)["phase"],"restored")
+            batch.remember_stop(self.i)
+            self.i["followups"][ids[-1]]["resume"]=dict(tasks=batch.restored,fp=batch.restored_fp,at=4000)
+            history.append((4001,"/plan ","b\n/plan c"))
+            capture.return_value=screen+"> /plan b\n  /plan c\n\n  both\n>"
+            after=tasks.Batch(self.i,"idle")
+            self.assertEqual(after.report(ids[0],0)["phase"],"aborted")
+            self.assertEqual(after.report(ids[2],0)["tasks"],ids[1:])
+            self.assertEqual(after.report(ids[1],0)["text"],"both")
 
     def test_steer_keeps_native_answer_and_late_final_survives_draft(self):
         self.i.update(kind="claude",native="uid",turn=[e.revision("adjust"),3000])

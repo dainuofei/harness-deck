@@ -2,6 +2,7 @@
 import contextlib
 import json
 import re
+import time
 
 import engine as e
 import native
@@ -207,7 +208,7 @@ def from_read(key,expected):
 
 
 def act(key, expected, *, keys=None, chord=False, text=None, literal=False, multiline=False,
-        mouse=None, size=None, interrupt=None, same_form=None):
+        mouse=None, size=None, interrupt=None, same_form=None, resuming=False):
     """Consume one version. Never submit implicitly or run a sequence blind."""
     if not expected or not expected.startswith("screen-"):
         raise e.Problem("请先用 hd read --screen 读取完整画面")
@@ -286,7 +287,21 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
             cursor = info["cursor"]
             field = raw, cursor["x"], cursor["y"], cursor["visible"]
             chat = enter and e.chat_enter(*field) and e.has_draft(item["kind"], *field)
-            with e.manual_submit(item, chat=chat) if enter else contextlib.nullcontext():
+            if enter and resuming: submitted=time.time()
+            with e.manual_submit(item, chat=chat) if enter and not resuming else contextlib.nullcontext():
                 # tmux treats a trailing semicolon as a command separator.
                 e.tm("send-keys", "-c", "", "-t", pane, name.removesuffix(";")+"\\;" if name.endswith(";") else name)
+            if enter and resuming:
+                # A queued native user input already has a task. An anonymous
+                # Enter boundary here would detach it just as it starts.
+                item.pop("interrupted_at",None)
+                item.pop("retracted",None)
+                item["sent"]=submitted
+                if resuming.get("retry"):
+                    e.begin_turn(item)
+                    item["turn"]=[resuming["fp"],int(submitted*1000)]
+                    item["busy_seen"]=False
+                elif not resuming.get("menu"):
+                    item["followups"][e.task_id(item)]["resume"]=dict(resuming,at=int(submitted*1000))
+                e.save(item)
     return dict(id=key, sent=True, before=expected)
