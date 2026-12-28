@@ -22,6 +22,9 @@ STATES = {"attention": ("confirm", 215), "error": ("error", 203),
 ACCENT = 115
 LAUNCH_WIDTH = 30
 QUIT_WINDOW = 2.0
+EXIT_COMMANDS = (b'/exit', b'/quit', b'/q')
+EXIT_WINDOW = 5.0
+EXIT_KEYS = (b'\x03', b'\x04', b'\033[99;5u', b'\033[100;5u', b'\033[27;5;99~', b'\033[27;5;100~')
 KEYS = {b'\x1b[A': 'up', b'\x1b[B': 'down', b'\x1b[C': 'right', b'\x1b[D': 'left',
         b'\x1bOA': 'up', b'\x1bOB': 'down', b'\x1bOC': 'right', b'\x1bOD': 'left',
         b'\x1b[5~': 'pgup', b'\x1b[6~': 'pgdn',
@@ -191,10 +194,41 @@ class Browser:
         self.title = None
         self.pane = None
         self.cursor = None
+        self.exit_prefix = b''
+        self.exiting = {}
+
+    def manual_key(self, target, key):
+        # Only retain a possible quit command, never the user's draft. A paste
+        # still needs an explicit Enter. Ctrl+C can also just interrupt work.
+        enter = not isinstance(key, Paste) and key.endswith(b'\r')
+        chunk = key[:-1] if enter else key
+        prefix = self.exit_prefix + chunk if len(chunk) <= 5 else b''
+        self.exit_prefix = prefix if any(cmd.startswith(prefix) for cmd in EXIT_COMMANDS) else b''
+        shortcut = not isinstance(key, Paste) and key.endswith(EXIT_KEYS)
+        if shortcut or (enter and self.exit_prefix in EXIT_COMMANDS):
+            self.exiting[target] = time.monotonic() + EXIT_WINDOW
+        else:
+            self.exiting.pop(target, None)
+        if enter:
+            self.exit_prefix = b''
 
     def index(self):
         # A modal picker stays open even if sessions appear in another window.
         entries = [] if self.picker else e.listing(True, targets=True)
+        if self.exiting:
+            now = time.monotonic()
+            self.exiting = {t: until for t, until in self.exiting.items() if until > now}
+            removed = False
+            for item in entries:
+                target = item['target']
+                if target in self.exiting and item['state'] == 'ended':
+                    del self.exiting[target]
+                    if str(item['exit']) == '0' and e.remove(item['id'], exited_target=target):
+                        removed = True
+            if removed:
+                entries = e.listing(True, targets=True)
+                if not entries:
+                    self.query = None
         self.empty = not entries
         self.entries = entries or [dict(id='+' + k, title=NAMES[k], kind=k, cwd=os.getcwd(),
                                        state='new') for k in NAMES]
@@ -239,6 +273,7 @@ class Browser:
         self.notice = ''
 
     def blur(self):
+        self.exit_prefix = b''
         self.drag = None
         self.copied_until = 0
         if self.pane:
@@ -263,7 +298,8 @@ class Browser:
         item = selected
         try:
             item = self.displayed_item()
-            raw = e.capture(item, history=e.EXIT_HISTORY if ended else 0, color=True)
+            # Match the recovery menu's logical lines even when a narrow pane wraps the ID.
+            raw = e.capture(item, history=e.EXIT_HISTORY if ended else 0, color=True, join=ended)
         except (e.Problem, OSError):
             raw = ''
         height = max(1, self.size[1] - 3)
@@ -552,6 +588,7 @@ class Browser:
                     self.blur()
             elif isinstance(key, bytes):
                 self.pane.write(key, raw=not isinstance(key, Paste))
+                self.manual_key(self.pane.item['target'], key)
             return
         if key == 'ctrl-c':
             now = time.monotonic()

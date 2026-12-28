@@ -21,6 +21,7 @@ ENV = {k:v for k,v in os.environ.items() if k in ("HOME","USER","LOGNAME","TMPDI
 ENV.update(SHELL="/bin/zsh",PATH=":".join(TOOLS),TERM="xterm-256color",LANG="en_US.UTF-8",COLORTERM="truecolor")
 if SUITE != "main": ENV["HDECK_INSTANCE"]=SUITE
 class Problem(Exception): pass
+class MissingSession(Problem): pass
 
 def init():
     os.umask(0o077)
@@ -46,8 +47,8 @@ def validate(key):
 
 def load(key):
     path=ROOT/(validate(key)+".json")
-    if not path.is_file(): raise Problem("没有此会话 "+key)
-    return json.loads(path.read_text())
+    try: return json.loads(path.read_text())
+    except FileNotFoundError: raise MissingSession("没有此会话 "+key) from None
 
 def save(item):
     path=ROOT/(validate(item["id"])+".json")
@@ -57,7 +58,11 @@ def save(item):
     tmp.replace(path)
 
 def items():
-    return sorted([json.loads(f.read_text()) for f in ROOT.glob("*.json")],key=lambda x:-x["created"])
+    entries=[]
+    for f in ROOT.glob("*.json"):
+        try: entries.append(json.loads(f.read_text()))
+        except FileNotFoundError: continue  # Another view just removed an exited pane.
+    return sorted(entries,key=lambda x:-x["created"])
 
 def panes():
     fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status}"
@@ -413,11 +418,18 @@ def press(key,keys,expected=None):
         else:
             tm(*command,*keys)
 
-def remove(key, *, confirmed_target=None):
-    """A pending interactive confirmation belongs to the displayed conversation."""
+def remove(key, *, confirmed_target=None, exited_target=None):
+    """Check the displayed conversation or the exact exited terminal under the removal lock."""
     with locked():
-        i=load(key)
+        try: i=load(key)
+        except MissingSession:
+            if exited_target is not None: return False
+            raise
+        if exited_target is not None and i["target"]!=exited_target:
+            return False
         p=panes().get(i["target"])
+        if exited_target is not None and not (p and p["dead"] and str(p["code"])=="0"):
+            return False
         if confirmed_target is not None:
             check_destination(i,confirmed_target)
             if p and not p["dead"]:
@@ -425,6 +437,7 @@ def remove(key, *, confirmed_target=None):
         if p: tm("kill-session","-t","="+i["target"])
         (ROOT/(key+".json")).unlink()
         (ROOT/(key+".last")).unlink(missing_ok=True)
+        return True
 
 def compact(s):
     return "\n".join(x.rstrip() for x in s.splitlines() if x.strip() and not re.fullmatch(r"[ ─━═╭╮╰╯│┃▔▀╹╌]+",x))
@@ -460,10 +473,20 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
         for k in keys:
             if k in events: continue
             if k in seen and time.monotonic()>=deadline: break
-            i=load(k)
-            p=live.get(i["target"])
-            i=refresh_session(i,p)
-            s,joined=screen_pair(i) if p else ("","")
+            try:
+                i=load(k)
+                p=live.get(i["target"])
+                i=refresh_session(i,p)
+                s,joined=screen_pair(i) if p else ("","")
+            except Problem:
+                # A manual quit may remove the terminal between two samples.
+                # Only report an end for a session this waiter actually saw.
+                if k not in seen: raise
+                with locked():
+                    if (ROOT/(k+".json")).exists(): raise
+                if not timeout or time.monotonic()<=deadline:
+                    events[k]=dict(id=k,event="ended",rev=seen[k][0])
+                continue
             rev=screen_revision(i,s)
             state=status(i,p,joined)
             now=time.monotonic()

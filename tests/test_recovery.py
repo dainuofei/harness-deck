@@ -104,7 +104,10 @@ class Recovery(unittest.TestCase):
         opencode.execute("INSERT INTO session_v2 VALUES('ses_test','',1000,?,NULL,NULL)", (self.cwd,))
         opencode.execute("INSERT INTO session_message VALUES('ses_test','shell')")
         opencode.commit()
+        current = "To continue this session, run:\n  codex resume " + ident
         for kind, uid, hint in [("codex", ident, "To reconnect, run:\n  codex resume " + ident),
+                                ("codex", ident, current),
+                                ("codex", ident, current + "\nOr run codex resume --all and select HD offline test."),
                                 ("opencode", "ses_test", "  Continue  opencode -s ses_test")]:
             item = self.item(kind, "")
             screen = "text\n" + hint + "\n" + banner
@@ -114,6 +117,12 @@ class Recovery(unittest.TestCase):
                             screen.replace("status 0", "status 1"), screen.replace(uid, "ses_unknown")):
                 self.assertFalse(native.recovery(item, invalid)[0])
             self.assertFalse(item["native"])
+            with patch.object(e, "load", return_value=item), patch.object(e, "panes", return_value={"old": {"dead": True}}), \
+                 patch.object(e, "capture", return_value=screen), patch.object(tui, "confirm", return_value=False) as confirm, \
+                 patch.object(tui, "reopen") as reopen:
+                self.assertIsNone(tui.perform("open", "desk"))
+                confirm.assert_called_once_with("Resume original · " + uid + "?", "Resume")
+                reopen.assert_not_called()
             other = dict(item, native=uid, id="live", target="second")
             with patch.object(e, "load", return_value=item), patch.object(e, "items", return_value=[item, other]), \
                  patch.object(e, "panes", return_value={"old": {"dead": True}, "second": {"dead": False}}), \

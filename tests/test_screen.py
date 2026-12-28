@@ -19,6 +19,34 @@ from pane import input_start
 from screen import Browser, Input, NAMES, PALETTE, Paste, SGR, clip, paint, view_lines, width
 
 class TestScreen(unittest.TestCase):
+    def test_exit_keys_only_remove_recent_clean_manual_exits(self):
+        for kind in NAMES:
+            for keys in ([b'\x03'], [b'\x04'], [b'\033[99;5u'], [b'/quit\r'],
+                         [b'/', b'ex', b'it', b'\r'], [Paste(b'/exit'), b'\r']):
+                with self.subTest(kind=kind, keys=keys):
+                    browser = Browser()
+                    row = dict(kind=kind, id='desk', target='hd-a', state='ended', exit='0')
+                    for key in keys:
+                        browser.manual_key('hd-a', key)
+                    with patch.object(e, 'listing', side_effect=[[row], []]), patch.object(e, 'remove') as remove:
+                        browser.index()
+                        remove.assert_called_once_with('desk', exited_target='hd-a')
+                        self.assertTrue(browser.empty)
+
+    def test_no_cleanup_for_drafts_interrupt_then_typing_or_expired_request(self):
+        for keys in ([], [Paste(b'/quit\r')], [b'/quit'], [b'\x03', b'new text'], [b'hello\r']):
+            browser = Browser()
+            for key in keys:
+                browser.manual_key('hd-a', key)
+            self.assertFalse(browser.exiting)
+        browser.manual_key('hd-a', b'\x03')
+        browser.exiting['hd-a'] = time.monotonic() - 1
+        row = dict(kind='agy', id='desk', target='hd-a', state='ended', exit='0', title='Desk', cwd='/tmp')
+        with patch.object(e, 'listing', return_value=[row]), patch.object(e, 'remove') as remove:
+            browser.index()
+            remove.assert_not_called()
+            self.assertFalse(browser.empty)
+
     def test_input(self):
         events = Input()
         self.assertEqual(list(events.feed(b"\033[")), [])
@@ -185,7 +213,7 @@ class TestScreen(unittest.TestCase):
     @patch("screen.subprocess.run")
     def test_focused_drag_consumes_mouse_only_for_selection(self, run):
         browser = self.session_browser()
-        pane = browser.pane = Mock(mouse=True, left=2, top=1)
+        pane = browser.pane = Mock(mouse=True, left=2, top=1, item=browser.shown[0])
         def send(data):
             for key in Input(lambda: True).feed(data):
                 self.assertIsNone(browser.event(key))

@@ -110,7 +110,9 @@ def execute(a):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
         result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any)
-        for k in keys: native.identify(load(k))
+        for k in keys:
+            try: native.identify(load(k))
+            except MissingSession: pass  # A viewer already cleaned up the exited pane.
         return result
     if op=="close":
         remove(a.id)

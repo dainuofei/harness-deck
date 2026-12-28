@@ -94,12 +94,11 @@ def missing_history(i):
         return False
 
 EXIT_HINTS={
-    "codex": re.compile(r"(?:^|\n)To reconnect, run:\n +codex resume ([0-9a-f-]{36})\Z"),
+    "codex": re.compile(r"(?:^|\n)To (?:reconnect|continue this session), run:\n +codex resume ([0-9a-f-]{36})"
+                        r"(?:\nOr run codex resume --all and select [^\n]+\.)?\Z"),
     "opencode": re.compile(r"(?:^|\n) *Continue +opencode -s (ses_[a-zA-Z0-9]+)\Z"),
 }
 SWITCH_HINTS={
-    "codex": re.compile(r"(?:^|\n)To continue this session, run:\n +codex resume ([0-9a-f-]{36})"
-                        r"(?:\nOr run codex resume --all and select [^\n]+\.)?\Z"),
     "claude": re.compile(r"(?:^|\n)Resume this session with:\n *claude --resume ([0-9a-f-]{36})\Z"),
 }
 

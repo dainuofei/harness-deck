@@ -45,6 +45,62 @@ class Test(unittest.TestCase):
         row=next(i for i in e.listing(True) if i["id"]=="desk")
         self.assertEqual((row["state"],row["exit"]),("ended","0"))
 
+    def test_manual_clean_exit_removes_pane_and_registration(self):
+        script="import os,tty; tty.setraw(0); print('READY EXIT',flush=True); assert os.read(0,1)==b'\\x04'"
+        e.tm("respawn-pane","-k","-t","="+self.target+":",sys.executable,"-c",script)
+        self.assertEqual(e.wait(["desk"],timeout=3,until="READY EXIT")[0]["event"],"match")
+        e.read("desk",delta=True)
+        with self.browser("manual-exit","take","desk") as (key,until):
+            until("List   desk")
+            key("C-d")
+            until("New session")
+            self.assertNotIn(self.target,e.panes())
+            self.assertFalse((e.ROOT/"desk.json").exists())
+            self.assertFalse((e.ROOT/"desk.last").exists())
+
+    def test_auto_cleanup_requires_exact_target_and_clean_exit(self):
+        self.assertFalse(e.remove("desk",exited_target=self.target))
+        self.end_pane("exit 1")
+        self.assertFalse(e.remove("desk",exited_target=self.target))
+        self.end_pane()
+        self.assertFalse(e.remove("desk",exited_target="hd-old"))
+        self.assertIn(self.target,e.panes())
+        self.assertTrue(e.remove("desk",exited_target=self.target))
+        self.assertFalse(e.remove("desk",exited_target=self.target))
+
+    def test_wait_reports_end_after_concurrent_cleanup(self):
+        args=deck.parser().parse_args(["wait","desk","--until","NEVER","--timeout","4"])
+        capture=e.screen_pair
+        def clean(item):
+            screen=capture(item)
+            self.end_pane()
+            e.remove("desk",exited_target=self.target)
+            return screen
+        with patch.object(e,"screen_pair",side_effect=clean):
+            result,=deck.execute(args)
+        self.assertEqual((result["id"],result["event"]),("desk","ended"))
+        self.assertRaises(e.Problem,deck.execute,args)
+
+    def test_manual_codex_wrapped_exit_matches_resume_menu(self):
+        ident=str(uuid.uuid4())
+        self.i.update(kind="codex")
+        e.save(self.i)
+        e.tm("resize-window","-t","="+self.target+":","-x","41","-y","36")
+        self.end_pane("echo 'To continue this session, run:'; echo '  codex resume "+ident+"'; "
+                      "echo 'Or run codex resume --all and select HD offline test.'")
+        self.assertNotIn(ident,e.capture(self.i))
+        browser=tui.Browser("desk")
+        browser.size=(74,36)
+        browser.body_width=41
+        browser.index()
+        with patch.object(native,"saved_record",return_value=(ident,"test",1)), \
+             patch.object(tui,"confirm",return_value=False) as confirm:
+            browser.sample()
+            self.assertEqual(browser.recovery_reason,"")
+            self.assertIsNone(tui.perform("open","desk"))
+            confirm.assert_called_once_with("Resume test · "+ident+"?","Resume")
+        self.assertEqual(e.load("desk"),self.i)
+
     def test_ended_claude_shows_scrolled_error_and_offers_recovery(self):
         self.i.update(kind="claude",native=str(uuid.uuid4()))
         e.save(self.i)
