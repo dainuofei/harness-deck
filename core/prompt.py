@@ -46,6 +46,29 @@ def _completion(kind, raw, y, text):
     return '' if offered else text
 
 
+def _codex_field(raw, y):
+    """Bounds of the editor when Codex paints padding instead of horizontal rules."""
+    grid = _grid(raw)
+    if not 0 < y < len(grid)-1 or not grid[y]:
+        return None
+    bg = grid[y][0][2][1]
+    if not bg:
+        return None
+    top = bottom = y
+    while top and grid[top-1] and grid[top-1][0][2][1] == bg:
+        top -= 1
+    while bottom+1 < len(grid) and grid[bottom+1] and grid[bottom+1][0][2][1] == bg:
+        bottom += 1
+    if not top < y < bottom:
+        return None
+    if any(ch != ' ' or style[1] != bg for row in (grid[top], grid[bottom]) for ch, _, style in row):
+        return None
+    arrow, _, style = grid[top+1][0]
+    if arrow in ('›', '»') and _bold(style[0]):
+        return top+1, bottom-1
+    return None
+
+
 def submitted_line(kind, raw, y, visible):
     """Read a single editor row on Enter, never a slash command in the transcript."""
     if not visible:
@@ -67,7 +90,7 @@ def submitted_line(kind, raw, y, visible):
         if RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
             return '' if _placeholder(kind,raw,2,y,row[2:]) else row[2:].strip()
     if kind == 'codex' and row.startswith(('› ', '» ')):
-        if RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
+        if (RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1])) or _codex_field(raw, y) == (y, y):
             if _placeholder(kind,raw,2,y,row[2:]): return ''
             return _completion(kind, raw, y, row[2:].strip())
     if kind == 'opencode':
@@ -149,14 +172,14 @@ def opencode_tab(raw, x):
     return ''
 
 
-def codex_queue_hint(screen, y):
+def codex_queue_hint(raw, y):
     """Codex only advertises Tab after the follow-up has been pasted."""
     # Ignore the transcript and the pasted text itself. The shortcut is in
     # the footer below the editor's bottom border, even on narrow screens.
-    below = screen.rstrip('\n').split('\n')[y+1:]
+    below = SGR.sub('', raw).rstrip('\n').split('\n')[y+1:]
     return (len(below) >= 2
             and below[-1].strip().lower() in ('tab to queue', 'tab to queue message')
-            and any(RULE.fullmatch(row) for row in below[:-1]))
+            and (any(RULE.fullmatch(row) for row in below[:-1]) or _codex_field(raw, y) is not None))
 
 
 def claude_blank_cursor(raw):

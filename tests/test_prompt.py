@@ -8,6 +8,22 @@ from prompt import codex_queue_hint, has_draft, submitted_line
 
 
 class QueueHintTest(unittest.TestCase):
+    def test_codex_with_theme_colours_paints_the_editor_instead_of_rules(self):
+        padding = ' ' * 32
+        colour = '\033[38;2;252;252;250m\033[48;2;64;62;64m'
+        top = colour + padding + '\n\033[1m›\033[0m' + colour + ' '
+        bottom = '\n' + padding + '\n\033[39m\033[49m  model\n  \033[1mtab\033[0m to queue message  \n'
+        raw = top + 'hello' + bottom
+        self.assertEqual(submitted_line('codex', raw, 1, True), 'hello')
+        self.assertTrue(codex_queue_hint(raw, 1))
+        self.assertTrue(has_draft('codex', raw, 2, 1, True))
+        self.assertFalse(codex_queue_hint(raw.replace('to queue message', 'for help'), 1))
+        multiline = top + '/new\n  details' + bottom
+        self.assertFalse(submitted_line('codex', multiline, 1, True))
+        self.assertTrue(codex_queue_hint(multiline, 2))
+        self.assertFalse(codex_queue_hint(top + 'notes\n' + padding + '\n  tab to queue', 1))
+        self.assertFalse(submitted_line('codex', top + 'hello\n\033[0m' + padding, 1, True))
+
     def test_full_and_compact_shortcut_below_editor(self):
         grid = "• Working\n──────────\n› 继续\n──────────\n  model\n  "
         for hint in ("tab to queue message", "tab to queue"):

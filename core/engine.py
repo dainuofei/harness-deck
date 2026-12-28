@@ -114,6 +114,21 @@ def auto_title(i):
     # Older registrations used the public ID as the default label.
     return i.get("auto_title",i["title"]==i["id"])
 
+def codex_window_style():
+    # Control clients have no outer tty. Without a pane style tmux can
+    # answer both OSC 10 and 11 with black, which Codex caches at startup.
+    ghostty="/Applications/Ghostty.app/Contents/MacOS/ghostty"
+    try:
+        config=subprocess.check_output([ghostty,"+show-config","--changes-only=false","--no-pager"],
+                                       cwd=HOME,env=ENV,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                       text=True,errors="replace",timeout=1)
+        colors=dict(re.findall(r"^(foreground|background) = (#[0-9a-fA-F]{6})$",config,re.M))
+        if len(colors)==2 and colors["foreground"].lower()!=colors["background"].lower():
+            return "fg={foreground},bg={background}".format(**colors)
+    except (OSError,subprocess.SubprocessError):
+        pass
+    return "fg=#ffffff,bg=#282c34"  # Ghostty defaults for CLI-only installs.
+
 def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None):
     if kind not in KINDS: raise Problem("不支持的 Harness")
     cwd=directory(cwd)
@@ -156,9 +171,12 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         i=dict(id=key,kind=kind,title=(title or key)[:90],cwd=cwd,workspace=WORKSPACE,created=time.time(),
                auto_title=auto_title(previous) if previous else not title,
                target=target,native=native,model=model)
+        # Set the colours in the same command queue, before the new program
+        # can query them. Scope them to this pane even on an existing server.
+        style=(";","set-option","-p","-t","="+target+":","window-style",codex_window_style()) if kind=="codex" else ()
         # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
         tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
-           "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv)
+           "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv,*style)
         try:
             label(i)
             save(i)
@@ -468,7 +486,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
                     # Enter steers a running turn. Check the live shortcut
                     # after pasting, as the turn can finish during the paste.
                     y,_,grid=tm("display-message","-p","-t",pane,"#{cursor_y}",";",
-                                "capture-pane","-p","-t",pane).partition("\n")
+                                "capture-pane","-p","-e","-N","-t",pane).partition("\n")
                     if codex_queue_hint(grid,int(y)):
                         submit="Tab"
                 message=text

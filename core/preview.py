@@ -105,7 +105,7 @@ def reverse_cursor(raw):
     return cursor
 
 
-def _grid(raw):
+def _grid(raw, *, kind=None):
     # Each entry is (glyph, cell width, (SGR, background)). Escape codes other
     # than SGR never reach the viewer. Retain painted spaces, including blank rows.
     rows, attrs, style = [], {}, DEFAULT
@@ -116,6 +116,13 @@ def _grid(raw):
                 style = _update(attrs, part)
                 continue
             _append_text(cells, CONTROL.sub('', part), style)
+        # Older Codex processes cached a black-on-black palette. Use the
+        # terminal's bold/dim pair only for that exact unpainted status.
+        if (kind == 'codex' and 'Working' in line and SGR.sub('', line).startswith('• Working (')
+                and cells[0][2] == ('1;38;2;0;0;0', '')
+                and all(c[2] == ('38;2;0;0;0', '') for c in cells[2:9])):
+            cells[0] = ('•', 1, ('1', ''))
+            cells[2:9] = [(ch, n, ('2', '')) for ch, n, _ in cells[2:9]]
         rows.append(cells)
     return rows
 
@@ -257,10 +264,10 @@ def select_lines(lines, columns, start, end):
     return marked, '\n'.join(s.rstrip(' ') for s in parts).strip('\n')
 
 
-def live_lines(raw, columns, height, left=0, top=0):
+def live_lines(raw, columns, height, left=0, top=0, *, kind=None):
     """Keep the cursor and text aligned, even if another client has a larger grid."""
     lines = []
-    for row in _grid(raw)[top:top + height]:
+    for row in _grid(raw, kind=kind)[top:top + height]:
         if left:
             x = 0
             for index, (_, n, _) in enumerate(row):
@@ -274,9 +281,9 @@ def live_lines(raw, columns, height, left=0, top=0):
     return lines
 
 
-def view_lines(raw, columns, height=None):
+def view_lines(raw, columns, height=None, *, kind=None):
     columns = max(1, columns)
-    grid = _grid(raw)
+    grid = _grid(raw, kind=kind)
     source = max(sum(c[1] for c in row) for row in grid)
     # A full-screen application can paint its own canvas. Infer it from the
     # edges, not the most recent style that happened to appear on a line.

@@ -53,6 +53,40 @@ class Test(unittest.TestCase):
             self.assertEqual((p.returncode,p.stderr),(2,""))
             self.assertIn("HDECK_INSTANCE",json.loads(p.stdout)["error"])
 
+    def test_codex_reads_ghostty_colours_at_startup_on_an_existing_server(self):
+        probe=r"""
+import os, tty
+tty.setraw(0)
+for code in (b'10', b'11'):
+    os.write(1, b'\033]' + code + b';?\033\\')
+    print(repr(os.read(0, 128)), end='\r\n', flush=True)
+print('DONE', flush=True)
+os.read(0, 1)
+"""
+        real_tm=e.tm
+        def offline(*args,**kwargs):
+            if args[0]=="new-session":
+                args=(*args[:args.index("/bin/zsh")],sys.executable,"-c",probe,*args[args.index(";"):])
+            return real_tm(*args,**kwargs)
+        config="background = #262427\nforeground = #fcfcfa\n"
+        with patch.object(e,"tm",offline), patch.object(subprocess,"check_output",return_value=config):
+            item=e.create("codex","colour")
+        self.addCleanup(e.remove,"colour")
+        self.assertEqual(e.wait(["colour"],timeout=3,until="DONE")[0]["event"],"match")
+        raw=e.capture(item)
+        self.assertIn("10;rgb:fcfc/fcfc/fafa",raw)
+        self.assertIn("11;rgb:2626/2424/2727",raw)
+        self.assertEqual(e.tm("display-message","-p","-t","="+self.target+":","#{pane_fg} #{pane_bg}").strip(),
+                         "default default")
+
+    def test_codex_colour_fallback(self):
+        for config in ("", "foreground = #ffffff\nbackground = invalid\n",
+                       "foreground = #000000\nbackground = #000000\n"):
+            with patch.object(subprocess,"check_output",return_value=config):
+                self.assertEqual(e.codex_window_style(),"fg=#ffffff,bg=#282c34")
+        with patch.object(subprocess,"check_output",side_effect=FileNotFoundError):
+            self.assertEqual(e.codex_window_style(),"fg=#ffffff,bg=#282c34")
+
     def test_read_several_keeps_order_and_partial_results(self):
         hd=[ROOTDIR/"core/hdeck","read"]
         single=json.loads(subprocess.check_output([*hd,"desk","--json"]))

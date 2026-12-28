@@ -12,6 +12,21 @@ def plain(lines):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_only_legacy_black_codex_working_falls_back_to_terminal_colours(self):
+        black = '\033[38;2;0;0;0m'
+        raw = ('\033[1m' + black + '•\033[0m ' + black + 'Working\033[39m \033[2m(34s • '
+               '\033[0;1m\033[38;2;117;117;117mesc\033[0;2m to interrupt)\033[0m')
+        for render in (view_lines, live_lines):
+            with self.subTest(render=render.__name__):
+                line, = render(raw, 80, 1, kind='codex')
+                self.assertEqual(plain([line]), plain([raw]))
+                self.assertNotIn('38;2;0;0;0', line)
+                self.assertIn('38;2;117;117;117mesc', line)
+                self.assertIn('38;2;0;0;0', render(raw, 80, 1, kind='claude')[0])
+                for original in (raw.replace('Working', 'Output'), '\033[47m' + raw,
+                                 raw.replace(black, '\033[38;2;145;144;144m')):
+                    self.assertEqual(render(original, 80, 1, kind='codex'), render(original, 80, 1))
+
     def test_emoji_cell_boundaries_match_copy_crop_wrap_and_cursor(self):
         for glyph in ("👩‍💻", "👍🏽", "❤️", "🧑🏾‍🔧", "🇨🇳", "1️⃣"):
             with self.subTest(glyph=glyph):

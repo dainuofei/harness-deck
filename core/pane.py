@@ -148,7 +148,7 @@ class Pane:
         x, y, visible, raw = self._read(frame)
         self.left, self.top = max(0, x - columns + 1), max(0, y - rows + 1)
         self.cursor = (x - self.left, y - self.top) if visible else None
-        return live_lines(raw, columns, rows, self.left, self.top)
+        return live_lines(raw, columns, rows, self.left, self.top, kind=self.item['kind'])
 
     def handle_left(self):
         """Return True only when focus should move to the session list."""

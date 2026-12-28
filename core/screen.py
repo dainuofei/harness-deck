@@ -352,7 +352,7 @@ class Browser(Viewport):
                     note = self.recovery_reason + ' · → New or history'
                     self.lines.append(paint(clip(note, self.body_width), 215))
             else:
-                self.lines = view_lines(raw, self.body_width, height)
+                self.lines = view_lines(raw, self.body_width, height, kind=item['kind'])
             self.cache = mark
         else:
             self.next_frame += .14
