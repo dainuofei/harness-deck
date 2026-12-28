@@ -143,6 +143,22 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(e.Problem,"unavailable"):
                 deck.execute(deck.parser().parse_args(["new","opencode","--task",edge+"x"]))
         self.assertFalse(staged.exists())
+        # Transferring two IDs from one merged answer stages it once.
+        args=deck.parser().parse_args(["queue","desk","check","--from","src","a","--from","src","b"])
+        def result(key,task):
+            return dict(id=key,task=task,tasks=["a","b"],merged=True,phase="final",
+                        text="combined",ambiguous=False)
+        with patch.object(deck,"read_result",result):
+            text,meta=deck.prepare(args,args.text,"codex")
+        self.addCleanup(deck.messages.discard,meta)
+        copy,=meta["files"]
+        self.assertEqual(Path(copy).read_text(),"combined")
+        self.assertIn(copy,text)
+        with patch.object(e,"send",side_effect=OSError("offline")),self.assertRaises(OSError) as failed:
+            deck.pilot.send("desk",text,initial=self.i,intent="queue",meta=meta)
+        self.assertFalse(failed.exception.details["submitted"])
+        self.assertNotIn("delivery",failed.exception.details)
+        self.assertFalse(Path(copy).exists())
 
     def test_a_screen_version_cannot_be_used_on_an_identical_replacement(self):
         old=e.read("desk")

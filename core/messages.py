@@ -13,14 +13,23 @@ def _discard(path):
     with contextlib.suppress(OSError): path.parent.rmdir()
 
 
+def discard(meta):
+    if "pasted" in meta or meta.get("submitted"): return
+    for key in ("message_file","file_list"):
+        if meta.get(key): _discard(Path(meta.pop(key)))
+    paths={source["result_file"] for source in meta.pop("sources",[])}
+    for path in paths: _discard(Path(path))
+    if paths: meta["files"]=[p for p in meta.get("files",[]) if p not in paths]
+    if not meta.get("files"): meta.pop("files",None)
+
+
 @contextlib.contextmanager
 def unsubmitted(meta):
     """Roll back staging only while no terminal could have received the paths."""
     try:
         yield
     except BaseException:
-        for key in ("message_file","file_list"):
-            if meta.get(key): _discard(Path(meta[key]))
+        discard(meta)
         raise
 
 
@@ -37,7 +46,7 @@ def stage(name,data,folder=None):
     return str(path)
 
 
-def prepare(text, files, *, kind=None, inline=False, via_file=False):
+def prepare(text, files, *, kind=None, inline=False, via_file=False, answers=()):
     refs=[]
     for name in files:
         path=Path(name).expanduser().absolute()
@@ -45,7 +54,7 @@ def prepare(text, files, *, kind=None, inline=False, via_file=False):
             raise e.Problem(f"找不到可读文件 {path}")
         refs.append(e.clean(str(path)))
         if not refs[-1].isprintable(): raise e.Problem("文件名含控制字符")
-    if text is None and not refs: return None,{}
+    if text is None and not refs and not answers: return None,{}
     text=text or ""
     meta={"files":refs} if refs else {}
     # Include the paths at both stages. In addition to the byte budget,
@@ -54,9 +63,21 @@ def prepare(text, files, *, kind=None, inline=False, via_file=False):
         if kind=="opencode":
             return len(value.encode())>196 or len(value.encode("utf-16-le"))>300
         return len(value.encode())>480
-    paths=json.dumps(refs,ensure_ascii=False)
-    note=" 相关本机文件 "+paths if refs else ""
     with unsubmitted(meta):
+        hints=[]
+        for row in answers:
+            source={k:row[k] for k in ("id","task","tasks","positions","merged","phase","source") if k in row}
+            source["result_file"]=stage("result.txt",row["text"])
+            refs.append(source["result_file"])
+            meta["files"]=refs
+            meta.setdefault("sources",[]).append(source)
+            if row.get("merged"):
+                positions="、".join(map(str,row["positions"]))
+                hints.append(f"文件{len(refs)}来自 {row['id']}，是{len(row['tasks'])}项合并答复，本次转交第{positions}项输入对应的内容")
+        if hints:
+            text+=(" " if text else "")+"。".join(hints)+"。请核对题意，答复顺序可能不同。"
+        paths=json.dumps(refs,ensure_ascii=False)
+        note=" 相关本机文件 "+paths if refs else ""
         if via_file or (text and not inline and (too_long(text+note) or len(text.splitlines())>2)):
             if not text.strip(): raise e.Problem("请提供任务正文")
             meta["message_file"]=stage("task.txt",text)

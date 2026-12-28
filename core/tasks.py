@@ -87,7 +87,10 @@ class Batch:
         if not self.group or not item.get("native") or unresolved: return
         try:
             if item["kind"]=="agy":
-                records=native.agy_records(item,e.capture(item,30000,join=True),idle=state=="idle")
+                # A new task can cover the old footer before its own echo
+                # appears. Preserve the idle observation made by send.
+                closed=self.historical and item.get("closed_through",0)>=next(reversed(self.group.values()))[1]
+                records=native.agy_records(item,e.capture(item,30000,join=True),idle=closed or state=="idle")
             else:
                 since=next(iter(self.group.values()))[1]
                 records=native.replies(item,since).records

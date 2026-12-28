@@ -17,6 +17,8 @@ def parser():
         if session: a.add_argument("id")
         if name in ("send","new","steer","queue","draft"):
             a.add_argument("--file",action="append",default=[],metavar="PATH",help="附本机文件绝对路径，可重复")
+            a.add_argument("--from",dest="sources",action="append",default=[],nargs=2,
+                           metavar=("ID","TASK"),help="将其他任务的可核对答复作为本机文件附上，可重复")
             mode=a.add_mutually_exclusive_group()
             mode.add_argument("--inline",action="store_true",help="长文也直接粘贴")
             mode.add_argument("--via-file",action="store_true",help="正文通过 /tmp 下的私有文件传递")
@@ -144,6 +146,78 @@ def startup(i,submitted):
         state,source,ready="unknown","none",False
     return dict(id=i["id"],kind=i["kind"],created=True,state=state,state_source=source,ready=ready,submitted=submitted)
 
+def read_result(key,requested=None,*,limit=0,previous=False):
+    # A concurrent submission can race a long history read. Only a pinned,
+    # read-only lookup can be repeated, and only within this conversation.
+    i=native.identify(load(key))
+    for retry in range(3):
+        p=panes().get(i["target"])
+        i=refresh_session(i,p)
+        out=result_snapshot(i,p,requested,limit,previous)
+        current=load(key)
+        check_destination(current,destination(i))
+        changed=any(current.get(k)!=i.get(k) for k in ("turn","entered","native","human_input"))
+        if requested and retry<2 and (changed or p and p.get("unresolved")):
+            i=current
+            if not changed: time.sleep(.08)
+            continue
+        if changed: raise Problem("读取期间有新消息，请重新查看本轮答复")
+        return out
+
+
+def result_snapshot(i,p,requested,limit,previous):
+    s,joined=screen_pair(i) if p else ("","")
+    state,source=observed_state(i,p,s)
+    task=task_id(i)
+    out=None
+    if tasks.queued(i) or (requested is not None and requested!=task):
+        batch=tasks.Batch(i,state,task=requested,unresolved=p and p.get("unresolved"))
+        if previous:
+            for ids in reversed(batch.finished):
+                if task not in ids and batch.by_task[ids[0]][1].answer:
+                    out=batch.report(ids[0],limit,explicit=False)
+                    out.update(phase="previous",final=False)
+                    break
+        elif requested:
+            out=batch.report(requested,limit)
+        elif batch.active:
+            out=batch.report(batch.active[0],limit,explicit=False)
+        else:
+            out=batch.report(task,limit)
+            out.pop("task",None)
+        if out is not None and batch.pending and not batch.historical:
+            out["pending_tasks"]=batch.pending
+    if out is None:
+        out=native.report(i,p,joined,state,limit,previous)
+        if not previous and task: out["task"]=task
+    if requested and out["source"]=="screen" and out["phase"]!="observed":
+        out.update(text="",source="none",ambiguous=True,truncated=False,note="未核对到指定任务的答复")
+    return dict(id=i["id"],state=state,state_source=source,rev=screen_revision(i,s),**out)
+
+
+def exportable(row):
+    return row["text"] and not row["ambiguous"] and row["phase"] in ("previous","final","observed")
+
+
+def prepare(a,body,kind):
+    # Resolve every source first. No staging or destination input if one is
+    # missing, and no second copy of an answer shared by several submissions.
+    answers={}
+    for key,task in a.sources:
+        if not task: raise Problem("请指定来源任务编号")
+        row=read_result(key,task)
+        if not exportable(row) or row.get("task")!=task:
+            raise Problem(f"{key} 的任务 {task} 暂无可核对的答复，未转交")
+        group=tuple(row.get("tasks") or [task])
+        source=answers.setdefault(group,row)
+        if len(group)>1:
+            positions=source.setdefault("positions",[])
+            n=group.index(task)+1
+            if n not in positions: positions.append(n)
+    return messages.prepare(body,a.file,inline=a.inline,via_file=a.via_file,
+                            kind=kind,answers=answers.values())
+
+
 def execute(a):
     op=a.op
     if op=="open":
@@ -162,8 +236,7 @@ def execute(a):
                 if (entry["state"]=="ended" and entry["kind"]==a.kind and entry["native"]==a.resume
                         and entry["cwd"]==cwd and native.missing_history(entry)):
                     raise Problem(f"{a.kind} 未保存这条对话或记录已不可用。请在原目录新建会话或用 hd history {a.kind} 选择历史")
-        msg,meta=messages.prepare(message(a.task,a.keep_eol) if a.task is not None else None,
-                                  a.file,inline=a.inline,via_file=a.via_file,kind=a.kind)
+        msg,meta=prepare(a,message(a.task,a.keep_eol) if a.task is not None else None,a.kind)
         with messages.unsubmitted(meta):
             i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         if msg is None: return startup(i,False)
@@ -174,6 +247,7 @@ def execute(a):
         except COMMAND_ERRORS as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
             error.details=startup(i,bool(meta.get("submitted")))|meta|getattr(e,"details",{})
+            messages.discard(error.details)
             raise error from e
         return dict(startup(current,True),before=before,**meta)
     if op=="history":
@@ -219,51 +293,17 @@ def execute(a):
         return out
     if op=="result":
         if a.chars<0: raise Problem("答复长度不能为负数，0 表示全部")
-        i=native.identify(load(a.id))
-        p=panes().get(i["target"])
-        i=refresh_session(i,p)
-        s,joined=screen_pair(i) if p else ("","")
-        state,source=observed_state(i,p,s)
-        task=task_id(i)
-        limit=0 if a.via_file else a.chars
-        out=None
-        if tasks.queued(i) or (a.task is not None and a.task!=task):
-            batch=tasks.Batch(i,state,task=a.task,unresolved=p and p.get("unresolved"))
-            if a.previous:
-                for ids in reversed(batch.finished):
-                    if task not in ids and batch.by_task[ids[0]][1].answer:
-                        out=batch.report(ids[0],limit,explicit=False)
-                        out.update(phase="previous",final=False)
-                        break
-            elif a.task:
-                out=batch.report(a.task,limit)
-            elif batch.active:
-                out=batch.report(batch.active[0],limit,explicit=False)
-            else:
-                out=batch.report(task,limit)
-                out.pop("task",None)
-            if out is not None and batch.pending and not batch.historical:
-                out["pending_tasks"]=batch.pending
-        if out is None:
-            out=native.report(i,p,joined,state,limit,a.previous)
-            if not a.previous and task: out["task"]=task
-        current=load(a.id)
-        check_destination(current,destination(i))
-        if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
-            raise Problem("读取期间有新消息，请重新查看本轮答复")
-        if a.task and out["source"]=="screen" and out["phase"]!="observed":
-            out.update(text="",source="none",ambiguous=True,truncated=False,note="未核对到指定任务的答复")
+        out=read_result(a.id,a.task,limit=0 if a.via_file else a.chars,previous=a.previous)
         if a.via_file:
-            if not out["text"] or out["ambiguous"] or out["phase"] not in ("previous","final","observed"):
-                raise Problem("没有可核对的答复，未写文件")
+            if not exportable(out): raise Problem("没有可核对的答复，未写文件")
             out["result_file"]=messages.stage("result.txt",out.pop("text"))
-        return dict(id=a.id,state=state,state_source=source,rev=screen_revision(i,s),**out)
+        return out
     if op=="reopen": return startup(pilot.reopen(a.id),False)
     if op=="retry": return pilot.retry(a.id,a.if_rev)
     if op in ("send","steer","queue","draft"):
         initial=load(a.id)
-        body="" if a.text is None and a.file and sys.stdin.isatty() else message(a.text if a.text is not None else "-",a.keep_eol)
-        msg,meta=messages.prepare(body,a.file,inline=a.inline,via_file=a.via_file,kind=initial["kind"])
+        body="" if a.text is None and (a.file or a.sources) and sys.stdin.isatty() else message(a.text if a.text is not None else "-",a.keep_eol)
+        msg,meta=prepare(a,body,initial["kind"])
         return pilot.send(a.id,msg,a.if_rev,initial=initial,intent=op,legacy=getattr(a,"queue",False),meta=meta)
     if op=="wait":
         idle=3 if a.idle is None else a.idle
@@ -355,10 +395,12 @@ if __name__=="__main__":
         if args.op=="wait" and any(x["event"]=="timeout" for x in ret): sys.exit(3)
         if args.op in ("read","inspect") and isinstance(ret,list) and any("error" in x for x in ret): sys.exit(2)
     except COMMAND_ERRORS as e:
-        if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**getattr(e,"details",{})),ensure_ascii=False))
+        details=getattr(e,"details",{})
+        if "args" in locals() and args.op in ("new","send","queue","steer","draft"):
+            details.setdefault("submitted",False)
+        if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**details),ensure_ascii=False))
         else:
             print("hd:",e,file=sys.stderr)
-            details=getattr(e,"details",{})
             if "view" in details: display(args.op,details)
             for name in ("message_file","file_list"):
                 if details.get(name): print(f"{name}={details[name]}",file=sys.stderr)

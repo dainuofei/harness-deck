@@ -320,6 +320,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread
     begin_turn(i)
     i.pop("recent_turns",None)
     i.pop("followups",None)
+    i.pop("closed_through",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
     i.pop("codex_previous",None)
@@ -875,7 +876,11 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 if already and intent=="steer":
                     raise Problem("已有排队消息，不能确保只提前发送本条")
                 i=invalidate_input(i)
+                # An I/O error during paste cannot prove the editor never
+                # received the paths. Keep staged files in that case.
+                delivery["pasted"]=None
                 paste(i,text.encode())
+                delivery["pasted"]=True
                 try:
                     submit=verify_paste(i,p,field,text,queue,state,intent)
                 except (Problem,OSError,ValueError,subprocess.SubprocessError) as exc:
@@ -889,6 +894,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 delivery["submitted"]=True
                 if active: delivery["delivery"]=intent+"_requested"
                 i.update(sent=time.time(),before=before,busy_seen=False)
+                if state=="idle" and i.get("turn") and i["kind"]=="agy":
+                    i["closed_through"]=i["turn"][1]
                 follow=(intent if active else "queue") if state=="busy" else None
                 # Agy Enter always queues first. Only Alt+M promotes it.
                 if follow=="steer" and i["kind"]=="agy": follow="queue"

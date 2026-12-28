@@ -12,6 +12,7 @@ import time
 
 import controls
 import engine as e
+import messages
 import native
 import surface
 import tasks
@@ -663,6 +664,7 @@ def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
                       human=initial.get("human_input",0),delivery=delivery)
     except ERRORS as exc:
         exc.details=dict(delivery,**getattr(exc,"details",{}))
+        messages.discard(exc.details)
         raise
     if intent=="draft":
         try:
