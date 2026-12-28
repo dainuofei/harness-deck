@@ -11,7 +11,9 @@ from viewport import ACCENT, NAMES, PALETTE, STATES, Viewport, clip, paint, text
 
 MIN_WIDTH, MIN_HEIGHT = 38, 8  # including borders, plus one shared footer row
 PANE_ERRORS = (e.Problem, OSError, ValueError, subprocess.SubprocessError)
-NEXT = (b'\035', b'\033[93;5u', b'\033[27;5;93~')
+# Ghostty disambiguates Ctrl+[ from Escape. A bare ESC belongs to the agent.
+FOCUS_STEP = {b'\033[91;5u': -1, b'\033[27;5;91~': -1,
+              b'\035': 1, b'\033[93;5u': 1, b'\033[27;5;93~': 1}
 F_KEYS = {b'\033O' + bytes([80 + j]): j for j in range(4)}
 F_KEYS.update({f'\033[{n}~'.encode(): j for j, n in enumerate((11, 12, 13, 14, 15, 17))})
 F_KEYS.update({f'\033[{57364 + j}u'.encode(): j for j in range(6)})
@@ -350,12 +352,14 @@ class Grid:
                 label += f' ↔ F{self.visible.index(self.drop)+1}'
             frame[-1] = paint(clip(label + '   Release to swap   Esc cancel', cols), 222, True)
         elif self.paused or not self.active.pane:
-            hint = (self.paused or self.active.stopped) + r'  Ctrl+] Next  Ctrl+\ List'
+            hint = (self.paused or self.active.stopped) + r'  Ctrl+[  Ctrl+]  Ctrl+\ List'
             frame[-1] = paint(clip(hint, cols), 215, True)
         elif self.order.dirty:
             frame[-1] = paint(clip(r'Order not saved  Ctrl+\ List', cols), 215)
         else:
-            tail = r'  Ctrl+] Next  Ctrl+\ List' + page
+            tail = r'  Ctrl+[ Prev  Ctrl+] Next  Ctrl+\ List' + page
+            if len(keys + tail) + 1 > cols:
+                tail = r'  Ctrl+[  Ctrl+]  Ctrl+\ List' + page
             hint = keys + tail
             for extra in (' Focus  Shift+F# Swap', '  ⇧F# Swap', ' Focus'):
                 if text_width(hint + extra) + 1 <= cols:
@@ -384,13 +388,14 @@ class Grid:
             self.cancel_drag()
             if not paste and key == b'\033':
                 return
-            if click and (paste or (key not in NEXT and key not in F_KEYS and key not in SWAP_KEYS)):
+            if click and (paste or (key not in FOCUS_STEP and key not in F_KEYS and key not in SWAP_KEYS)):
                 # Text can arrive between mouse-down and mouse-up.
                 self.focus(pending)
-        if not paste and key in NEXT:
+        if not paste and key in FOCUS_STEP:
             start = self.tiles.index(self.active)
+            step = FOCUS_STEP[key]
             for offset in range(1, len(self.tiles)+1):
-                tile = self.tiles[(start+offset) % len(self.tiles)]
+                tile = self.tiles[(start + step * offset) % len(self.tiles)]
                 if not tile.stopped:
                     self.focus(tile)
                     break

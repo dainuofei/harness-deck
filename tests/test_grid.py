@@ -90,6 +90,34 @@ class GridTest(unittest.TestCase):
         self.assertIsNone(b.grid)
         self.assertEqual(b.selected, 'agent1')
 
+    def test_previous_and_next_follow_grid_order_across_pages(self):
+        b = self.browser(6, (80, 24))
+        b.event('g')
+        b.event(b'\033[1;2R')  # Swap F1 and F3 without changing the active agent.
+        b.grid.tiles[1].stop('Ended')
+        b.grid.tiles[5].stop('Disconnected')
+        for key, ident, page in ((b'\033[91;5u', 'agent2', 1),
+                                 (b'\033[27;5;91~', 'agent4', 2),
+                                 (b'\033[91;5u', 'agent3', 1),
+                                 (b'\035', 'agent4', 2),
+                                 (b'\033[93;5u', 'agent2', 1),
+                                 (b'\033[27;5;93~', 'agent0', 1)):
+            b.event(key)
+            self.assertEqual((b.grid.active.item['id'], b.grid.page), (ident, page))
+        self.sent.assert_not_called()
+
+    def test_split_previous_key_native_escape_and_bracketed_paste(self):
+        b = self.browser(3)
+        events = Input(lambda: bool(b.grid), lambda: bool(b.grid))
+        for part in (b'gfirst\033[9', b'1;5uend\035back', b'\033', b'',
+                     b'\033[200~\033[91;5u\033[201~', b'\x07'):
+            for key in events.feed(part):
+                b.event(key)
+        self.assertEqual([(c.args[0]['id'], c.args[1]) for c in self.sent.call_args_list],
+                         [('agent0', b'first'), ('agent2', b'end'), ('agent0', b'back'),
+                          ('agent0', b'\033'), ('agent0', b'\033[91;5u'), ('agent0', b'\x07')])
+        self.assertFalse(self.sent.call_args_list[-2].kwargs['raw'])
+
     def test_filter_marks_paging_and_resize(self):
         b = self.browser(6, (80, 22))
         for k in ('/', 'g', ' '):
@@ -516,6 +544,17 @@ class GridTerminal(unittest.TestCase):
         self.wait('IN-SECOND')
         self.assertTrue(self.log(1).endswith(b'-IN-SECOND'))
         self.assertTrue(all(b'NOT-FOR-OTHERS' not in self.log(j) for j in range(1, 6)))
+
+    def test_bidirectional_focus_keeps_escape_native(self):
+        self.key('g')
+        self.wait('Ctrl+[ Prev', 'Ctrl+] Next', 'READY5')
+        self.key('-l', '\033[91;5uL\033[27;5;91~M\035N\033[93;5uR')
+        self.wait('READY5> LN', 'READY4> M', 'READY0> R')
+        self.key('Escape')
+        end = time.monotonic() + 2
+        while time.monotonic() < end and not self.log(0).endswith(b'\033'):
+            time.sleep(.02)
+        self.assertEqual([self.log(j) for j in range(6)], [b'R\033', b'', b'', b'', b'M', b'LN'])
 
     def test_custom_order_swaps_and_restart(self):
         self.key('Down', 'Down', 'Space', 'Home', 'Space', 'Down', 'Down', 'Down', 'Space',
