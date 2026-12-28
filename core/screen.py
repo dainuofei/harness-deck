@@ -1,4 +1,4 @@
-"""Two-pane session browser. Only the focused pane receives keyboard input."""
+"""Session list, single input and interactive grid sharing one outer terminal."""
 import contextlib
 import os
 import re
@@ -11,6 +11,7 @@ import tty
 
 import engine as e
 import native
+from grid import Grid
 from pane import Pane
 from preview import RESET, SGR, view_lines, width
 from viewport import ACCENT, NAMES, PALETTE, STATES, Viewport, clip, paint, safe, text_width
@@ -71,8 +72,9 @@ class Paste(bytes):
 
 class Input:
     """Handle coalesced arrows, split escape sequences and UTF-8 search text."""
-    def __init__(self, focused=lambda: False):
+    def __init__(self, focused=lambda: False, grid=lambda: False):
         self.focused = focused
+        self.grid = grid
         self.buf = b''
         self.paste = None
         self.deadline = 0
@@ -118,13 +120,15 @@ class Input:
                                            re.fullmatch(rb'\033\[[0-9:;<]*', b)):
                     return
                 seq = re.match(rb'\033(?:\[[0-9:;<]*[A-Za-z~]|O[A-Z])', b)
-                if seq:
+                if self.grid() and b[:1] in (b'\035', b'\r'):
+                    n = 1
+                elif seq:
                     n = seq.end()
                 else:
-                    boundary = re.search(rb'[\033\034]', b[1:])
+                    boundary = re.search(rb'[\033\034\035\r]' if self.grid() else rb'[\033\034]', b[1:])
                     n = boundary.start() + 1 if boundary else len(b)
                 key, self.buf = b[:n], b[n:]
-                if key in (b'\033[D', b'\033OD'):
+                if not self.grid() and key in (b'\033[D', b'\033OD'):
                     yield 'left'
                 elif key in (b'\033[92;5u', b'\033[27;5;92~'):
                     yield 'list'
@@ -152,7 +156,7 @@ class Input:
 
 
 class Browser(Viewport):
-    def __init__(self, last='', note='', query=None, *, picker=''):
+    def __init__(self, last='', note='', query=None, *, picker='', marked=None):
         self.picker = picker
         self.selected = last
         self.notice = note
@@ -170,8 +174,10 @@ class Browser(Viewport):
         self.size = None
         self.title = None
         self.pane = None
+        self.grid = None
+        self.marked = marked if marked is not None else set()
         self.cursor = None
-        self.exit_prefix = b''
+        self.exit_prefix = {}
         self.exiting = {}
 
     def manual_key(self, target, key):
@@ -179,19 +185,23 @@ class Browser(Viewport):
         # still needs an explicit Enter. Ctrl+C can also just interrupt work.
         enter = not isinstance(key, Paste) and key.endswith(b'\r')
         chunk = key[:-1] if enter else key
-        prefix = self.exit_prefix + chunk if len(chunk) <= 5 else b''
-        self.exit_prefix = prefix if any(cmd.startswith(prefix) for cmd in EXIT_COMMANDS) else b''
+        prefix = self.exit_prefix.pop(target, b'')
+        prefix = prefix + chunk if len(chunk) <= 5 else b''
+        if not enter and prefix and any(cmd.startswith(prefix) for cmd in EXIT_COMMANDS):
+            self.exit_prefix[target] = prefix
         shortcut = not isinstance(key, Paste) and key.endswith(EXIT_KEYS)
-        if shortcut or (enter and self.exit_prefix in EXIT_COMMANDS):
+        if shortcut or (enter and prefix in EXIT_COMMANDS):
             self.exiting[target] = time.monotonic() + EXIT_WINDOW
         else:
             self.exiting.pop(target, None)
-        if enter:
-            self.exit_prefix = b''
 
     def index(self):
         # A modal picker stays open even if sessions appear in another window.
-        entries = [] if self.picker else e.listing(True, targets=True)
+        # Keep checking registrations, but don't capture screens on other pages.
+        options = {}
+        if self.grid:
+            options['detail_targets'] = {t.item['target'] for t in self.grid.readers()}
+        entries = [] if self.picker else e.listing(True, targets=True, **options)
         if self.exiting:
             now = time.monotonic()
             self.exiting = {t: until for t, until in self.exiting.items() if until > now}
@@ -203,9 +213,14 @@ class Browser(Viewport):
                     if str(item['exit']) == '0' and e.remove(item['id'], exited_target=target):
                         removed = True
             if removed:
-                entries = e.listing(True, targets=True)
+                entries = e.listing(True, targets=True, **options)
                 if not entries:
                     self.query = None
+        self.next_index = float('inf') if self.picker else time.monotonic() + 1.5
+        self.marked.intersection_update(i['target'] for i in entries if i['state'] != 'ended')
+        if self.grid:
+            self.grid.sync(entries)
+            return
         if self.frozen is not None and not any(
                 i['id'] == self.selected and e.destination(i) == self.frozen_target for i in entries):
             self.follow()
@@ -220,7 +235,6 @@ class Browser(Viewport):
             # pane. Recheck on the slower list refresh, not on every frame.
             self.cache = None
             self.next_frame = 0
-        self.next_index = float('inf') if self.picker else time.monotonic() + 1.5
 
     def filter(self):
         q = (self.query or '').casefold()
@@ -272,12 +286,31 @@ class Browser(Viewport):
         self.notice = ''
 
     def blur(self):
-        self.exit_prefix = b''
+        self.exit_prefix.clear()
         self.follow()
         self.copied_until = 0
         if self.pane:
             self.pane.close()
             self.pane = self.cache = None
+            self.next_frame = self.next_index = 0
+
+    def open_grid(self):
+        items = [i for i in self.entries if i['state'] != 'ended'
+                 and (not self.marked or i['target'] in self.marked)]
+        if not items:
+            self.notice = 'No live sessions'
+            return
+        self.follow()
+        self.click = (0, -1)
+        self.grid = Grid(items, self.selected, self.size)
+
+    def close_grid(self):
+        if self.grid:
+            self.selected = self.grid.active.item['id']
+            self.grid.close()
+            self.grid = None
+            self.exit_prefix.clear()
+            self.cache = None
             self.next_frame = self.next_index = 0
 
     def sample(self):
@@ -390,6 +423,8 @@ class Browser(Viewport):
             y = 3 + (j - self.first) * stride
             focus = j == self.pos
             mark = paint('▎ ', 244 if self.pane else ACCENT, True) if focus else '  '
+            if item['target'] in self.marked:
+                mark = paint('▎' if focus else ' ', ACCENT) + paint('● ', ACCENT, True)
             title = clip(item['title'], self.side - 4)
             left[y] = mark + paint(title, 255 if focus else 249, focus)
             self.targets[y] = j
@@ -400,6 +435,13 @@ class Browser(Viewport):
                 left[y + 1] = '  ' + paint(tag, PALETTE[k]) + caption
                 self.targets[y + 1] = j
         if not footer and not self.pane:
+            label = 'g grid' + (f' ({len(self.marked)})' if self.marked else '')
+            space = next((s for s in ('Space mark', 'Space +') if len(label) + len(s) + 4 <= self.side), '')
+            left[rows - 1] = '  ' + paint(label, ACCENT if self.marked else 245) + paint('  ' + space)
+            for x in range(2, 2 + len(label)):
+                self.shortcuts[x, rows - 1] = 'grid'
+            for x in range(4 + len(label), 4 + len(label) + len(space)):
+                self.shortcuts[x, rows - 1] = 'mark'
             gap = '  ' if self.side < 15 else '   '
             labels = []
             start = 2
@@ -456,6 +498,12 @@ class Browser(Viewport):
                     self.blur()
                 else:
                     self.pane.resize(self.body_width, rows - 3)
+            if self.grid:
+                self.grid.resize(self.size)
+        if self.grid:
+            frame, cursor = self.grid.draw()
+            self.present(frame, 'hd · Grid · ' + safe(self.grid.active.item['id']), cursor)
+            return
         self.targets = {}
         self.shortcuts = {}
         self.launch_columns = range(0)
@@ -477,18 +525,23 @@ class Browser(Viewport):
             if time.monotonic() >= self.next_frame:
                 self.sample()
             frame = self.session_frame(footer)
+        title = 'hd' if self.empty or not self.selected else 'hd · ' + safe(self.selected)
+        cursor = self.pane.cursor if self.pane and not self.drag else None
+        if cursor is not None:
+            cursor = cursor[0] + self.side + 3, cursor[1] + 3
+        self.present(frame, title, cursor)
+
+    def present(self, frame, title, cursor):
         changes = [f'\033[{y+1};1H\033[2K' + row for y, row in enumerate(frame)
                    if y >= len(self.frame) or row != self.frame[y]]
-        title = 'hd' if self.empty or not self.selected else 'hd · ' + safe(self.selected)
         if self.title != title:
             changes.insert(0, '\033]2;' + title + '\007')
             self.title = title
-        cursor = self.pane.cursor if self.pane and not self.drag else None
         if changes or cursor != self.cursor:
             self.cursor = cursor
             if cursor is not None:
                 x, y = cursor
-                changes.append(f'\033[{y+4};{x+self.side+4}H\033[?25h')
+                changes.append(f'\033[{y+1};{x+1}H\033[?25h')
             sys.stdout.write('\033[?2026h\033[?25l' + ''.join(changes) + '\033[?2026l')
             sys.stdout.flush()
         self.frame = frame
@@ -579,6 +632,8 @@ class Browser(Viewport):
 
     def event(self, key):
         op = self.handle(key)
+        if op in ('grid', 'mark'):
+            return self.handle('g' if op == 'grid' else ' ')
         if op in ('open', 'new', 'history', 'actions') and self.size and (self.size[0] < 46 or self.size[1] < 8):
             self.notice = 'Resize to 46 x 8 to continue'
             return
@@ -587,6 +642,15 @@ class Browser(Viewport):
     def handle(self, key):
         self.notice = ''
         self.copied_until = 0
+        if self.grid:
+            if key == 'list':
+                self.close_grid()
+                self.index()
+            else:
+                target = self.grid.handle(key, paste=isinstance(key, Paste))
+                if target:
+                    self.manual_key(target, key)
+            return
         if isinstance(key, tuple):
             return self.mouse(*key)
         if self.drag:
@@ -632,15 +696,22 @@ class Browser(Viewport):
             self.query = ''
         elif key in ('j', 'k'):
             self.choose(self.pos + (1 if key == 'j' else -1))
+        elif key == ' ' and not self.empty and self.item:
+            if self.item['state'] != 'ended':
+                self.marked.symmetric_difference_update([self.item['target']])
+        elif key == 'g' and not self.empty:
+            self.open_grid()
         elif not self.picker:
             return {'n': 'new', '+': 'new', 'h': 'history',
                     'e': 'rename', 'd': 'close',
                     '?': 'actions'}.get(key)
 
     def run(self, focus_target=None):
-        events = Input(lambda: self.pane is not None)
+        events = Input(lambda: self.pane is not None or self.grid is not None,
+                       lambda: self.grid is not None)
         with terminal() as fd, contextlib.ExitStack() as cleanup:
             cleanup.callback(self.blur)
+            cleanup.callback(self.close_grid)
             if focus_target:
                 selected = self.selected
                 self.index()
@@ -659,10 +730,17 @@ class Browser(Viewport):
                 pending = bool(events.buf) and events.paste is None
                 deadline = events.deadline if pending else time.monotonic() + .12
                 readers = [fd]
+                tiles = self.grid.readers() if self.grid else []
+                for tile in tiles:
+                    readers.append(tile.pane)
+                    deadline = min(deadline, tile.next_frame)
                 if self.pane:
                     readers.append(self.pane)
                     deadline = min(deadline, self.next_frame)
                 ready = select.select(readers, [], [], max(0, deadline - time.monotonic()))[0]
+                for tile in tiles:
+                    if tile.pane in ready:
+                        tile.changed(tile is self.grid.active)
                 if self.pane in ready:
                     if self.pane.changed():
                         self.next_frame = min(self.next_frame, time.monotonic() + .012)

@@ -274,7 +274,7 @@ def status(i,p,s):
     if not p["paste"]: return "starting" if time.time()-i["created"]<15 else "inspect"
     return "quiet" if time.time()-p["activity"]>=2 else "active"
 
-def listing(details=False,*,targets=False):
+def listing(details=False,*,targets=False,detail_targets=None):
     import native
     entries=items()
     if not entries: return []
@@ -287,7 +287,7 @@ def listing(details=False,*,targets=False):
         if targets and auto_title(i) and not i["native"] and (i.get("probe") or "selecting" in i):
             i=native.identify(i)
         state="ended" if not p or p["dead"] else "active"
-        if details and p and not p["dead"]:
+        if details and p and not p["dead"] and (detail_targets is None or i["target"] in detail_targets):
             try: state=status(i,p,capture(i,join=True))
             except Problem: pass
         out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|

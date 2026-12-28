@@ -174,9 +174,10 @@ def menu(last="", focus=False):
             focus_target = e.destination(e.refresh_session(initial, e.panes().get(initial["target"])))
     note = ""
     query = None
+    marked = set()
     while True:
         try:
-            browser = Browser(last, note, query)
+            browser = Browser(last, note, query, marked=marked)
             op, key = browser.run(focus_target)
             if op == "quit":
                 return
