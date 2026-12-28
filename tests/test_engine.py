@@ -130,6 +130,19 @@ class Test(unittest.TestCase):
         self.assertEqual(path.parent.stat().st_mode & 0o077,0)
         self.assertIn(str(path),msg)
         self.assertIn(str(attachment),msg if not meta.get("file_list") else Path(meta["file_list"]).read_text())
+        self.assertLessEqual(len(msg.encode("utf-16-le")),300)
+        # The extra ASCII character crosses OpenCode's paste limit even
+        # though this prompt still fits in the byte budget.
+        edge="x"*124+"🌸"*13
+        self.assertEqual(deck.messages.prepare(edge,[],kind="opencode"),(edge,{}))
+        staged=e.ROOT/"pending"
+        staged.mkdir()
+        self.addCleanup(shutil.rmtree,staged,ignore_errors=True)
+        with patch.object(deck.messages.tempfile,"mkdtemp",return_value=str(staged)), \
+             patch.object(deck,"create",side_effect=e.Problem("unavailable")):
+            with self.assertRaisesRegex(e.Problem,"unavailable"):
+                deck.execute(deck.parser().parse_args(["new","opencode","--task",edge+"x"]))
+        self.assertFalse(staged.exists())
 
     def test_a_screen_version_cannot_be_used_on_an_identical_replacement(self):
         old=e.read("desk")

@@ -154,8 +154,6 @@ def execute(a):
         for i in items(): native.identify(i)
         return listing(True)
     if op=="new":
-        msg,meta=messages.prepare(message(a.task,a.keep_eol) if a.task is not None else None,
-                                  a.file,inline=a.inline,via_file=a.via_file,kind=a.kind)
         if a.resume:
             # Only preflight IDs managed here. External resumes belong to the CLI.
             cwd=directory(a.cwd)
@@ -163,16 +161,19 @@ def execute(a):
                 if (entry["state"]=="ended" and entry["kind"]==a.kind and entry["native"]==a.resume
                         and entry["cwd"]==cwd and native.missing_history(entry)):
                     raise Problem(f"{a.kind} 未保存这条对话或记录已不可用。请在原目录新建会话或用 hd history {a.kind} 选择历史")
-        i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
+        msg,meta=messages.prepare(message(a.task,a.keep_eol) if a.task is not None else None,
+                                  a.file,inline=a.inline,via_file=a.via_file,kind=a.kind)
+        with messages.unsubmitted(meta):
+            i=create(a.kind,a.id,a.cwd,a.title,a.resume,a.model)
         if msg is None: return startup(i,False)
         try:
             before=send(i["id"],msg,target=i["target"],launch=True,delivery=meta)
-        except Problem as e:
+            current=load(i["id"])
+            if current["target"]!=i["target"]: raise Problem("首条消息已提交，原会话随后被更换")
+        except COMMAND_ERRORS as e:
             error=Problem("已创建 "+i["id"]+"。"+str(e))
-            error.details=startup(i,False)|meta|getattr(e,"details",{})
+            error.details=startup(i,bool(meta.get("submitted")))|meta|getattr(e,"details",{})
             raise error from e
-        current=load(i["id"])
-        if current["target"]!=i["target"]: raise Problem("首条消息已提交，原会话随后被更换")
         return dict(startup(current,True),before=before,**meta)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
@@ -338,6 +339,9 @@ if __name__=="__main__":
         if "args" in locals() and args.json: print(json.dumps(dict(error=str(e),**getattr(e,"details",{})),ensure_ascii=False))
         else:
             print("hd:",e,file=sys.stderr)
-            if "view" in getattr(e,"details",{}): display(args.op,e.details)
+            details=getattr(e,"details",{})
+            if "view" in details: display(args.op,details)
+            for name in ("message_file","file_list"):
+                if details.get(name): print(f"{name}={details[name]}",file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt: sys.exit(130)

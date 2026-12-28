@@ -599,15 +599,15 @@ def interrupt(key,expected=None):
 
 def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
     delivery=dict(meta or {})
-    saved=load_memory(key).get("observed",{})
-    target=e.destination(initial)
-    if not expected and saved and (saved["target"]!=target or saved["human"]!=initial.get("human_input")):
-        raise Problem("目标或人工输入已变化，请先 inspect")
-    if intent in ("steer","queue"): delivery["delivery"]=intent+"_requested"
     try:
+        saved=load_memory(key).get("observed",{})
+        target=e.destination(initial)
+        if not expected and saved and (saved["target"]!=target or saved["human"]!=initial.get("human_input")):
+            raise Problem("目标或人工输入已变化，请先 inspect")
+        if intent in ("steer","queue"): delivery["delivery"]=intent+"_requested"
         before=e.send(key,text,expected=expected,queue=legacy,target=target,intent=intent,
                       human=initial.get("human_input",0),delivery=delivery)
-    except Problem as exc:
+    except ERRORS as exc:
         exc.details=dict(delivery,**getattr(exc,"details",{}))
         raise
     if intent=="draft":
