@@ -267,13 +267,23 @@ def task_id(i, turn=None):
         return revision(json.dumps([destination(i),turn]))
     return None
 
-def task_window(i,task):
-    """Only retain submission fingerprints and boundaries, never prompt or answer bodies."""
+def task_group(i,task=None):
+    """Return consecutive busy submissions and the next independent input boundary.
+
+    The last submission ('turn') guards the editor. It need not be the
+    input the native client is currently working on.
+    """
     turns=i.get("recent_turns",[])+[i.get("turn")]
-    for prior,following in zip(turns,turns[1:]):
-        if prior[0] and following and task_id(i,prior)==task:
-            return prior[0],prior[1],following[1]
-    raise Problem("任务不属于当前对话或已超出最近的记录范围，未返回其他轮答复")
+    ids=[task_id(i,t) if t else None for t in turns]
+    if task is not None and task not in ids:
+        raise Problem("任务不属于当前对话或已超出最近的记录范围，未返回其他轮答复")
+    left=right=ids.index(task) if task is not None else len(ids)-1
+    follow=i.get("followups",{})
+    while left and ids[left] in follow and ids[left-1]: left-=1
+    while right+1<len(ids) and ids[right+1] in follow: right+=1
+    group={ids[j]:turns[j] for j in range(left,right+1) if ids[j]}
+    end=turns[right+1][1] if right+1<len(ids) else None
+    return group,end
 
 def check_destination(i, expected):
     if destination(i)!=expected:
@@ -290,9 +300,17 @@ def screen_revision(i, screen):
     return revision(json.dumps([destination(i),i.get("native"),i.get("turn"),i.get("entered"),i.get("screen_input"),frame],
                                ensure_ascii=False))
 
-def begin_turn(i):
+def begin_turn(i,*,follow=False):
     if i.get("turn"):
-        i["recent_turns"]=(i.get("recent_turns",[])+[i["turn"]])[-16:]
+        recent=i.get("recent_turns",[])+[i["turn"]]
+        # Never cut a live queue in half. Trim at independent boundaries.
+        if not follow and len(recent)>64:
+            recent=recent[-64:]
+            links=i.get("followups",{})
+            while recent and task_id(i,recent[0]) in links: recent.pop(0)
+            keep={task_id(i,t) for t in recent}
+            i["followups"]={k:v for k,v in links.items() if k in keep}
+        i["recent_turns"]=recent
     # Retire obsolete data from older installations only at a real boundary.
     for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted"):
         i.pop(key,None)
@@ -301,6 +319,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread
     """Start a new input generation under locked(), preserving the pane and label."""
     begin_turn(i)
     i.pop("recent_turns",None)
+    i.pop("followups",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
     i.pop("codex_previous",None)
@@ -606,7 +625,7 @@ def unlinked_peers(i, entries):
             and o["kind"]==i["kind"] and o["cwd"]==i["cwd"]
             and not o["native"]}
 
-def record_submission(i,text,submitted):
+def record_submission(i,text,submitted,*,follow=None):
     """Track the latest submission separately from first-turn identity evidence."""
     command=chat_command(i["kind"],text.strip())
     if command:
@@ -619,8 +638,9 @@ def record_submission(i,text,submitted):
         save(i)
         return
     unlinked=not i["native"] and "selecting" not in i and not i.get("probe") and not i.get("codex_thread")
-    begin_turn(i)
+    begin_turn(i,follow=bool(follow))
     i["turn"]=[revision(text.strip()),int(submitted*1000)]
+    if follow: i.setdefault("followups",{})[task_id(i)]=dict(mode=follow)
     i["busy_seen"]=False
     if unlinked and i["kind"]!="claude" and not i.get("oc_reserved"):
         i["probe"]=[i["turn"][0],submitted]
@@ -741,10 +761,18 @@ def confirm_busy_input(i,p,text,intent,delivery,already):
         if (destination(current)!=destination(i) or pane["pane"]!=p["pane"]
                 or current.get("turn")!=i.get("turn") or pane.get("unresolved")):
             return
-        proof=native.busy_receipt(current,text)
+        receipt={}
+        proof=native.busy_receipt(current,text,receipt)
+        if receipt:
+            current["followups"][task_id(current)].update(receipt)
+            save(current)
         if proof in ("accepted","steer_pending") or (proof=="queued" and intent=="queue"):
             delivery.update(delivery=proof,evidence="native")
             return
+        if proof=="recorded" and intent=="queue":
+            # Agy records input before execution. Prefer an explicit queue
+            # line below, but retain this evidence when the line is clipped.
+            delivery.update(delivery="accepted",evidence="native")
         if status(current,pane)!="busy": return
         if intent=="steer" and kind=="opencode": continue
         _,shown=screen_pair(current)
@@ -764,6 +792,9 @@ def confirm_busy_input(i,p,text,intent,delivery,already):
             chord="C-x C-s" if kind=="claude" else "M-m"
             tm("send-keys","-c","","-t",p["pane"],*chord.split())
             delivery.update(keys="Enter "+chord,delivery="steer_requested",evidence=evidence)
+            if kind=="agy":
+                current["followups"][task_id(current)]["mode"]="steer"
+                save(current)
         return
 
 
@@ -858,7 +889,10 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 delivery["submitted"]=True
                 if active: delivery["delivery"]=intent+"_requested"
                 i.update(sent=time.time(),before=before,busy_seen=False)
-                record_submission(i,text,submitted)
+                follow=(intent if active else "queue") if state=="busy" else None
+                # Agy Enter always queues first. Only Alt+M promotes it.
+                if follow=="steer" and i["kind"]=="agy": follow="queue"
+                record_submission(i,text,submitted,follow=follow)
                 if not text.lstrip().startswith("/") and task_id(i): delivery["task"]=task_id(i)
                 if active:
                     try: confirm_busy_input(i,p,text,intent,delivery,already)

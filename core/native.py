@@ -3,7 +3,8 @@ import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess, uuid
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save, claude_record,
+from typing import NamedTuple
+from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save, claude_record, task_group,
                     auto_title, compact, native_sessions, owner, panes, unlinked_peers)
 from preview import CONTROL
 
@@ -527,22 +528,29 @@ def milliseconds(stamp):
     try: return int(datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()*1000)
     except (ValueError,OverflowError,OSError): return None
 
+class Record(NamedTuple):
+    """Public output and the native user inputs that share it, in native order."""
+    inputs: tuple
+    phase: str
+    answer: tuple
+
 class Replies:
-    """Keep the current public reply, its predecessor and an optional exact lookup."""
-    def __init__(self,window=None):
+    """Fast latest read, optionally collecting a bounded sequence of public replies."""
+    def __init__(self,since=None):
         self.last=self.previous=None
         self.started=self.prompt=self.turn_id=self.user_text=None
         self.phase="unknown"
-        self.window=window
-        self.matches=[]
+        self.since=since
+        self.inputs=[]
+        self.records=[]
 
-    def match(self):
-        if self.window and self.last and self.phase=="final" and self.started is not None:
-            fingerprint,start,end=self.window
-            if self.prompt==fingerprint and start<=self.started<end: self.matches.append(self.last)
+    def flush(self):
+        if self.inputs:
+            self.records.append(Record(tuple(self.inputs),self.phase,self.last))
+            self.inputs=[]
 
-    def start(self,stamp,prompt=None,turn_id=None):
-        self.match()
+    def start(self,stamp,prompt=None,turn_id=None,*,join=False):
+        if not join or self.phase not in ("pending","progress"): self.flush()
         if self.last and self.phase=="final": self.previous=self.last
         self.last=None
         self.phase="pending"
@@ -550,6 +558,9 @@ class Replies:
         self.user_text=prompt if isinstance(prompt,str) else None
         self.prompt=revision(prompt.strip()) if isinstance(prompt,str) and prompt.strip() else None
         self.turn_id=turn_id
+        if (self.since is not None and self.prompt and self.started is not None
+                and self.started>=self.since):
+            self.inputs.append((self.prompt,self.started,turn_id))
 
     def answer(self,source,text,phase):
         if isinstance(text,str) and text:
@@ -643,7 +654,7 @@ def codex_replies(path,r):
     state=None
     waiting=set()
     queued=set()
-    for j in codex_events(path,r.window[1] if r.window else None):
+    for j in codex_events(path,r.since):
         if not isinstance(j,dict): continue
         if j.get("type")=="response_item":
             call=j.get("payload")
@@ -669,7 +680,10 @@ def codex_replies(path,r):
                 # Codex can steer within a turn without a second task_started.
                 # Keep the turn ID while dating the newly published input.
                 if state=="busy" and j.get("timestamp") and item.get("content"):
-                    r.start(j["timestamp"],text,r.turn_id)
+                    # The first UserMessage may be persisted after two more
+                    # Tab presses. Its task_started still identifies its turn.
+                    stamp=r.started if not r.prompt and r.started is not None else j["timestamp"]
+                    r.start(stamp,text,r.turn_id,join=True)
             elif (item.get("type")=="AgentMessage" and item.get("questions")
                   and isinstance(item.get("id"),str)):
                 questions=item["questions"]
@@ -681,7 +695,7 @@ def codex_replies(path,r):
             state="busy"
         elif event=="user_message":
             tid=r.turn_id if r.phase=="pending" else None
-            r.start(j.get("timestamp"),p.get("message"),p.get("turn_id") or tid)
+            r.start(j.get("timestamp"),p.get("message"),p.get("turn_id") or tid,join=bool(tid))
             state="busy"
         elif r.turn_id and p.get("turn_id") and r.turn_id!=p["turn_id"]:
             continue
@@ -690,6 +704,7 @@ def codex_replies(path,r):
             r.phase="aborted"
             state="idle"
         elif event=="task_complete" and r.phase!="aborted":
+            r.phase="unknown"
             r.answer("complete",p.get("last_agent_message"),"final")
             state="idle"
         elif event=="error":
@@ -778,7 +793,7 @@ def _agy_state(db,ident,cwd):
         WHERE conversation_id=? AND non_top_level=0""",(ident,)).fetchone()
     if not row or not workspace_matches(row[5],cwd): return None,None
     status,working,waiting,killed,stamp,_=row
-    if waiting: return "attention",None
+    if waiting: return "attention",milliseconds(stamp)
     if killed: return "error",milliseconds(stamp)
     if working or status=="CASCADE_RUN_STATUS_RUNNING": return "busy",milliseconds(stamp)
     if status=="CASCADE_RUN_STATUS_IDLE" and working==0 and waiting==0:
@@ -795,8 +810,8 @@ def lifecycle(i,p):
             row=claude_record(i,p)
             if row.get("sessionId")!=ident: return None,None
             state=row.get("status")
-            if state in ("waiting","needs_input"): return "attention",None
-            if state not in ("busy","idle","error"): return None,None
+            if state in ("waiting","needs_input"): state="attention"
+            if state not in ("busy","idle","error","attention"): return None,None
             started=milliseconds(row.get("promptedAt"))
             if state=="idle" and started and (row.get("statusUpdatedAt") or 0)<started:
                 return None,None
@@ -816,8 +831,13 @@ def lifecycle(i,p):
                 else: return None,None
         # Submission can precede publication of the new turn by seconds.
         # Neither a previous idle nor a previous failure may finish this one.
+        if started: p["native_start"]=started
         dated=state in ("idle","error") or (kind=="codex" and state=="attention")
-        if i.get("turn") and dated and (not started or started<i["turn"][1]):
+        boundary=i["turn"][1] if i.get("turn") else None
+        if state in ("attention","error") and i.get("followups"):
+            group,_=task_group(i)
+            if group: boundary=next(iter(group.values()))[1]
+        if dated and boundary is not None and (not started or started<boundary):
             return None,None
         return state,started
     except READ_ERRORS:
@@ -831,7 +851,7 @@ def claude_queued_prompt(j):
     return None,None
 
 def claude_replies(path,r):
-    for j in jsonlines(path,0 if r.window else 4*1024*1024):
+    for j in jsonlines(path,0 if r.since is not None else 4*1024*1024):
         if not isinstance(j,dict) or j.get("isSidechain") or j.get("isMeta"): continue
         # Claude can absorb a prompt in a running turn. It then publishes
         # a human queued_command instead of a new user message. Enqueue,
@@ -840,7 +860,7 @@ def claude_replies(path,r):
             prompt,stamp=claude_queued_prompt(j)
             if prompt and stamp is not None:
                 if r.phase!="final": r.last=None
-                r.start(stamp,prompt)
+                r.start(stamp,prompt,j.get("uuid"),join=True)
             continue
         msg=j.get("message")
         if not isinstance(msg,dict): continue
@@ -856,7 +876,7 @@ def claude_replies(path,r):
             if (j.get("rowSource")=="local" or j.get("promptSource")=="system"
                     or j.get("turnOrigin")=="task_notification"):
                 continue
-            r.start(j.get("timestamp"),text)
+            r.start(j.get("timestamp"),text,j.get("uuid"),join=True)
         elif j.get("type")=="assistant":
             if j.get("isApiErrorMessage"):
                 r.answer("error",text,"error")
@@ -866,7 +886,7 @@ def claude_replies(path,r):
             r.answer("assistant",text,phase)
             if tool: r.phase="progress"
 
-def busy_receipt(i,text):
+def busy_receipt(i,text,receipt=None):
     """Look for this input after this submission, never an older identical line."""
     kind,ident=i["kind"],i.get("native")
     if not ident or not i.get("turn"): return None
@@ -875,13 +895,16 @@ def busy_receipt(i,text):
         if kind=="opencode":
             with database(kind) as db:
                 args=(ident,i["cwd"],since,text)
-                if db.execute("""SELECT 1 FROM session_message m JOIN session_v2 s ON s.id=m.session_id
+                row=db.execute("""SELECT m.id FROM session_message m JOIN session_v2 s ON s.id=m.session_id
                         WHERE m.session_id=? AND s.directory=? AND m.time_created>=?
-                        AND m.type='user' AND json_extract(m.data,'$.text')=? LIMIT 1""",args).fetchone():
+                        AND m.type='user' AND json_extract(m.data,'$.text')=? LIMIT 1""",args).fetchone()
+                if row:
+                    if receipt is not None: receipt["native_id"]=row[0]
                     return "accepted"
-                row=db.execute("""SELECT m.delivery FROM session_inbox m JOIN session_v2 s ON s.id=m.session_id
+                row=db.execute("""SELECT m.delivery,m.id FROM session_inbox m JOIN session_v2 s ON s.id=m.session_id
                         WHERE m.session_id=? AND s.directory=? AND m.time_created>=? AND m.type='user'
                         AND json_extract(m.payload,'$.text')=? ORDER BY m.time_created DESC LIMIT 1""",args).fetchone()
+                if row and receipt is not None: receipt["native_id"]=row[1]
                 if row and row[0]=="queue": return "queued"
                 if row and row[0]=="steer": return "steer_pending"
         elif kind=="claude":
@@ -893,17 +916,24 @@ def busy_receipt(i,text):
                 if j.get("type")=="queue-operation":
                     if j.get("operation")=="enqueue" and j.get("content")==text: queued=True
                     elif j.get("operation") in ("remove","dequeue"): queued=False
-                elif j.get("type")=="attachment":
+                    continue
+                if j.get("type")=="attachment":
                     prompt,stamp=claude_queued_prompt(j)
-                    if prompt==text and stamp and stamp>=since: return "accepted"
-                elif (j.get("type")=="user" and j.get("turnOrigin")=="human"
-                      and isinstance(j.get("message"),dict)
-                      and text_parts(j.get("message",{}).get("content"))==text):
-                    return "accepted"
+                    if prompt!=text or not stamp or stamp<since: continue
+                elif (j.get("type")!="user" or j.get("turnOrigin")!="human"
+                      or not isinstance(j.get("message"),dict)
+                      or text_parts(j["message"].get("content"))!=text): continue
+                if receipt is not None: receipt["native_id"]=j.get("uuid")
+                return "accepted"
             if queued: return "queued"
         elif kind=="codex":
             r=replies(i)
-            if r.started and r.started>=since and r.user_text==text: return "accepted"
+            if r.started and r.started>=since and r.user_text==text:
+                if receipt is not None: receipt["native_id"]=r.turn_id
+                return "accepted"
+        elif kind=="agy":
+            if any(stamp>=since and body==text for stamp,_,body in agy_inputs(i)):
+                return "recorded"
     except READ_ERRORS:
         pass
     return None
@@ -920,8 +950,8 @@ def opencode_replies(db,ident,cwd,r):
             AND m.type IN ('user','assistant','idle','error') ORDER BY m.seq DESC""",(ident,cwd)):
         rows.append((kind,stamp,data,mid))
         if kind=="user":
-            if r.window and stamp<r.window[1]: break
-            if not r.window and sum(row[0]=="user" for row in rows)==2: break
+            if r.since is not None and stamp<r.since: break
+            if r.since is None and sum(row[0]=="user" for row in rows)==2: break
     finish_on_idle=False
     for kind,stamp,data,mid in reversed(rows):
         if kind=="idle":
@@ -935,7 +965,7 @@ def opencode_replies(db,ident,cwd,r):
         finish_on_idle=False
         obj=json.loads(data)
         if not isinstance(obj,dict): continue
-        if kind=="user": r.start(stamp,obj.get("text"))
+        if kind=="user": r.start(stamp,obj.get("text"),mid,join=True)
         elif kind=="assistant":
             text=text_parts(obj.get("content"))
             if mid and not text:
@@ -959,8 +989,8 @@ def opencode_replies(db,ident,cwd,r):
         elif kind=="error":
             r.phase="error"
 
-def replies(i,window=None):
-    r=Replies(window)
+def replies(i,since=None):
+    r=Replies(since)
     kind,ident=i["kind"],i["native"]
     if not ident or kind=="agy": return r
     if kind=="claude":
@@ -972,6 +1002,7 @@ def replies(i,window=None):
                 if row and row[0]: codex_replies(row[0],r)
             elif kind=="opencode":
                 opencode_replies(c,ident,i["cwd"],r)
+    r.flush()
     return r
 
 READ_ERRORS=(OSError,ValueError,sqlite3.Error,KeyError,TypeError,OverflowError)
@@ -1023,66 +1054,105 @@ def screen_answer(kind,s):
 def screen_reply(kind,s):
     return screen_answer(kind,s)[0]
 
-def agy_observed(i,screen,window):
-    """Correlate a rendered turn with this conversation's timestamped input.
+AGY_MODE=re.compile(r"^/(?:plan|auto|accept-edits|fast) +")
+AGY_STOP="⎿  Interrupted · What should Antigravity CLI do instead?"
 
-    The CLI's search index can lag until another launch. A matching echo is
-    useful evidence for attribution, never a native completion record.
-    """
-    if not i.get("native"): return None
-    if window and window[0]:
-        fingerprint,start,end=window
-    else:
-        # Resuming a saved conversation creates a new pane with no local
-        # submission. Anchor only to the native last input of this workspace.
-        with database("agy") as db:
-            status,stamp=_agy_state(db,i["native"],i["cwd"])
-        if status!="idle" or not stamp: return None
-        fingerprint,start,end=None,stamp-1000,stamp+1000
+def agy_inputs(i):
+    """The CLI logs each submitted prompt, even when it later joins several."""
     path=HOME/".gemini/antigravity-cli/history.jsonl"
-    entries=[]
     for j in jsonlines(path,1024*1024):
         if (not isinstance(j,dict) or j.get("workspace")!=i["cwd"]
                 or j.get("conversationId")!=i["native"]): continue
         display=j.get("display")
         stamp=milliseconds(j.get("timestamp"))
         if not isinstance(display,str) or not stamp: continue
-        body=re.sub(r"^/(?:plan|auto|accept-edits|fast) +","",display)
-        if fingerprint is None or revision(body.strip())==fingerprint: entries.append((stamp,display.strip()))
-    matched=[entry for entry in entries if start<=entry[0]<end]
-    if len(matched)!=1: return None
-    _,prompt=matched[0]
-    occurrences=[entry for entry in entries if entry[1]==prompt]
-    lines=[line.rstrip() for line in screen.splitlines()]
-    blocks=[]
-    for j,line in enumerate(lines):
-        if not line.startswith("> "): continue
-        rest=prompt
-        k=j
-        while rest and k<len(lines):
-            part=(lines[k][2:] if k==j else lines[k]).strip()
-            if not part or not rest.startswith(part): break
-            rest=rest[len(part):].lstrip()
-            k+=1
-        if rest or k==len(lines) or lines[k]: continue
-        body=[]
-        for line_no,s in enumerate(lines[k+1:],k+1):
-            if s.startswith("> ") and lines[line_no-1].startswith("? "): continue
-            if s.startswith(("> ","? for shortcuts")) or s==">" or re.fullmatch("─{6,}",s): break
-            if s.startswith(("● ","▸ Thought ","○ Thought ")):
-                body.clear()  # only the public answer after the last tool or status row
-            elif not s or s.startswith("  "):
-                body.append(s[2:])
-        blocks.append("\n".join(body).strip())
-    if len(blocks)!=len(occurrences): return None
-    return blocks[occurrences.index(matched[0])] or None
+        display=display.strip()
+        body=AGY_MODE.sub("",display,1)
+        yield stamp,display[:-len(body)] if body else "",body
 
-def report(i,p,screen,state,limit,previous=False,*,window=None):
+def agy_body(lines,start):
+    body=[]
+    for k in range(start,len(lines)):
+        s=lines[k]
+        if s.startswith("> ") and lines[k-1].startswith("? "): continue
+        if s.startswith(("> ","? for shortcuts")) or s==">" or re.fullmatch("─{6,}",s): break
+        if s.startswith(("● ","▸ Thought ","○ Thought ")):
+            body.clear()
+        elif not s or s.startswith("  "):
+            body.append(s[2:])
+    return "\n".join(body).strip()
+
+def agy_records(i,screen,*,idle):
+    """Match whole prompt echoes, not just the last line or a timestamp.
+
+    For queued prompts Agy paints the mode prefixes together, then the
+    separate bodies. A newer echo closes an earlier block even while busy.
+    """
+    entries=list(agy_inputs(i))
+    lines=[s.rstrip() for s in screen.splitlines()]
+    blocks={}
+    for j,line in enumerate(lines):
+        if not line.startswith("> ") or (j and lines[j-1].startswith("? ")): continue
+        lead=line[2:]
+        count=0
+        while (mode:=AGY_MODE.match(lead)):
+            lead=lead[mode.end():]
+            count+=1
+        # One native mode marker per input. Old records can omit it.
+        width=max(1,count)
+        matches=[]
+        for n in range(len(entries)-width+1):
+            group=entries[n:n+width]
+            prompt="".join(x[1] for x in group)+"\n".join(x[2] for x in group)
+            if not prompt.startswith(line[2:]): continue
+            rest=prompt
+            k=j
+            while rest and k<len(lines):
+                part=(lines[k][2:] if k==j else lines[k]).strip()
+                if not part or not rest.startswith(part): break
+                rest=rest[len(part):].lstrip()
+                k+=1
+            if not rest and k<len(lines) and not lines[k]:
+                matches.append((n,k))
+        if matches and len({k for _,k in matches})==1:
+            key=(width,tuple(n for n,_ in matches))
+            blocks.setdefault(key,[]).append((j,agy_body(lines,matches[0][1]+1)))
+    found=[]
+    for (width,indices),occurrences in blocks.items():
+        if len(indices)!=len(occurrences): continue  # clipped or still queued duplicate
+        for n,(pos,text) in zip(indices,occurrences):
+            inputs=tuple((revision(body.strip()),stamp,None) for stamp,_,body in entries[n:n+width])
+            found.append((pos,inputs,text))
+    found.sort()
+    records=[]
+    for pos,inputs,text in found:
+        closed=pos<found[-1][0] or idle
+        phase="observed" if closed and text else "pending"
+        if closed and text.endswith(AGY_STOP): phase="aborted"
+        records.append(Record(inputs,phase,("screen",text) if phase=="observed" else None))
+    return records
+
+def agy_observed(i,screen,window):
+    if not i.get("native"): return None
+    if window and window[0]:
+        fingerprint,start,end=window
+    else:
+        with database("agy") as db:
+            status,stamp=_agy_state(db,i["native"],i["cwd"])
+        if status!="idle" or not stamp: return None
+        fingerprint,start,end=None,stamp-1000,stamp+1000
+    matches=[rec for rec in agy_records(i,screen,idle=True) if len(rec.inputs)==1
+             for fp,stamp,_ in rec.inputs if (not fingerprint or fp==fingerprint) and start<=stamp<end]
+    if len(matches)!=1: return None
+    if matches[0].phase=="aborted": return AGY_STOP
+    return matches[0].answer[1] if matches[0].answer else None
+
+def report(i,p,screen,state,limit,previous=False):
     """Separate attribution, phase and clipping. A screen alone cannot attest completion."""
     note=""
     r=Replies()
     try:
-        r=replies(i,window) if window else replies(i)
+        r=replies(i)
     except CompressedHistory as exc:
         note=str(exc)+"，已改读屏幕"
     except READ_ERRORS:
@@ -1099,6 +1169,7 @@ def report(i,p,screen,state,limit,previous=False,*,window=None):
     uncertain=False
     observed=None
     if i["kind"]=="agy" and i.get("native") and not (p and p.get("unresolved")):
+        window=None
         if previous and i.get("turn") and i.get("recent_turns"):
             window=(*i["recent_turns"][-1],i["turn"][1])
         if window or (not previous and not pending and state=="idle"):
@@ -1109,23 +1180,17 @@ def report(i,p,screen,state,limit,previous=False,*,window=None):
                     # A long answer pushes its own prompt off the visible
                     # grid. Recover the boundary before clipping the result.
                     observed=agy_observed(i,capture(i,30000,join=True),bounds)
-    if observed and observed.endswith("⎿  Interrupted · What should Antigravity CLI do instead?") and window:
+    if observed and observed.endswith(AGY_STOP) and previous:
         raise Problem("该轮只有中断提示，未返回为答复")
-    if (not window and not previous and not pending and
+    if (not previous and not pending and
             (i.get("retracted") or (fresh and phase=="aborted")
              or (i.get("interrupted_at") and observed and
-                 observed.endswith("⎿  Interrupted · What should Antigravity CLI do instead?")))):
+                 observed.endswith(AGY_STOP)))):
         phase,source,text="aborted","none",""
         note="本轮已中断，OpenCode 已将消息还原到草稿" if i.get("retracted") else "本轮已中断"
     elif observed:
         source,text,phase="screen",observed,"previous" if previous else "observed"
         note="已匹配该会话的输入时间和终端回显，终端文字不保证完整"
-    elif window:
-        r.match()
-        if len(r.matches)!=1:
-            raise Problem("缺少与该次提交唯一匹配的原生最终答复，未用其他轮次或终端文字替代")
-        source,text=r.matches[0]
-        phase="final"
     elif previous:
         got=r.previous if fresh else r.last or r.previous
         source,text=got or ("none","")

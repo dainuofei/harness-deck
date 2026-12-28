@@ -14,6 +14,7 @@ import controls
 import engine as e
 import native
 import surface
+import tasks
 
 ERRORS = (e.Problem, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError)
 Problem = e.Problem
@@ -98,6 +99,12 @@ def remember(r,name=None,**extra):
             save_memory(r["id"],name,observed=receipt(r),**extra)
 
 
+def schedule(r):
+    if "_batch" not in r and tasks.queued(r["_item"]):
+        r["_batch"]=tasks.Batch(r["_item"],r["state"],unresolved=r.get("unresolved"))
+    return r.get("_batch")
+
+
 def digest(r, detail=True):
     # A batch must be actionable without a second, potentially stale read.
     detail=detail or r["view"] in ("question","approval","menu","attention","commands")
@@ -105,7 +112,9 @@ def digest(r, detail=True):
         "styles","text","cursor","pane","bracketed","mouse","sgr_mouse","appkeys","alternate","unresolved","cols","rows")}
     i=r["_item"]
     lines=surface.visible(r["text"].splitlines())
-    if e.task_id(i): out["task"]=e.task_id(i)
+    batch=schedule(r)
+    if batch: out.update(batch.activity())
+    elif e.task_id(i): out["task"]=e.task_id(i)
     if r.get("unresolved"): out["unresolved"]=True
     if r.get("view")=="approval":
         out["next"]="需要用户在原生窗口处理"
@@ -128,7 +137,11 @@ def digest(r, detail=True):
     if reason: out["issue"]=reason
     if r["state"]=="idle" and r["view"]=="terminal" and not r.get("unresolved"):
         with contextlib.suppress(*ERRORS):
-            reply=native.report(i,None,r["text"],"idle",650 if detail else 160)
+            limit=650 if detail else 160
+            if batch:
+                reply=batch.report((batch.active or [batch.latest])[0],limit,explicit=False)
+            else:
+                reply=native.report(i,None,r["text"],"idle",limit)
             out.update(phase=reply["phase"],final=reply["final"],source=reply["source"],
                        truncated=reply["truncated"],ambiguous=reply["ambiguous"])
             # A draft belongs to the editor, not to the completed turn.
@@ -137,6 +150,8 @@ def digest(r, detail=True):
                 note=reply.get("note","本轮已中断")
                 if i.get("retracted") and r["draft"] and i.get("interrupted_at")==i.get("screen_input"):
                     out.update(restored=True,next="检查已还原的草稿，不要重复发送")
+            elif batch and not reply["text"]:
+                note=reply.get("note","未取得这一轮的正文")
             elif reply["final"] or reply["phase"]=="observed" or (i["kind"]=="agy" and not r["draft"] and i.get("turn") and not reply["ambiguous"]):
                 note=reply["text"]
                 if reply["truncated"] and out.get("task"):
@@ -442,21 +457,48 @@ def choose(key,values,expected=None,*,mark=False,write=False):
     return feedback(r,form_input(r,keys=[confirm]))
 
 
-def event(r, stall, name, *, immediate=False):
-    """Deliver each state transition once per reader. Navigation isn't a new question."""
+def completion(r,batch,ids,task=None):
+    # A historical reply has no actionable controls. Never attach the
+    # current form, its focus or the pane's draft to an older result.
+    out={k:r[k] for k in ("id","kind","state","state_source","rev") if k in r}
+    out.update(batch.report(task or ids[0],650,explicit=bool(task)))
+    phase=out["phase"]
+    out["event"]="idle" if phase=="observed" and r["state"]=="idle" else phase
+    if out["truncated"]: out["next"]=f"result {r['id']} --task {task or ids[0]} -n 0"
+    return out
+
+
+def event(r,stall,name,*,immediate=False,task=None):
+    """Deduplicate the live view and completed work independently per reader."""
     i=r["_item"]
     key=r["id"]
     now=time.time()
-    active=r["state"] in ("busy","unknown","starting")
-    turn=[e.destination(i),i.get("turn"),r.get("_turn")]
     state=r["state"]
+    active=state in ("busy","unknown","starting")
+    turn=[e.destination(i),i.get("turn"),r.get("_turn")]
+    batch=schedule(r)
     report=None
+    if task and task!=e.task_id(i) and not (batch and task in batch.group):
+        try:
+            past=tasks.Batch(i,state,task=task,unresolved=r.get("unresolved"))
+        except Problem:
+            return dict(id=key,event="replaced",cause="task",task=task,current_task=e.task_id(i))
+        with e.locked(key):
+            if e.destination(e.load(key))!=e.destination(i): return dict(id=key,event="replaced")
+        for ids in past.finished:
+            if task in ids: return completion(r,past,ids,task)
+        return dict(id=key,event="unconfirmed",**past.report(task,0))
     if state=="idle" and i.get("turn") and r["view"]=="terminal" and not r.get("unresolved"):
-        # History and status are published separately. Read history outside
-        # the input lock and acknowledge only what we actually delivered.
-        prior=load_memory(key,name).get("events",{})
-        if prior.get("finished")!=turn:
+        # Read outside the input lock. Idle may precede the final history row.
+        if batch:
+            if task:
+                if not any(task in ids for ids in batch.finished):
+                    report=dict(id=key,kind=i["kind"],state=state,**batch.report(task,650))
+            elif not batch.active or not any(batch.active==ids for ids in batch.finished):
+                report=digest(r)
+        elif task or load_memory(key,name).get("events",{}).get("finished")!=turn:
             report=digest(r)
+    completed=[]
     with e.locked(key):
         current=e.load(key)
         if (controls._scope(current)!=controls._scope(i) or current.get("screen_input")!=i.get("screen_input")
@@ -468,19 +510,29 @@ def event(r, stall, name, *, immediate=False):
         rec["human"]=i.get("human_input")
         if r["_paint"]!=past.get("paint") or past.get("turn")!=turn:
             rec.update(paint=r["_paint"],since=now,turn=turn)
+        human=bool(rec["human"] and rec["human"]!=past.get("human"))
+        if batch and not human:
+            seen=set(past.get("completed",[])).intersection(batch.group)
+            for ids in batch.finished:
+                if task in ids or (not task and not seen.issuperset(ids)):
+                    completed.append(completion(r,batch,ids,task))
+                    seen.update(ids)
+            rec["completed"]=sorted(seen)
         cause=None
         tag=None
-        if state=="ended":
+        if task and completed:
+            pass
+        elif state=="ended":
             cause="ended"
         elif r["view"] in ("question","approval","menu","attention"):
             cause=r["view"]
             tag=[r["scope"],r.get("question"),r.get("options")]
         elif state=="error":
             cause="error"
-        elif report and past.get("finished")!=turn:
+        elif report and (task or past.get("finished")!=turn):
             if report.get("final"): cause="final"
             elif report.get("phase") in ("aborted","error"): cause=report["phase"]
-            elif past.get("idle")!=turn: cause="idle"
+            elif task or past.get("idle")!=turn: cause="idle"
         elif active and surface.problem(r["text"],state)[0]:
             cause="issue"
         elif active and stall and now-rec.get("since",now)>=stall:
@@ -496,9 +548,8 @@ def event(r, stall, name, *, immediate=False):
         else:
             rec.pop("attention_since",None)
         token=e.revision(json.dumps([turn,cause,tag]))
-        if cause is None or past.get("delivered")==token:
-            cause=None
-        if rec["human"] and rec["human"]!=past.get("human"):
+        if not task and past.get("delivered")==token: cause=None
+        if human:
             cause="human"
         elif cause:
             rec["delivered"]=token
@@ -506,17 +557,21 @@ def event(r, stall, name, *, immediate=False):
             if (cause in ("final","aborted") or (cause=="error" and state=="idle")
                     or (cause=="idle" and report.get("phase")=="observed")):
                 rec["finished"]=turn
+                rec["completed"]=[e.task_id(i)] if e.task_id(i) else []
         if cause or rec!=past:
             save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
     if cause=="human":
-        # Input and completion can arrive in the same poll. Keep the answer
-        # pending for its own event; never deliver it as part of this notice.
         notice={k:r[k] for k in ("id","kind","state","state_source","scope","rev","view","draft") if k in r}
-        if e.task_id(i): notice["task"]=e.task_id(i)
+        if batch: notice.update(batch.activity())
+        elif e.task_id(i): notice["task"]=e.task_id(i)
         return dict(notice,event=cause,final=False,next="inspect "+key,text="检测到人工输入，请核对当前窗口")
     if cause:
-        return dict(report or digest(r),event=cause)
-
+        live=dict(report or digest(r),event=cause)
+        if task and batch and task not in batch.active and not report:
+            live["waiting_for"]=task
+        if not completed: return live
+        completed.append(live)
+    return completed or None
 
 def wait(keys,timeout,stall,name=None,task=None):
     deadline=time.monotonic()+timeout
@@ -537,15 +592,14 @@ def wait(keys,timeout,stall,name=None,task=None):
                 r=capture(k)
             if e.destination(r["_item"])!=targets[k]:
                 return dict(id=k,event="replaced")
-            if task and e.task_id(r["_item"])!=task:
-                return dict(id=k,event="replaced",cause="task",task=task,current_task=e.task_id(r["_item"]))
-            return event(r,stall,name,immediate=timeout==0)
+            return event(r,stall,name,immediate=timeout==0,task=task)
         except e.MissingSession:
             return dict(id=k,event="removed")
     while True:
         if not keys:
             for i in e.items(): targets.setdefault(i["id"],e.destination(i))
-        rows=[row for row in many(list(targets),poll) if row]
+        rows=[row for result in many(list(targets),poll) if result
+              for row in (result if isinstance(result,list) else [result])]
         for row in rows:
             if "error" in row: row["event"]="unavailable"
         if rows: return rows

@@ -158,8 +158,11 @@ def _snapshot(key, initial, *, details=False):
             state,source="starting","interface"
     info["unresolved"] = bool(item.get("native") and pane.get("unresolved"))
     scope = _scope(item)
-    if request or pane.get("codex_turn"):
-        scope = e.revision(json.dumps([scope, pane.get("codex_turn"), request]))
+    turn = pane.get("codex_turn")
+    if not turn and item.get("followups") and e.task_id(item) in item["followups"]:
+        turn = pane.get("native_start")
+    if request or turn:
+        scope = e.revision(json.dumps([scope, turn, request]))
     cursor = info["cursor"]
     grid = e.operation_grid(item["kind"], raw, cursor["x"], cursor["y"], cursor["visible"])
     position = e.operation_cursor(item["kind"], grid, cursor["x"], cursor["y"], cursor["visible"])
@@ -172,7 +175,7 @@ def _snapshot(key, initial, *, details=False):
         # A key consumes a revision even if it was ignored. Feedback must
         # compare actual terminal cells independently of that input counter.
         info.update(_paint=e.revision(repr((position,grid,info["rows"],info["cols"]))),
-                    _turn=pane.get("codex_turn"),_item=item,_forms=forms)
+                    _turn=turn,_item=item,_forms=forms)
     return item, info, raw
 
 

@@ -17,6 +17,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"core"))
 import engine as e
 import native
 import pilot
+import tasks
 
 
 class Activity(unittest.TestCase):
@@ -213,10 +214,10 @@ class Activity(unittest.TestCase):
         self.append(5020,"user_message",message="继续")
         self.append(5100,"task_complete",last_agent_message="Latest")
         self.assertNotEqual(e.task_id(self.i),prior)
-        window=e.task_window(self.i,prior)
-        self.assertEqual(native.report(self.i,None,"","idle",0,window=window)["text"],"New")
+        group=tasks.Batch(self.i,"idle",task=prior)
+        self.assertEqual(group.report(prior,0)["text"],"New")
         e.switch_conversation(self.i)
-        with self.assertRaises(e.Problem): e.task_window(self.i,prior)
+        with self.assertRaises(e.Problem): e.task_group(self.i,prior)
 
     def test_claude_tool_progress_is_not_a_final_answer(self):
         self.i.update(kind="claude",native="uid")
@@ -233,6 +234,33 @@ class Activity(unittest.TestCase):
         self.assertEqual((row["phase"],row["text"],row["final"]),("progress","checking",False))
         write("assistant","done","end_turn")
         self.assertTrue(self.report()["final"])
+
+    def test_delayed_queue_keeps_the_question_and_each_repeated_answer(self):
+        self.i.pop("turn")
+        ids=[]
+        for n,body in enumerate(("first","same","same"),1):
+            e.record_submission(self.i,body,n,follow="queue" if ids else None)
+            ids.append(e.task_id(self.i))
+        self.append(1010,"task_started")
+        self.append(3500,"item_completed",item=dict(type="UserMessage",content="first"))
+        self.append(3600,"item_completed",item=dict(type="AgentMessage",id="q",questions=[{}]))
+        self.assertEqual(self.state(),("attention","native"))
+        frame=dict(id="desk",kind="codex",_item=self.i,_paint="a",state="attention",
+                   scope="A",rev="screen-a",view="question",text="?",draft=None)
+        question=pilot.event(dict(frame),0,"read",task=ids[-1])
+        self.assertEqual((question["task"],question["waiting_for"]),(ids[0],ids[-1]))
+        self.append(4000,"task_complete",last_agent_message="A")
+        for n,tid in enumerate("BC",5):
+            self.append(n*1000,"task_started",tid)
+            self.append(n*1000+10,"user_message",tid,message="same")
+            self.append(n*1000+20,"task_complete",tid,last_agent_message=tid)
+        frame.update(state="idle",view="terminal")
+        results=pilot.event(dict(frame),0,"read")
+        self.assertEqual([(r["task"],r["text"]) for r in results],list(zip(ids,"ABC")))
+        self.assertIsNone(pilot.event(dict(frame),0,"read"))
+        self.assertEqual(pilot.event(dict(frame),0,"read",task=ids[1])[0]["text"],"B")
+        e.record_submission(self.i,"same",8)
+        self.assertEqual(tasks.Batch(self.i,"busy",task=ids[1]).report(ids[1],0)["text"],"B")
 
     def test_steer_keeps_native_answer_and_late_final_survives_draft(self):
         self.i.update(kind="claude",native="uid",turn=[e.revision("adjust"),3000])
@@ -287,3 +315,12 @@ class Activity(unittest.TestCase):
         self.i.update(native="live",turn=[e.revision("now"),3000])
         answer=self.report("> /plan now\n\n? Format\n> CSV\n▸ Thought for 1s\n\n  Done\n>\n? for shortcuts")
         self.assertEqual((answer["phase"],answer["final"],answer["text"]),("observed",False,"Done"))
+        with path.open("a") as stream:
+            stream.write(json.dumps(dict(workspace=self.i["cwd"],conversationId="live",
+                                         timestamp=4050,display="/plan next"))+"\n")
+        prior=e.task_id(self.i)
+        e.record_submission(self.i,"next",4,follow="queue")
+        with patch.object(e,"capture",return_value="> /plan /plan now\n   next\n\n  Both\n>"):
+            answer=tasks.Batch(self.i,"idle").report(prior,0)
+        self.assertEqual((answer["tasks"],answer["phase"],answer["text"]),
+                         ([prior,e.task_id(self.i)],"observed","Both"))

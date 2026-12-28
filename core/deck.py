@@ -5,6 +5,7 @@ import native
 import controls
 import pilot
 import messages
+import tasks
 
 COMMAND_ERRORS=(Problem,sqlite3.Error,OSError,ValueError,subprocess.SubprocessError)
 
@@ -102,7 +103,7 @@ def parser():
             a.add_argument("keys",nargs="+",help="单个字符、C-p、M-Left、S-Tab、F1–F24 等")
             a.add_argument("--chord",action="store_true",help="一次投递 OpenCode 的 C-x 字母或 Claude 的 C-x C-s")
     a=cmd("wait","本地等待界面稳定、弹窗或匹配",False)
-    a.add_argument("--task",help="只等一个窗口的指定任务，任务被替换时立即返回")
+    a.add_argument("--task",help="等待或复查指定任务，原生交互阻塞队列时提示实际问题")
     a.add_argument("ids",nargs="*")
     a.add_argument("--events",action="store_true",help="只返回新事件，--any 未指定等待条件时默认启用")
     a.add_argument("--reader",help="事件观察者名，后续交互请设同名 HDECK_READER")
@@ -224,14 +225,32 @@ def execute(a):
         s,joined=screen_pair(i) if p else ("","")
         state,source=observed_state(i,p,s)
         task=task_id(i)
-        window=task_window(i,a.task) if a.task is not None and a.task!=task else None
-        out=native.report(i,p,joined,state,0 if a.via_file else a.chars,a.previous,window=window)
+        limit=0 if a.via_file else a.chars
+        out=None
+        if tasks.queued(i) or (a.task is not None and a.task!=task):
+            batch=tasks.Batch(i,state,task=a.task,unresolved=p and p.get("unresolved"))
+            if a.previous:
+                for ids in reversed(batch.finished):
+                    if task not in ids and batch.by_task[ids[0]][1].answer:
+                        out=batch.report(ids[0],limit,explicit=False)
+                        out.update(phase="previous",final=False)
+                        break
+            elif a.task:
+                out=batch.report(a.task,limit)
+            elif batch.active:
+                out=batch.report(batch.active[0],limit,explicit=False)
+            else:
+                out=batch.report(task,limit)
+                out.pop("task",None)
+            if out is not None and batch.pending and not batch.historical:
+                out["pending_tasks"]=batch.pending
+        if out is None:
+            out=native.report(i,p,joined,state,limit,a.previous)
+            if not a.previous and task: out["task"]=task
         current=load(a.id)
         check_destination(current,destination(i))
         if current.get("turn")!=i.get("turn") or current.get("entered")!=i.get("entered"):
             raise Problem("读取期间有新消息，请重新查看本轮答复")
-        if not a.previous and (a.task or task): out["task"]=a.task or task
-        if window: out["historical"]=True
         if a.task and out["source"]=="screen" and out["phase"]!="observed":
             out.update(text="",source="none",ambiguous=True,truncated=False,note="未核对到指定任务的答复")
         if a.via_file:
