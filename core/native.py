@@ -3,7 +3,7 @@ import json, re, sqlite3, contextlib, urllib.parse, os, shutil, subprocess
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save,
+from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save, claude_record,
                     auto_title, compact, native_sessions, owner, panes, unlinked_peers)
 from preview import CONTROL
 
@@ -311,16 +311,28 @@ def welcome_screen(i):
     """A sibling still on its unused start page has not submitted a turn."""
     if i["kind"] not in ("codex","opencode"): return False
     try:
-        lines=[line.strip() for line in capture(i,join=True).splitlines() if line.strip()]
+        return welcome(i["kind"],capture(i,join=True),peer=True)
     except (OSError,Problem):
         return False
+
+def welcome(kind,screen,*,peer=False):
+    """Recognize a new editor. Attribution requires the stricter peer checks."""
+    lines=[line.strip() for line in screen.splitlines() if line.strip()]
     if not lines: return False
-    if i["kind"]=="codex":
+    if kind=="agy":
+        return (any("Antigravity CLI " in row for row in lines[:3])
+                and lines[-1].startswith("? for shortcuts")
+                and [s for s in lines if s.startswith(">")] in
+                    ([">"],["> Plan mode: research & plan only (shift+tab to cycle)"]))
+    if kind=="codex":
         if "» Ask Codex to do anything" in lines and any("for agents" in row and "shortcuts" in row for row in lines):
             return not any(row.startswith(("• ", "› ")) for row in lines)
+        if not peer and any("for agents" in row and "shortcuts" in row for row in lines):
+            return [s for s in lines if s.startswith(("• ", "› ", "» "))]==["› Ask Codex to do anything"]
         return (lines[0].startswith(">_ OpenAI Codex")
                 and any(s.startswith("To get started, describe a task") for s in lines)
                 and [s for s in lines if s.startswith("›")]==["› Ask Codex to do anything"])
+    if kind!="opencode": return False
     # A title tab can appear as soon as another window creates a session.
     if lines[0].endswith("+ New session"): lines=lines[1:]
     return (len(lines)>4 and lines[0]=="▄" and lines[1].startswith("█▀▀█")
@@ -484,6 +496,8 @@ def text_parts(blocks):
 def milliseconds(stamp):
     if isinstance(stamp,(int,float)): return int(stamp)
     if not isinstance(stamp,str): return None
+    # Agy omits trailing zeros. Python 3.9 expects 3 or 6 fractional digits.
+    stamp=re.sub(r"\.(\d{1,5})(?=[Z+-]|$)",lambda m:m[0].ljust(7,"0"),stamp)
     try: return int(datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp()*1000)
     except (ValueError,OverflowError,OSError): return None
 
@@ -515,6 +529,9 @@ class Replies:
         return not self.prompt or self.prompt==fingerprint or self.started>stamp+1000
 
 def codex_replies(path,r):
+    # A completed turn can be empty. Its lifecycle and its public answer
+    # are independent, particularly after an interrupt.
+    state=None
     for j in rollout(path,4*1024*1024):
         if not isinstance(j,dict) or j.get("type")!="event_msg": continue
         p=j.get("payload")
@@ -522,16 +539,96 @@ def codex_replies(path,r):
         event=p.get("type")
         if event=="task_started":
             r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
+            state="busy"
         elif event=="user_message":
             tid=r.turn_id if r.phase=="pending" else None
             r.start(j.get("timestamp"),p.get("message"),p.get("turn_id") or tid)
+            state="busy"
         elif r.turn_id and p.get("turn_id") and r.turn_id!=p["turn_id"]:
             continue
         elif event=="turn_aborted":
             r.last=None
             r.phase="aborted"
+            state="idle"
         elif event=="task_complete" and r.phase!="aborted":
             r.answer("complete",p.get("last_agent_message"),"final")
+            state="idle"
+        elif event=="error":
+            state="error"
+    return state
+
+@lru_cache(maxsize=128)
+def _codex_state(path,version):
+    # Cache only lifecycle metadata, never transcript text. A changing
+    # rollout invalidates this entry even when the tty stays silent.
+    r=Replies()
+    state=codex_replies(path,r)
+    return state,r.started
+
+def _opencode_state(db,ident,cwd):
+    # time_busy can stay NULL throughout tool use, and time_idle can still
+    # describe the previous turn. Read both boundaries in one snapshot.
+    row=db.execute("""SELECT s.idle_outcome,s.time_idle,s.time_busy,
+        (SELECT time_created FROM session_message WHERE session_id=s.id
+         AND type='user' ORDER BY seq DESC LIMIT 1),
+        (SELECT type FROM session_message WHERE session_id=s.id
+         AND type IN ('user','idle','error') ORDER BY seq DESC LIMIT 1)
+        FROM session_v2 s WHERE s.id=? AND s.directory=?""",(ident,cwd)).fetchone()
+    if not row: return None,None
+    outcome,idle,busy,started,event=row
+    if event=="error": return "error",started
+    if event=="user" or (busy and (not idle or busy>idle)): return "busy",started
+    if event=="idle" and idle and started and idle>=started:
+        return ("error" if outcome=="failed" else "idle"),started
+    return None,None
+
+def _agy_state(db,ident,cwd):
+    row=db.execute("""SELECT status,not_fully_idle,has_waiting_steps,killed,
+        last_user_input_time,workspace_uris FROM conversation_summaries
+        WHERE conversation_id=? AND non_top_level=0""",(ident,)).fetchone()
+    if not row or not workspace_matches(row[5],cwd): return None,None
+    status,working,waiting,killed,stamp,_=row
+    if waiting: return "attention",None
+    if killed: return "error",milliseconds(stamp)
+    if working or status=="CASCADE_RUN_STATUS_RUNNING": return "busy",milliseconds(stamp)
+    if status=="CASCADE_RUN_STATUS_IDLE" and working==0 and waiting==0:
+        return "idle",milliseconds(stamp)
+    return None,None
+
+def activity(i,p):
+    """Read the linked conversation only. Never infer idle from file age."""
+    ident=i.get("native")
+    if not ident: return None
+    try:
+        kind,cwd=i["kind"],i["cwd"]
+        if kind=="claude":
+            row=claude_record(i,p)
+            if row.get("sessionId")!=ident: return None
+            state=row.get("status")
+            if state in ("waiting","needs_input"): return "attention"
+            if state not in ("busy","idle","error"): return None
+            started=row.get("promptedAt")
+            if state=="idle" and started and (row.get("statusUpdatedAt") or 0)<started:
+                return None
+        elif kind=="codex":
+            with database(kind) as db:
+                row=db.execute("SELECT rollout_path FROM threads WHERE id=? AND cwd=?",(ident,cwd)).fetchone()
+            if not row or not isinstance(row[0],str) or row[0].endswith(".zst"): return None
+            info=Path(row[0]).stat()
+            state,started=_codex_state(row[0],(info.st_ino,info.st_size,info.st_mtime_ns))
+            if started is None: return None
+        else:
+            with database(kind) as db:
+                if kind=="opencode": state,started=_opencode_state(db,ident,cwd)
+                elif kind=="agy": state,started=_agy_state(db,ident,cwd)
+                else: return None
+        # Submission can precede publication of the new turn by seconds.
+        # Neither a previous idle nor a previous failure may finish this one.
+        if i.get("turn") and state in ("idle","error") and (not started or started<i["turn"][1]):
+            return None
+        return state
+    except READ_ERRORS:
+        return None
 
 def claude_replies(path,r):
     for j in jsonlines(path,4*1024*1024):
@@ -561,7 +658,11 @@ def opencode_replies(db,ident,cwd,r):
         if kind=="user" and sum(row[0]=="user" for row in rows)==2: break
     for kind,stamp,data in reversed(rows):
         if kind=="idle":
-            if r.last and r.phase=="progress": r.phase="final"
+            event=json.loads(data) if data else {}
+            outcome=event.get("outcome") if isinstance(event,dict) else None
+            if outcome in ("failed","interrupted"):
+                r.phase="error" if outcome=="failed" else "aborted"
+            elif r.last and r.phase=="progress": r.phase="final"
             continue
         obj=json.loads(data)
         if not isinstance(obj,dict): continue
@@ -653,7 +754,7 @@ def report(i,p,screen,state,limit,previous=False):
             phase="progress"
     else:
         if not fresh:
-            phase="pending"
+            phase="unknown" if state=="idle" else "pending"
         if state=="error": phase="error"
         elif state=="busy" and phase in ("pending","unknown"): phase="progress"
         source="screen"

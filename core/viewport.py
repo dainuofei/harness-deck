@@ -7,9 +7,9 @@ from preview import CONTROL, RESET, SGR, glyphs, select_lines, view_lines
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
-STATES = {"attention": ("confirm", 215), "error": ("error", 203),
-          "busy": ("busy", 114), "active": ("live", 115), "quiet": ("idle", 245),
-          "starting": ("starting", 110), "ended": ("ended", 242), "inspect": ("check", 215)}
+STATES = {"attention": ("waiting", 215), "error": ("error", 203),
+          "busy": ("working", 114), "idle": ("idle", 245), "unknown": ("unknown", 249),
+          "starting": ("starting", 110), "ended": ("ended", 242)}
 ACCENT = 115
 
 

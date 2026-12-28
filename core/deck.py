@@ -54,7 +54,9 @@ def parser():
     a.add_argument("ids",nargs="+")
     a.add_argument("--timeout",type=float,default=90)
     a.add_argument("--idle",type=float,default=3)
-    a.add_argument("--until",default="",help="屏幕出现指定字面字符串")
+    condition=a.add_mutually_exclusive_group()
+    condition.add_argument("--until",default="",help="屏幕出现指定字面字符串")
+    condition.add_argument("--until-idle",action="store_true",help="等待确认空闲，遇到确认、错误或退出也会返回")
     a.add_argument("--after",default="",help="不同于该画面版本才返回")
     a.add_argument("--any",action="store_true",help="返回首次命中轮次的全部匹配项，同轮按参数顺序排列")
     a=cmd("close","结束并移除控制台会话，不删除原生历史")
@@ -70,19 +72,19 @@ def message(text,keep_eol=False):
 
 def startup(i,submitted):
     """A point-in-time observation. Do not wait for an empty new session to boot."""
-    state="inspect"
+    state,source="unknown","none"
     ready=False
     try:
         p=panes().get(i["target"])
         text=capture(i,join=True) if p else ""
-        state=status(i,p,text)
-        ready=bool(state in ("active","quiet") and p["paste"] and text.strip()
+        state,source=classify(i,p,text)
+        ready=bool(state in ("idle","unknown") and p["paste"] and text.strip()
                    and time.time()-i["created"]>2 and not submitted)
         if ready:
             ready=not observe_draft(i) and (i["kind"]!="agy" or p["x"]==2)
     except COMMAND_ERRORS:
-        state,ready="inspect",False
-    return dict(id=i["id"],kind=i["kind"],created=True,state=state,ready=ready,submitted=submitted)
+        state,source,ready="unknown","none",False
+    return dict(id=i["id"],kind=i["kind"],created=True,state=state,state_source=source,ready=ready,submitted=submitted)
 
 def execute(a):
     op=a.op
@@ -111,7 +113,9 @@ def execute(a):
             error=Problem("已创建 "+i["id"]+"。"+str(e))
             error.details=startup(i,False)
             raise error from e
-        return dict(startup(i,True),before=before)
+        current=load(i["id"])
+        if current["target"]!=i["target"]: raise Problem("首条消息已提交，原会话随后被更换")
+        return dict(startup(current,True),before=before)
     if op=="history":
         return native.history(a.kind,directory(a.cwd),max(1,min(a.n,100)))
     if op=="read":
@@ -128,13 +132,13 @@ def execute(a):
         p=panes().get(i["target"])
         i=refresh_session(i,p)
         s,joined=screen_pair(i) if p else ("","")
-        state=status(i,p,joined)
+        state,source=classify(i,p,joined)
         out=native.report(i,p,joined,state,a.chars,a.previous)
         current=load(a.id)
         check_destination(current,destination(i))
         if current.get("turn")!=i.get("turn"):
             raise Problem("读取期间有新消息，请重新查看本轮答复")
-        return dict(id=a.id,state=state,rev=screen_revision(i,s),**out)
+        return dict(id=a.id,state=state,state_source=source,rev=screen_revision(i,s),**out)
     if op=="send":
         # Reading a message from stdin may itself block while the ID is reused.
         target=destination(load(a.id))
@@ -143,7 +147,7 @@ def execute(a):
         if a.timeout<0 or a.idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,a.idle)):
             raise Problem("超时和静默秒数必须是非负有限数")
         keys=list(dict.fromkeys(a.ids))
-        result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any)
+        result=wait(keys,a.timeout,a.idle,a.until,a.after,a.any,a.until_idle)
         detached={row["id"] for row in result if row.get("cause") in ("replaced","removed")}
         for k in keys:
             if k in detached: continue

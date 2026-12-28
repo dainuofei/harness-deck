@@ -21,7 +21,7 @@ from screen import Browser, Input, Paste, SGR, text_width
 
 def item(j):
     return dict(id=f'agent{j}', title=f'任务 {j}', target=f'hd-{j}', kind='codex',
-                cwd=str(ROOT), native='', model='', created=time.time()-5, state='active')
+                cwd=str(ROOT), native='', model='', created=time.time()-5, state='unknown')
 
 
 class GridTest(unittest.TestCase):
@@ -213,7 +213,7 @@ class GridTest(unittest.TestCase):
         b.grid.tiles[1].item['state'] = 'attention'
         b.grid.tiles[2].item['state'] = 'error'
         frame, _ = b.grid.draw()
-        self.assertIn('confirm', frame[0])
+        self.assertIn('waiting', frame[0])
         self.assertIn('error', frame[0])
         self.assertEqual(text_width(SGR.sub('', frame[0])), 115)
         self.assertNotIn('\033[2J', ''.join(frame))

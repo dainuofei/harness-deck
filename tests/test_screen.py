@@ -130,7 +130,7 @@ class TestScreen(unittest.TestCase):
         self.assertEqual(clip("A👍🏽", 2), "A…")
 
     def test_automatic_focus_rejects_replacement_before_accepting_pending_text(self):
-        row = dict(id="desk", kind="claude", title="Same", cwd="/project", state="active", target="new")
+        row = dict(id="desk", kind="claude", title="Same", cwd="/project", state="unknown", target="new")
         for entries in ([row], [], [dict(row, id="elsewhere")]):
             browser = Browser("desk")
             with self.subTest(rows=entries), patch("screen.terminal"), \
@@ -142,7 +142,7 @@ class TestScreen(unittest.TestCase):
                 read.assert_not_called()
 
     def test_automatic_focus_allows_renaming_the_same_terminal(self):
-        row = dict(id="desk", kind="claude", title="Updated", cwd="/project", state="active", target="original")
+        row = dict(id="desk", kind="claude", title="Updated", cwd="/project", state="unknown", target="original")
         browser = Browser("desk")
         with patch("screen.terminal") as terminal, patch.object(e, "listing", return_value=[row]), \
              patch.object(browser, "draw"), patch.object(browser, "focus") as focus, \
@@ -200,7 +200,7 @@ class TestScreen(unittest.TestCase):
 
     def session_browser(self):
         browser = Browser()
-        item = dict(id="a", title="Sidebar", kind="codex", state="active", cwd="/tmp", target="hd-a")
+        item = dict(id="a", title="Sidebar", kind="codex", state="unknown", cwd="/tmp", target="hd-a")
         with patch.object(e, "listing", return_value=[item]):
             browser.index()
         with patch.object(e, "load", return_value=item), \
@@ -212,7 +212,7 @@ class TestScreen(unittest.TestCase):
     def test_title_can_change_while_typing_in_a_filtered_session(self):
         key = "claude-8cb962"
         item = dict(id=key, title="修复会话列表在窄窗口下的中文标题", kind="claude",
-                    state="quiet", cwd="/project", target="hd-a")
+                    state="idle", cwd="/project", target="hd-a")
         browser = Browser(query="中文标题")
         with patch.object(e, "listing", return_value=[item]) as listing, patch.object(browser, "sample"):
             browser.index()

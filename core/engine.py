@@ -227,19 +227,22 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None):
     clear_reads(registration(i["id"])[0])
     save(i)
 
-def claude_session(i,p):
+def claude_record(i,p):
     """Only this live process can attest to an in-place Claude session change."""
-    if i.get("kind")!="claude" or not p or p["dead"] or not p.get("pid"): return ""
+    if i.get("kind")!="claude" or not p or p["dead"] or not p.get("pid"): return {}
     path=HOME/".claude/sessions"/(str(p["pid"])+".json")
     try:
-        if path.stat().st_mtime<i["created"]: return ""
+        if path.stat().st_mtime<i["created"]: return {}
         row=json.loads(path.read_bytes())
         if row["pid"]==p["pid"] and row["cwd"]==i["cwd"]:
             ident=row["sessionId"]
-            if isinstance(ident,str) and str(uuid.UUID(ident))==ident: return ident
+            if isinstance(ident,str) and str(uuid.UUID(ident))==ident: return row
     except (OSError,ValueError,KeyError,TypeError):
         pass
-    return ""
+    return {}
+
+def claude_session(i,p):
+    return claude_record(i,p).get("sessionId","")
 
 def refresh_session(i,p,*,under_lock=False):
     if p and p["dead"] and str(p.get("code"))=="0" and i.get("native") and i["kind"]!="agy":
@@ -264,15 +267,44 @@ def refresh_session(i,p,*,under_lock=False):
 
 GATE=re.compile(r"trust (?:the (?:contents|files)|this (?:folder|project|directory)|these files)|Yes, I trust|Allow (?:once|always)|Do you want to (?:allow|proceed|run|make)|would you like to (?:run|allow|proceed)|(?:approve|allow) (?:this|the following) (?:command|action|tool|request)|(?:sign|log) in (?:with|to)|select (?:a )?login|choose (?:a )?(?:login|theme)|enter to confirm|enter to select|确认执行|是否允许|信任此|信任这个|确认并继续", re.I)
 BUSY=re.compile(r"(?:esc|escape|ctrl\+c|⌃c) (?:to )?(?:interrupt|cancel|stop|abort)|(?:esc|ctrl\+c) again to|press esc to|esc (?:中断|取消)|working \(\d+s", re.I)
+SUBMISSION_GRACE_MS=5000
+
+def classify(i,p,s):
+    """Return agent state and evidence, independently of terminal activity."""
+    import native
+    if not p or p["dead"]: return "ended","process"
+    tail="\n".join(compact(s).splitlines()[-12:])
+    if GATE.search(tail): return "attention","screen"
+    state=native.activity(i,p)
+    if state=="attention": return state,"native"
+    if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I):
+        return "error","screen"
+    if state in ("busy","error"): return state,"native"
+    # A live cancel shortcut can precede native publication. Don't mistake
+    # an old question or answer quoting the shortcut for a running turn.
+    if state=="idle":
+        tail="\n".join(row for row in tail.splitlines()
+                       if not row.lstrip().startswith(("› ","» ","❯ ","> ","⏺ ","┃  "))
+                       and (not row.startswith("• ") or row.startswith("• Working (")))
+    if BUSY.search(tail): return "busy","screen"
+    if not p.get("paste"):
+        return ("starting","process") if time.time()-i["created"]<15 else ("unknown","none")
+    if state=="idle": return state,"native"
+    if i.get("turn"):
+        if time.time()*1000-i["turn"][1]<SUBMISSION_GRACE_MS: return "busy","submission"
+    elif not i.get("native") and not i.get("busy_seen") and native.welcome(i.get("kind"),s):
+        return "idle","welcome"
+    return "unknown","none"
 
 def status(i,p,s):
-    if not p or p["dead"]: return "ended"
-    tail="\n".join(compact(s).splitlines()[-12:])
-    if GATE.search(tail): return "attention"
-    if re.search(r"API Error: [45]\d\d|Failed to authenticate|invalid api key|Not logged in|Error:.*(?:quota|connect|provider)",tail,re.I): return "error"
-    if BUSY.search(tail): return "busy"
-    if not p["paste"]: return "starting" if time.time()-i["created"]<15 else "inspect"
-    return "quiet" if time.time()-p["activity"]>=2 else "active"
+    return classify(i,p,s)[0]
+
+def link_pending(i):
+    # identify() may take the write lock. Never call it from inside locked().
+    if not i.get("native") and (i.get("probe") or "selecting" in i):
+        import native
+        return native.identify(i)
+    return i
 
 def listing(details=False,*,targets=False,detail_targets=None):
     import native
@@ -284,14 +316,16 @@ def listing(details=False,*,targets=False,detail_targets=None):
         p=live.get(i["target"])
         i=refresh_session(i,p)
         # The interactive list can be the only reader after a manual Enter.
-        if targets and auto_title(i) and not i["native"] and (i.get("probe") or "selecting" in i):
-            i=native.identify(i)
-        state="ended" if not p or p["dead"] else "active"
-        if details and p and not p["dead"] and (detail_targets is None or i["target"] in detail_targets):
-            try: state=status(i,p,capture(i,join=True))
+        inspect=details and p and not p["dead"] and (detail_targets is None or i["target"] in detail_targets)
+        if inspect or (targets and auto_title(i)):
+            i=link_pending(i)
+        state,source=("ended","process") if not p or p["dead"] else ("unknown","none")
+        if inspect:
+            try: state,source=classify(i,p,capture(i,join=True))
             except Problem: pass
         out.append({k:i[k] for k in ("id","kind","cwd","created","native","model")}|
-                   dict(title=native.display_title(i),state=state,activity=p["activity"] if p else 0,
+                   dict(title=native.display_title(i),state=state,state_source=source,alive=state!="ended",
+                        activity=p["activity"] if p else 0,
                         exit=p["code"] if p else None))
         if targets:
             out[-1]["target"]=i["target"]
@@ -400,17 +434,19 @@ def manual_submit(item,click=None,pending=None):
 
 def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
     text=clean(text)
+    initial=load(key)
+    if target is None: target=destination(initial)
+    link_pending(initial)
     end=time.monotonic()+timeout
     while True:
         with locked():
             i=load(key)
             # Public IDs are reusable. A startup wait must stay with the
             # terminal that was selected before the first sleep.
-            if target is not None and destination(i)!=target:
+            if destination(i)!=target:
                 raise Problem("会话已更换，请先检查新会话。未发送")
             p=getpane(i)
             refresh_session(i,p,under_lock=True)
-            if target is None: target=destination(i)
             if destination(i)!=target: raise Problem("会话已更换，请先检查新会话。未发送")
             s,joined=screen_pair(i)
             state=status(i,p,joined)
@@ -418,6 +454,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None):
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if state=="attention": raise Problem("需要人工确认，请查看终端。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
+            if state=="unknown" and (i.get("turn") or i.get("busy_seen")) and not queue:
+                raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
             if p["paste"] and s.strip() and (time.time()-i["created"]>2) and (i["kind"]!="agy" or p["x"]==2 or queue):
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
@@ -458,7 +496,7 @@ def press(key,keys,expected=None):
         if status(i,p,joined)=="attention" and any(x not in ("Escape","C-c") for x in keys):
             raise Problem("确认界面需要用户处理")
         command=("send-keys","-c","","-t","="+i["target"]+":")
-        if "Enter" in keys and (i["kind"] in ("codex","opencode") or
+        if "Enter" in keys and (i["kind"] in ("codex","opencode","agy") or
                                 i["kind"]=="claude" and p.get("paste")):
             # Editing or navigating before Enter can change which command
             # is selected. Observe the submission, not the original draft.
@@ -501,24 +539,26 @@ def clear_reads(file):
         path.unlink(missing_ok=True)
 
 def observe(i,p,joined):
-    state=status(i,p,joined)
+    state,source=classify(i,p,joined)
     draft_present=observe_draft(i) if p and not p["dead"] and p.get("paste") else None
     busy=state=="busy"
-    if busy and not i.get("busy_seen"):
+    if busy and source!="submission" and not i.get("busy_seen"):
         i["busy_seen"]=True
         save(i)
-    ready=bool(state in ("active","quiet") and draft_present is False and joined.strip()
+    ready=bool((state=="idle" or state=="unknown" and not (i.get("turn") or i.get("busy_seen")))
+               and draft_present is False and joined.strip()
                and time.time()-i["created"]>2 and time.time()-i.get("sent",0)>=1.25
                and (i["kind"]!="agy" or p["x"]==2))
-    return dict(state=state,ready=ready,draft=draft_present,
+    return dict(state=state,state_source=source,alive=state!="ended",ready=ready,draft=draft_present,
                 active=bool(p and not p["dead"] and time.time()-p["activity"]<2),
-                generation="busy" if busy else "ended" if state=="ended" else "unknown",
+                generation=state if state in ("busy","idle","ended") else "unknown",
                 busy_seen=bool(i.get("busy_seen")))
 
 def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
     if reader is not None:
         if not delta: raise Problem("--reader 需与 --delta 一起使用")
         validate(reader)
+    link_pending(load(key))
     with locked():
         file,i=registration(key)
         p=getpane(i,allow_dead=True)
@@ -542,7 +582,7 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         if lines>0: s="\n".join(rows[-lines:])
         return dict(id=key,**out,rev=rev,text=s)
 
-def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
+def wait(keys,timeout=90,idle=3,until="",after="",any_one=False,until_idle=False):
     """Return observed events, never claim task success from silence."""
     deadline=time.monotonic()+timeout
     seen={}
@@ -564,7 +604,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             if k in events: continue
             if k in original and time.monotonic()>=deadline: break
             try:
-                i=load(k)
+                i=link_pending(load(k))
                 p=live.get(i["target"])
                 i=refresh_session(i,p)
                 # A label can be reused, even in the same pane after /new.
@@ -573,6 +613,7 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
                     detached(k,"replaced")
                     continue
                 s,joined=screen_pair(i) if p else ("","")
+                state,source=classify(i,p,joined)
                 # tmux reads can straddle /new or /clear. Recheck the saved
                 # generation and the live Claude PID before trusting this frame.
                 if p:
@@ -581,6 +622,9 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
                         current=refresh_session(current,p)
                     if destination(current)!=expected:
                         detached(k,"replaced")
+                        continue
+                    if current.get("turn")!=i.get("turn"):
+                        seen.pop(k,None)
                         continue
             except Problem:
                 # A manual quit may remove the terminal between two samples.
@@ -593,7 +637,6 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
                 detached(k,"replaced" if current else "removed")
                 continue
             rev=screen_revision(i,s)
-            state=status(i,p,joined)
             now=time.monotonic()
             if k not in seen or seen[k][0]!=rev: seen[k]=(rev,now)
             # tmux IO can itself take us past the deadline, even mid-poll.
@@ -603,9 +646,13 @@ def wait(keys,timeout=90,idle=3,until="",after="",any_one=False):
             # Only this read-only filter accepts pre-upgrade screen versions.
             elif (not after or (rev!=after and revision(s)!=after)) and (not until or until in joined):
                 if until: reason="match"
-                elif state not in ("busy","starting","inspect") and now-seen[k][1]>=idle:
+                elif until_idle:
+                    if state=="idle": reason="idle"
+                elif state not in ("busy","starting") and p.get("paste") and now-seen[k][1]>=idle:
                     reason="quiet"
-            if reason: events[k]=dict(id=k,event=reason,rev=rev)
+            if reason:
+                events[k]=dict(id=k,event=reason,rev=rev)
+                if until_idle: events[k]["state_source"]=source
         if len(events)==len(keys) or (any_one and events): break
         remaining=deadline-time.monotonic()
         if remaining<=0: break

@@ -55,7 +55,11 @@ def submitted_line(kind, raw, y, visible):
         _, y = cursor
     rows = SGR.sub('', raw).split('\n')
     if kind == 'agy' and 0 <= y < len(rows)-1 and rows[y].startswith('> '):
-        return rows[y][2:].strip() if rows[y+1].startswith('? for shortcuts') else ''
+        # Current Agy hides the shortcuts as soon as the user types.
+        if (rows[y+1].startswith('? for shortcuts') or
+                (y and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]))):
+            return '' if _placeholder(kind,raw,2,y,rows[y][2:]) else rows[y][2:].strip()
+        return ''
     if not 0 < y < len(rows)-1:
         return ''
     row = rows[y].rstrip(' ')
@@ -174,8 +178,14 @@ def _placeholder(kind, raw, x, y, text):
     if kind == 'opencode' and not text.startswith(('Ask anything…', 'Ask anything...')):
         return False
     if kind == 'claude' and not text.startswith('Try '):
+        # Follow-up suggestions are arbitrary dim text inside the native frame.
+        rows = SGR.sub('', raw).split('\n')
+        if not (0 < y < len(rows)-1 and rows[y].startswith('❯\xa0')
+                and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1])):
+            return False
+    if kind == 'agy' and text.rstrip() != 'Plan mode: research & plan only (shift+tab to cycle)':
         return False
-    if kind not in ('codex', 'opencode', 'claude'):
+    if kind not in ('codex', 'opencode', 'claude', 'agy'):
         return False
     grid = _grid(raw)
     # Everything before x matched PROMPT, so each prefix cell is one column.
@@ -183,6 +193,8 @@ def _placeholder(kind, raw, x, y, text):
     for style in styles:
         attrs = {}
         _update(attrs, style)
+        if kind == 'agy' and '90' in attrs.values():
+            continue
         if '2' in attrs:  # faint, distinct from a channel in an RGB colour
             continue
         if kind == 'opencode':
@@ -262,7 +274,10 @@ def has_draft(kind, raw, x, y, visible):
                 # In an existing OpenCode conversation the empty field has
                 # no hint. Its padding and model footer share the same edge.
                 if (kind == 'opencode' and n == y+2 and n+1 < len(rows)
-                        and re.fullmatch(r' *╹▀+ *', rows[n+1])):
+                        and (re.fullmatch(r' *╹▀+ *', rows[n+1])
+                             or (not rows[n+1].strip() and n+2 < len(rows)
+                                 and 'ctrl+p commands' in rows[n+2]
+                                 and re.match(r'  \S+ · ', rows[n][len(prefix):])))):
                     break
                 if rows[n][len(prefix):].strip():
                     return True
