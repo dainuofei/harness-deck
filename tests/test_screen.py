@@ -105,6 +105,22 @@ class TestScreen(unittest.TestCase):
         self.assertFalse(input_start("❯ 中\033[7m文\033[27m", 0, 0, False))
         self.assertFalse(input_start("❯ \033[7mselected\033[27m", 0, 0, False))
 
+    def test_blank_border_rows_and_quoted_text_are_continuations(self):
+        for border in ("┃", "│"):
+            for blank in ("", "  ", "    "):
+                self.assertFalse(input_start(border + blank + "\n" + border + "  乙", 3, 1, True))
+        frame = "  ┃\n  ┃  prompt\n  ┃\n  ┃  Build · Model\n  ╹▀▀▀▀▀"
+        self.assertTrue(input_start(frame, 5, 1, True))
+        self.assertFalse(input_start("  ┃\n" + frame, 5, 2, True))
+        for quote in (">", "›", "❯"):
+            self.assertFalse(input_start("› first\n\n  " + quote + " 乙", 4, 2, True))
+        self.assertTrue(input_start("› first\n─────\n  > second", 4, 2, True))
+
+    def test_clip_never_splits_a_composed_character(self):
+        self.assertEqual(clip("👩‍💻乙", 3), "👩‍💻…")
+        self.assertEqual(clip("A❤️", 3), "A❤️")
+        self.assertEqual(clip("A👍🏽", 2), "A…")
+
     def test_automatic_focus_rejects_replacement_before_accepting_pending_text(self):
         row = dict(id="desk", kind="claude", title="Same", cwd="/project", state="active", target="new")
         for entries in ([row], [], [dict(row, id="elsewhere")]):

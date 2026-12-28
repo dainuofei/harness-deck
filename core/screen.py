@@ -12,7 +12,7 @@ import tty
 import engine as e
 import native
 from pane import Pane
-from preview import CONTROL, RESET, SGR, select_lines, view_lines, width
+from preview import CONTROL, RESET, SGR, glyphs, select_lines, view_lines, width
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
@@ -56,13 +56,19 @@ def clip(text, cells):
     text = safe(text)
     if cells < 1:
         return ''
-    used = 0
-    for j, c in enumerate(text):
-        w = width(c)
-        if used + w > cells or used + w == cells and j + 1 < len(text):
+    if text.isascii():
+        return text if len(text) <= cells else text[:cells-1] + '…'
+    used = j = 0
+    for glyph, w in glyphs(text):
+        if used + w > cells or used + w == cells and j + len(glyph) < len(text):
             return text[:j] + '…'
         used += w
+        j += len(glyph)
     return text
+
+
+def text_width(text):
+    return len(text) if text.isascii() else sum(n for _, n in glyphs(text))
 
 
 def project_path(path):
@@ -70,9 +76,9 @@ def project_path(path):
     path = shortpath(path)
     parent, sep, name = path.rpartition('/')
     prefix = parent + sep
-    if sum(map(width, path)) > LAUNCH_WIDTH:
+    if text_width(path) > LAUNCH_WIDTH:
         prefix = '…/'
-    return paint(prefix, 245) + paint(clip(name, LAUNCH_WIDTH - sum(map(width, prefix))), 249)
+    return paint(prefix, 245) + paint(clip(name, LAUNCH_WIDTH - text_width(prefix)), 249)
 
 
 @contextlib.contextmanager
@@ -383,7 +389,7 @@ class Browser:
         frame[bottom] = pad + (footer or self.launcher_hints(left, bottom))
         if self.notice:
             note = clip(self.notice, cols - 2)
-            indent = min(left, (cols - sum(map(width, note))) // 2)
+            indent = min(left, (cols - text_width(note)) // 2)
             frame[min(bottom + 2, rows - 1)] = ' ' * indent + paint(note, 215)
         return frame
 

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-from preview import SGR, _grid, live_lines, select_lines, view_lines, width
+from preview import SGR, _grid, live_lines, reverse_cursor, select_lines, view_lines, width
 
 
 def plain(lines):
@@ -12,6 +12,26 @@ def plain(lines):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_emoji_cell_boundaries_match_copy_crop_wrap_and_cursor(self):
+        for glyph in ("👩‍💻", "👍🏽", "❤️", "🧑🏾‍🔧", "🇨🇳", "1️⃣"):
+            with self.subTest(glyph=glyph):
+                text = "中" + glyph + "ZQ"
+                lines = view_lines(text, 6)
+                self.assertEqual(plain(lines), [text])
+                self.assertEqual(select_lines(lines, 6, (0, 5), (0, 4))[1], "ZQ")
+                self.assertEqual(select_lines(lines, 6, (0, 3), (0, 3))[1], glyph)
+                self.assertEqual(plain(live_lines(text, 2, 1, left=4)), ["ZQ"])
+                wrapped = view_lines(text, 3)
+                self.assertEqual(plain(wrapped), ["中", glyph+"Z", "Q"])
+                self.assertEqual(select_lines(wrapped, 3, (2, 0), (0, 0))[1], text)
+                self.assertEqual(reverse_cursor(glyph + "\033[7mZ\033[0m"), (2, 0))
+                self.assertEqual(reverse_cursor("中\033[7m" + glyph + "\033[0m"), (2, 0))
+
+    def test_composed_glyph_across_colour_changes(self):
+        line = view_lines("\033[31m👩‍\033[32m💻Z", 3)
+        self.assertEqual(plain(line), ["👩‍💻Z"])
+        self.assertEqual(select_lines(line, 3, (0, 2), (0, 2))[1], "Z")
+
     def test_select_wide_and_combining_characters_across_styles(self):
         lines = live_lines('x\033[31m中文\033[0me\u0301  \n\n  下一行', 12, 3)
         before = lines.copy()

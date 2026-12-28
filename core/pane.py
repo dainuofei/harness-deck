@@ -7,7 +7,7 @@ import time
 
 import engine as e
 from preview import SGR, live_lines, reverse_cursor
-from prompt import PROMPT
+from prompt import PROMPT, RULE
 
 
 MENU = re.compile(r'esc(?:ape)? (?:to )?(?:cancel|back|close|dismiss)|'
@@ -40,10 +40,21 @@ def input_start(raw, x, y, visible):
         # A box border can repeat on every line of a multiline draft.
         if prefix.strip() in ('┃', '│'):
             border = prefix.rstrip()
+            if y and rows[y-1].startswith(border):
+                # OpenCode has one row of top padding inside its frame.
+                # A further blank row belongs to the draft, even at Home.
+                if rows[y-1].strip() != border.strip() or (y > 1 and rows[y-2].startswith(border)):
+                    return False
+                end = y + 1
+                while end < len(rows) and rows[end].startswith(border):
+                    end += 1
+                return end < len(rows) and bool(re.fullmatch(r' *╹▀+ *', rows[end]))
+        elif prefix.startswith(' '):
+            # Indented quotes and prompt-shaped text can follow blank lines.
             for prev in reversed(rows[:y]):
-                if not prev.startswith(border):
+                if RULE.fullmatch(prev):
                     break
-                if prev[len(border):].strip():
+                if PROMPT.match(prev + ' ') and not prev.startswith(' '):
                     return False
         return True
     # Plain terminals have no prompt. A continuation of a marked prompt

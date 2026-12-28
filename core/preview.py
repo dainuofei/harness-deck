@@ -24,9 +24,37 @@ class WrappedLine(str):
 def width(c):
     if ord(c) < 128:
         return 1
-    if unicodedata.combining(c) or c in '\u200d\ufe0e\ufe0f':
+    if unicodedata.combining(c) or c in '\u200d\ufe0e\ufe0f\u20e3':
         return 0
     return 2 if unicodedata.east_asian_width(c) in ('W', 'F') else 1
+
+
+def _append_text(cells, text, style):
+    """Keep a composed tmux glyph in one cell entry, including across SGR changes."""
+    for ch in text:
+        if ch.isascii():
+            cells.append((ch, 1, style))
+            continue
+        w = width(ch)
+        if cells:
+            prev, n, old = cells[-1]
+            # Flags pair two regional indicators. Joining only a single
+            # indicator also keeps adjacent flags separate.
+            flag = ('🇦' <= ch <= '🇿' and len(prev) == 1 and '🇦' <= prev <= '🇿')
+            if flag or prev.endswith('\u200d') or '🏻' <= ch <= '🏿' or ch == '\ufe0f':
+                cells[-1] = (prev + ch, 2, old)
+                continue
+            if w == 0:
+                cells[-1] = (prev + ch, n, old)
+                continue
+        cells.append((ch, w, style))
+
+
+def glyphs(text):
+    """Plain text and terminal captures share the same cell boundaries."""
+    cells = []
+    _append_text(cells, text, DEFAULT)
+    return [(glyph, n) for glyph, n, _ in cells]
 
 
 def _update(attrs, sequence):
@@ -61,20 +89,19 @@ def _update(attrs, sequence):
 
 def reverse_cursor(raw):
     """Locate a single reverse-video glyph. Larger highlights are ambiguous."""
-    attrs, cursor = {}, None
-    for y, line in enumerate(raw.split('\n')):
+    previous, inverted, cursor = '', False, None
+    for y, row in enumerate(_grid(raw)):
         x = 0
-        for index, part in enumerate(SGR.split(line)):
-            if index % 2:
-                _update(attrs, part)
-                continue
-            if '7' in attrs:
-                for c in part:
-                    if width(c):
-                        if cursor is not None:
-                            return None
-                        cursor = (x, y)
-            x += sum(map(width, part))
+        for _, n, (style, _) in row:
+            if style != previous:
+                attrs = {}
+                _update(attrs, style)
+                previous, inverted = style, '7' in attrs
+            if inverted and n:
+                if cursor is not None:
+                    return None
+                cursor = (x, y)
+            x += n
     return cursor
 
 
@@ -88,13 +115,7 @@ def _grid(raw):
             if idx % 2:
                 style = _update(attrs, part)
                 continue
-            for ch in CONTROL.sub('', part):
-                w = width(ch)
-                if w == 0 and cells:
-                    prev, n, old = cells[-1]
-                    cells[-1] = (prev + ch, n, old)
-                else:
-                    cells.append((ch, w, style))
+            _append_text(cells, CONTROL.sub('', part), style)
         rows.append(cells)
     return rows
 
