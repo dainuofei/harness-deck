@@ -27,7 +27,8 @@ class Test(unittest.TestCase):
         e.init()
         self.target="hd-"+uuid.uuid4().hex
         e.tm("new-session","-d","-s",self.target,"-x","112","-y","36",sys.executable,"-c",TEST)
-        self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,title="test",cwd=str(e.ROOT),model="",native="")
+        # Match create() even when the test HOME is under a symlink such as /tmp on macOS.
+        self.i=dict(id="desk",target=self.target,kind="opencode",created=time.time()-4,title="test",cwd=str(e.ROOT.resolve()),model="",native="")
         e.save(self.i)
         self.assertEqual(e.wait(["desk"],timeout=3,until="READY")[0]["event"],"match")
     def tearDown(self):
