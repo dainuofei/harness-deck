@@ -59,6 +59,7 @@ class Signals(unittest.TestCase):
             raw=f"‹9  • One  {spinner} {title}  + \n  ┃  draft\n"
             return e.screen_revision(dict(kind="opencode",target="a"),e.Screen(raw,"10 1 1 %0 80"))
         self.assertEqual(tab("⠼","Two"),tab("⠸","Two"))
+        self.assertEqual(tab("\033[1m•\033[0m","Two"),tab(" ","Two"))
         self.assertNotEqual(tab("⠼","Two"),tab("⠼","Three"))
 
     def test_terminal_input_encodings(self):

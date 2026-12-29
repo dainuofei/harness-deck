@@ -348,18 +348,23 @@ def operation_grid(kind, raw, x, y, visible):
                 if pending and not decorated(n):
                     rows[n] = pending[1]
     elif kind == 'opencode':
-        # A different live tab also animates on the otherwise idle home
-        # screen. Keep every title, position and foreground emphasis.
-        if (plain and re.match(r' *(?:‹\d+|[•\u2800-\u28ff]) ', plain[0])
-                and re.search(r'(?:^| )[\u2800-\u28ff] ', plain[0]) and ' + ' in plain[0]):
+        # Tab activity continues after idle. The indicator fades from a
+        # spinner to a dot and finally to padding. Preserve the titles,
+        # their position and active emphasis, even with overflow counters.
+        tabs = (plain[0].rstrip().endswith(' +')
+                and re.match(r' *(?:‹\d+|[•\u2800-\u28ff]) | {3,}\S', plain[0]))
+        if tabs:
             tab = []
-            for ch, width, fmt in _grid(rows[0])[0]:
+            cells = _grid(rows[0])[0]
+            for j, (ch, width, fmt) in enumerate(cells):
+                if ch == ' ' or ((ch == '•' or '\u2800' <= ch <= '\u28ff')
+                                 and (not j or cells[j-1][0] == ' ')
+                                 and j+1 < len(cells) and cells[j+1][0] == ' '):
+                    tab.append((' ', width, []))
+                    continue
                 attrs = {}
                 _update(attrs, fmt[0])
                 attrs.pop('48', None)
-                if '\u2800' <= ch <= '\u28ff':
-                    ch = '⠿'
-                    attrs.pop('38', None)
                 tab.append((ch, width, sorted(attrs.items())))
             rows[0] = repr(tab)
         if not focused:
@@ -368,7 +373,7 @@ def operation_grid(kind, raw, x, y, visible):
             bar = re.match(r' *[⬝■]{8} (?=esc interrupt)', plain[n])
             if bar and not decorated(n):
                 rows[n] = plain[n][bar.end():]
-                if re.match(r' *[\u2800-\u28ff] ', plain[0]):
+                if not tabs and re.match(r' *[\u2800-\u28ff] ', plain[0]):
                     # The active tab has a moving background. Preserve the
                     # tab text and location of its spinner.
                     rows[0] = re.sub(r'[\u2800-\u28ff]', '•', plain[0], count=1)
