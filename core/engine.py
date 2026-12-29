@@ -947,12 +947,17 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if state=="attention" or (i["kind"]=="opencode" and i.get("native")
                                       and native.opencode_pending(i,permission_first=True)):
                 raise Problem("终端正在等待交互，请用 hd inspect 核对。未发送")
-            if (active and not expected and state=="busy" and source=="submission"
+            publishing=(state=="busy" and source=="submission" or
+                        state=="unknown" and not p.get("unresolved") and
+                        (waiting or time.time()-i.get("sent",0)<timeout))
+            if (active and not expected and publishing
                     and i.get("turn") and time.monotonic()<end):
-                # Immediate follow-up: wait for the client's own busy signal.
-                # Release the input lock and revalidate the pane on each poll.
+                # Agy's first native update may take longer than the short
+                # public submission grace. Keep waiting within this call's
+                # deadline, without treating unknown as permission to paste.
                 waiting=(i["turn"],i.get("screen_input"))
             elif active and (state!="busy" or source!="native"):
+                if state!="idle": raise Problem("未确认原生会话正在生成，请先 inspect。未输入")
                 raise Problem("未确认原生会话正在生成，未输入。空闲时请用 send")
             else:
                 waiting=None
@@ -970,7 +975,8 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 import tasks
                 owner=guarded or tasks.Batch(i,state,unresolved=p.get("unresolved"))
                 if (not owner.active and not expected and not p.get("unresolved")
-                        and i.get("turn") and time.time()-i.get("sent",0)<3 and time.monotonic()<end):
+                        and task_id(i) and not tasks.queued(i) and time.time()-i.get("sent",0)<timeout
+                        and time.monotonic()<end):
                     # Native busy can precede publication of its user row.
                     waiting=(i["turn"],i.get("screen_input"))
                     ready=False

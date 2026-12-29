@@ -195,6 +195,15 @@ class Test(unittest.TestCase):
         queue="▸ /plan same (alt+m to send immediately)\nPress up to edit queued messages"
         self.assertIsNone(e.queue_preview("agy",queue,"same",True,queue))
         self.assertEqual(e.queue_preview("agy",queue,"same",False,""),"queue_line")
+        # The submission grace may expire before a cold client links.
+        # Wait without pasting until native busy is actually confirmed.
+        e.save(dict(self.i,turn=["first",1],sent=time.time()-6))
+        states=[("busy","submission"),("unknown","none"),("busy","native")]
+        with patch.object(e,"classify",side_effect=states) as classify, patch.object(e.time,"sleep"), \
+                patch.object(e,"draft",return_value=True),patch.object(e,"paste") as paste:
+            with self.assertRaisesRegex(e.Problem,"草稿"): e.send("desk","next",intent="queue")
+            self.assertEqual(classify.call_count,3)
+            paste.assert_not_called()
         hint="› next\n─────────\n  tab to queue message\n"
         for kind,queue,footer,key in (
             ("codex",True,hint,"Tab"),
