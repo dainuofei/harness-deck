@@ -58,7 +58,7 @@ def codex_queue_hint(raw, y):
             and (any(RULE.fullmatch(row) for row in below[:-1]) or _codex_field(raw, y) is not None))
 
 
-def blank_cursor(kind, raw, x, y, visible):
+def blank_cursor(kind, raw, x, y, visible, *, after_probe=False):
     """Position in a single, apparently blank Claude or Agy editor."""
     if kind not in ('claude', 'agy'):
         return None
@@ -69,9 +69,15 @@ def blank_cursor(kind, raw, x, y, visible):
         x, y = cursor
     rows = SGR.sub('', raw).split('\n')
     marker = '❯\xa0' if kind == 'claude' else '>'
-    if (0 < y < len(rows)-1 and rows[y].rstrip(' ') == marker
-            and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1])):
-        return x, y
+    if 0 < y < len(rows)-1 and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1]):
+        row = rows[y].rstrip(' ')
+        if row == marker:
+            return x, y
+        # Claude can publish a dim follow-up suggestion while End is
+        # checking for invisible spaces. Plain user text still blocks.
+        if (after_probe and kind == 'claude' and x == 2 and row.startswith(marker)
+                and _placeholder(kind, raw, x, y, row[x:])):
+            return x, y
     return None
 
 

@@ -637,7 +637,7 @@ def draft(i):
     # streaming output can push the whole editor down between samples.
     tm("send-keys","-c","","-t",target,"End")
     time.sleep(.12)
-    after=blank_cursor(i["kind"],*editor(i))
+    after=blank_cursor(i["kind"],*editor(i),after_probe=True)
     if after and after[0]==before[0]: return False
     if after and after[0]>before[0]:
         tm("send-keys","-c","","-t",target,"Home")

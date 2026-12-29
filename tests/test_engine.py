@@ -247,6 +247,13 @@ class Test(unittest.TestCase):
                         patch.object(e,"tm") as tm, patch.object(e.time,"sleep"):
                     self.assertEqual(e.draft(dict(self.i,kind=kind)),bool(spaces))
                     self.assertEqual([c.args[-1] for c in tm.call_args_list],["End","Home"] if spaces else ["End"])
+            if kind=="claude" and visible:
+                for hint,blocked in [("\033[2mnext\033[0m",False),("next",True)]:
+                    raw,x,y,v=field("")
+                    shown=(raw.replace(marker,marker+hint),x,y,v)
+                    with patch.object(e,"editor",side_effect=[field(""),shown]), \
+                            patch.object(e,"tm"), patch.object(e.time,"sleep"):
+                        self.assertEqual(e.draft(dict(self.i,kind=kind)),blocked)
 
     def test_wrapped_busy_text_is_searchable_but_never_a_status(self):
         text="Processing sample 1 of 3 · Esc to interrupt"
