@@ -53,7 +53,7 @@ def frame(key):
         item,info,raw=controls._snapshot(key,initial,details=True)
     info.update(controls._render(raw))
     cursor=info["cursor"]
-    info["draft"]=e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"]) if info["bracketed"] else None
+    info["draft"]=e.visible_draft(item,raw,cursor["x"],cursor["y"],cursor["visible"]) if info["bracketed"] else None
     info.update(surface.panel(info))
     if info["view"]!="terminal": info["draft"]=None
     if item.get("interrupted_at") and info["draft"]:
@@ -72,10 +72,11 @@ def capture(key):
         if p and not p["dead"] and not isinstance(exc,controls.EmptyFrame):
             raise
         state="ended" if not p or p["dead"] else "starting"
-        text=e.capture(item,8,join=True) if p and p["dead"] else ""
+        screen=e.screen_pair(item)[0] if p and p["dead"] else ""
+        text=e.capture(item,8,join=True) if screen else ""
         return dict(id=key,kind=item["kind"],state=state,state_source="process",view=state,
                     _item=item,_paint=e.revision(text),scope=controls._scope(item),text=text,
-                    rev=e.screen_revision(item,text),cursor={},draft=None)
+                    rev=e.screen_revision(item,screen),cursor={},draft=None)
 
 
 def receipt(r):
@@ -147,7 +148,7 @@ def digest(r, detail=True):
         if not out["status"]: del out["status"]
     reason,note=surface.problem(r["text"],r["state"])
     if reason: out["issue"]=reason
-    if r["kind"]=="opencode" and r["view"]=="terminal" and (retry:=surface.RETRY.match(note)):
+    if r["kind"] in ("opencode","claude") and r["view"]=="terminal" and (retry:=surface.RETRY.match(note)):
         out.update(retry_attempt=int(retry[1]),next="客户端正在自动重试，继续 wait，勿重发")
     if r["state"]=="idle" and r["view"]=="terminal" and not r.get("unresolved"):
         with contextlib.suppress(*ERRORS):
@@ -158,9 +159,12 @@ def digest(r, detail=True):
                 reply=native.report(i,None,r["text"],"idle",limit)
             out.update(phase=reply["phase"],final=reply["final"],source=reply["source"],
                        truncated=reply["truncated"],ambiguous=reply["ambiguous"])
+            if reply.get("issue"): out["issue"]=reply["issue"]
             # A draft belongs to the editor, not to the completed turn.
             # Native replies can be delivered without touching the editor.
-            if reply["phase"]=="aborted":
+            if reply["phase"]=="error":
+                note=reply["text"] or "原生客户端报告错误"
+            elif reply["phase"]=="aborted":
                 note=reply.get("note","本轮已中断")
                 if i.get("retracted") and r["draft"] and i.get("interrupted_at")==i.get("screen_input"):
                     out.update(restored=True,next="检查已还原的草稿，不要重复发送")
@@ -540,6 +544,9 @@ def event(r,stall,name,*,immediate=False,task=None):
         if (controls._scope(current)!=controls._scope(i) or current.get("screen_input")!=i.get("screen_input")
                 or current.get("entered")!=i.get("entered")):
             return None
+        if (batch and tasks.queued(i) and (r["view"]!="terminal" or state in ("idle","error"))
+                and not r.get("unresolved") and tasks.Batch(current,state).anchor()!=batch.anchor()):
+            return None  # native promotion between the form and delivery
         memory_data=load_memory(key,name)
         past=memory_data.get("events",{})
         if past.get("turn") and past["turn"][0]!=turn[0]: past={}
@@ -602,8 +609,12 @@ def event(r,stall,name,*,immediate=False,task=None):
             cause="ended"
         elif r["view"] in ("question","approval","menu","attention"):
             cause=r["view"]
-            tag=[r["scope"],r.get("question"),r.get("options")]
-        elif state=="error" and not any(row["event"]=="error" for row in completed):
+            # Two successive forms can have identical wording within
+            # one turn. A submitted answer consumes the first control.
+            tag=[r["scope"],i.get("screen_input"),r.get("question"),r.get("options"),
+                 r["_paint"] if cause=="approval" else None]
+        elif state=="error" and not (batch and batch.active in batch.finished
+                                     and batch.by_task[batch.active[0]][1].phase=="error"):
             cause="error"
         elif report and (task or past.get("finished")!=turn):
             if report.get("final"): cause="final"
@@ -623,12 +634,15 @@ def event(r,stall,name,*,immediate=False,task=None):
             if not immediate and now-rec["attention_since"]<.7: cause=None
         else:
             rec.pop("attention_since",None)
+        if r["view"]=="terminal" and rec.pop("control",False):
+            rec.pop("delivered",None)
         token=e.revision(json.dumps([turn,cause,tag]))
         if not task and past.get("delivered")==token: cause=None
         if human:
             cause="human"
         elif cause:
             rec["delivered"]=token
+            rec["control"]=cause in ("question","approval","menu","attention")
             if cause=="idle": rec["idle"]=turn
             if (cause in ("final","aborted") or (cause=="error" and state=="idle")
                     or (cause=="idle" and report.get("phase")=="observed")):
@@ -759,6 +773,9 @@ def retry(key,expected=None):
     if r["view"]!="terminal" or r["state"] not in ("error","idle") or r["draft"] is not False:
         stop(r,"未确认可重试的错误或空输入框")
     history=native.replies(i)
+    batch=schedule(r)
+    if not batch or batch.active!=(e.task_id(i),) or batch.pending:
+        stop(r,"没有唯一可重试的当前任务，请核对已合并或仍在排队的输入")
     if not (i.get("turn") and i["turn"][0] and history.fresh(i) and history.user_text
             and history.prompt==i["turn"][0] and (r["state"]=="error" or history.phase=="error")):
         stop(r,"缺少同一轮的失败和原始任务记录，未重发")

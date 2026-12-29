@@ -35,6 +35,7 @@ hd send review '核对这个复现步骤' --file ./steps.txt
 - `final` 有原生最终答复。`idle` 只确认空闲，`aborted` 表示中断。agy 的 `observed` 已匹配输入记录和终端文字，仍需核对产物。遇到截断或歧义用 `hd result ID -n 0` 或 `hd read ID --history 200 -n 80`。超时（退出码 3）、`stalled`、`issue`、`error` 都先核对现场。
 - 短消息直接发。文件、图片用一个或多个 `--file 路径`，临时文件放 `/tmp`。长任务会自动写入私有临时文件，也可用 `--via-file`。保留到子会话用完。
 - 空闲追问用 `hd send ID '正文'`。生成中改方向用 `hd steer ID '补充'`，排到原生队列用 `hd queue ID '下一项'`。严格依赖上一项的，先核实产物。`hd draft ID '草稿'` 不提交。要停当前生成才用 `hd interrupt ID`。`submitted` 只代表已按提交键。
+- 连续排队时用 `hd steer ID '补充' --task "$task"` 或 `hd interrupt ID --task "$task"` 锁定正在执行的任务组。切轮后先重新核对活动编号。合答中的任一编号都指向整组。同一个 reader 可以补收前批未读答复，`--previous` 按实际执行顺序回看。
 - `queued` 表示已见排队，`steer_pending` 表示插话待处理，`accepted` 表示已见输入记录，均不证明任务完成。遇到 `human`、草稿、目标改变或粘贴后未提交，先重新 `inspect` 核对。不要清空他人输入或重复粘贴。
 - 中断后查 `restored_tasks` 和 `paused_tasks`。前者已回到输入框，逐项确认要继续且没有重复执行风险后才按 Enter。后者仍在 OpenCode 队列，用 `hd menu ID queue` 检查，`choose` 会提前执行选中项。`hd reopen ID` 只恢复已退出且历史可核对的会话。`hd retry ID` 只用于已确认失败且能安全重做的任务。
 

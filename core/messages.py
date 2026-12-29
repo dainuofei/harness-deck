@@ -77,8 +77,8 @@ def prepare(text, files, *, kind=None, inline=False, via_file=False, answers=())
                 hint.append(f"{len(row['tasks'])}项合并答复，请核对第{positions}项输入，答复顺序可能不同")
             if row["phase"]=="observed":
                 hint.append("终端文字可能不完整")
-            if hint or len(answers)>1:
-                hints.append("，".join([f"文件{len(refs)}来自 {row['id']}",*hint]))
+            origin="、".join(row.get("tasks") or [row["task"]])
+            hints.append("，".join([f"文件{len(refs)}来自 {row['id']} 的任务 {origin}",*hint]))
         if hints:
             text+=(" " if text else "")+"。".join(hints)+"。"
         paths=json.dumps(refs,ensure_ascii=False)

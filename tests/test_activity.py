@@ -120,6 +120,9 @@ class Activity(unittest.TestCase):
         add(11,"user")
         self.assertEqual(self.state(),("busy","native"))
         add(12,"assistant",{"finish":"error","time":{"completed":12000},"error":{"type":"provider"}})
+        self.db.execute("UPDATE session_v2 SET time_busy=11000")
+        self.assertEqual((self.state()[0],native.replies(self.i).phase),("busy","pending"))
+        self.db.execute("UPDATE session_v2 SET time_idle=12000")
         self.assertEqual(self.state(),("error","native"))
         self.assertEqual(native.replies(self.i).phase,"error")
         add(13,"user")
@@ -313,6 +316,11 @@ class Activity(unittest.TestCase):
                          (ids[0],ids[2],"again"))
         del links[ids[2]]["steer_turn"]
         self.assertFalse(tasks.assign(turns,links,records,None))
+        # A manual Enter can overtake a same-text Tab. It never owns
+        # the queue ticket, even before the queued turn is published.
+        pair={tid:turns[tid] for tid in ids[:2]}
+        self.assertFalse(tasks.assign(pair,links,records[:1],None,codex=True))
+        self.assertEqual(tasks.assign(pair,links,records,None,codex=True),[((ids[1],),records[1])])
 
     def test_restored_queue_keeps_abort_and_reconciles_one_native_retry(self):
         self.i.update(kind="agy",turn=[e.revision("a"),1000])
@@ -324,7 +332,7 @@ class Activity(unittest.TestCase):
         history=[(j*1000+1,"/plan ",body) for j,body in enumerate("abb",1)]
         screen="> /plan a\n\n  partial\n"
         with patch.object(native,"agy_inputs",return_value=history), \
-                patch.object(e,"capture",return_value=screen+"  "+native.AGY_STOP+"\n>") as capture, \
+                patch.object(e,"capture",return_value=screen+"  "+native.AGY_STOP[:38]+"\n>") as capture, \
                 patch.object(e,"focused_lines",return_value=(">",["/plan b","  /plan b"])):
             batch=tasks.Batch(self.i,"idle",field=("raw",2,3,True))
             self.assertEqual(batch.restored,ids[1:])
@@ -343,6 +351,10 @@ class Activity(unittest.TestCase):
         with patch.object(native,"agy_inputs",return_value=history):
             records=native.agy_records({},screen,idle=True)
         self.assertEqual([(len(r.inputs),r.answer[1]) for r in records],[(1,"one"),(1,"two"),(1,"ask"),(2,"pair")])
+        with patch.object(native,"agy_inputs",return_value=history[:2]):
+            item={"bindings":{"first":[1,None,0,e.revision("one")]}}
+            first=native.agy_records(item,"> /plan b\n\n  one\n>",idle=True)[0]
+            self.assertEqual(first.inputs[0][1],1)
 
     def test_steer_keeps_native_answer_and_late_final_survives_draft(self):
         self.i.update(kind="claude",native="uid",turn=[e.revision("adjust"),3000])

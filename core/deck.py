@@ -187,7 +187,7 @@ def result_snapshot(i,p,requested,limit,previous):
                 if prior:
                     batch=tasks.Batch(i,state,task=prior,unresolved=p and p.get("unresolved"))
                     out=batch.previous(limit)
-            if not out and tasks.queued(i):
+            if not out and (tasks.queued(i) or batch.historical):
                 out=dict(phase="unknown",source="none",text="",truncated=False,final=False,
                          ambiguous=True,note="未找到可核对的上一组答复")
         elif requested:
@@ -196,6 +196,10 @@ def result_snapshot(i,p,requested,limit,previous):
             out=batch.current(limit)
         if out is not None and batch.pending and not batch.historical:
             out["pending_tasks"]=batch.pending
+    if previous and not task and i.get("recent_turns") and (prior:=task_id(i,i["recent_turns"][-1])):
+        batch=tasks.Batch(i,state,task=prior,unresolved=p and p.get("unresolved"))
+        out=batch.previous(limit) or dict(phase="unknown",source="none",text="",truncated=False,
+                                         final=False,ambiguous=True,note="未找到可核对的上一组答复")
     if out is None:
         out=native.report(i,p,joined,state,limit,previous)
         if not previous and task: out["task"]=task

@@ -19,6 +19,10 @@ class QueueHintTest(unittest.TestCase):
         self.assertFalse(codex_queue_hint(raw.replace('to queue message', 'for help'), 1))
         multiline = top + '/new\n  details' + bottom
         self.assertTrue(codex_queue_hint(multiline, 2))
+        exact = top + 'X'*29 + ' \n' + padding + bottom
+        self.assertTrue(pasted_in_editor(('› ',2,0,True),(exact,2,2,True),'X'*29))
+        short = exact.replace('X \n','  \n')
+        self.assertFalse(pasted_in_editor(('› ',2,0,True),(short,2,2,True),'X'*28))
         self.assertFalse(codex_queue_hint(top + 'notes\n' + padding + '\n  tab to queue', 1))
 
         self.assertFalse(codex_queue_hint("tab to queue\n────\n› hello\n────\n", 2))

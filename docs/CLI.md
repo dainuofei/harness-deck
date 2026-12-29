@@ -240,9 +240,11 @@ hd 识别到原生对话切换后会清空旧基线。增量快照可能含对�
 
 `hd wait --any` 观察当前项目，返回首次命中的整批事件。`hd wait fix check --any` 和 `hd wait fix check --events` 都能限定窗口。首次调用可能读到已完成任务。每个观察者只收到一次同一变化，`inspect` 不消费事件。多个主控分别设置 `HDECK_READER`，默认 `lead`。`--reader` 只覆盖本次事件读取。
 
+每个观察者从自己首次等待时所在的一批开始。即使窗口进入了下一批，继续用同一观察者等待也能补收保留范围内的未读结果。先按 `task` 或 `tasks` 销账，再处理当前问题。带 `historical=true` 的旧答复不带当前窗口的操作控件。新观察者要查更早的任务，请指定编号。
+
 - `question`、`menu`、`attention`、`approval` 分别提示提问、菜单、其他交互和需要用户的确认。
 - `final` 有本轮原生最终答复。`idle` 只确认空闲，`aborted` 是已识别的中断。`human` 表示有人通过 hd 在窗口输入。如果同一次检查也有答复，先通知人工输入，继续等待可单独收取答复。直接从外部 tmux 输入只能按实际画面变化识别。
-- `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。OpenCode 出现 `retry_attempt` 表示客户端正在自动重试，保留队列继续等待。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
+- `error`、`issue`、`stalled` 分别表示错误、画面中的异常线索、长时间未见进展。OpenCode 或 Claude Code 出现 `retry_attempt` 表示客户端正在自动重试，保留队列继续等待。模型初始化失败时先检查配置。`--stall 120` 为默认值，0 关闭。耗时工具和动态输出都会影响判断，勿据此自动重发。
 - `ended`、`removed`、`replaced`、`unavailable` 需核对目标或历史。`timeout` 退出码为 3。
 
 一个窗口在同一批里可以有多个事件，例如前项 `final` 和后项 `question`。Antigravity 在下一项运行时可以发出上一项的 `observed` 事件，窗口空闲时则用 `idle` 搭配 `phase=observed`。已收到 `idle` 的窗口可能稍后收到补齐的 `final`，预填下一轮草稿也不妨碍收取本轮结果。
@@ -297,12 +299,12 @@ hd result review --task "$task" --via-file --json
 
 先看 `phase`。本轮可能还在等答复（`pending`）、已有进展（`progress`）、有最终答复（`final`），也可能出错（`error`）、中断（`aborted`）或暂时无法判断（`unknown`）。只有 `phase=final` 才会标记 `final=true`。交付的代码、文件和测试结果仍需核验。
 
-再看 `source` 和 `text`。hd 会用工作目录、消息和提交时间核对原生对话。多个窗口同时发相同问题、刚刚切换对话或没有明确记录时，可能退回 `source=screen`。**Antigravity 的状态可以来自原生记录，回复文本始终取自屏幕**，因此不能靠等待 `final=true` 收尾。
+再看 `source` 和 `text`。hd 按工作目录、会话、消息和提交时间核对原生输入，确认后记住输入身份。按号读取、等待和跨窗转交共用这份对应关系。原生客户端把几条消息合在一起时，各编号指向同一份合答。Codex 同一轮的多段正式答复按发布顺序保留。遇到无法区分的人工插话，hd 会提示归属不明并拒绝导出。**Antigravity 的状态可以来自原生记录，回复文本始终取自屏幕**，因此不能靠等待 `final=true` 收尾。
 
 - 屏幕内容可能混有旧答复或输入回显。遇到 `ambiguous=true` 或 `note`，用 `hd read ID --history 200 -n 80` 补看上下文。
 - 默认只取最后 3200 个字符，截断时 `truncated=true`。`-n 0` 取消字符上限，无法找回原生记录和终端都没有保留的内容。长结果可以让会话写到指定文件。
 - Antigravity 的 `phase=observed` 表示用原生输入时间、会话和终端回显核对了答复，仍是 `source=screen`、`final=false`。过长时会补读终端历史。被折叠、清除或超出保留行数的文字无法保证找回。
-- `--previous` 回看可核对的上轮答复，命中时 `phase=previous`。原生历史或终端记录不足时可能查不到。
+- `--previous` 按原生执行顺序回看当前任务组之前的可核对答复。插话可能排在早先的排队项之前。命中时 `phase=previous`，原生历史或终端记录不足时可能查不到。
 - `--via-file` 不按字符数裁剪，将可核对的答复写入 `/tmp/hdeck-*/result.txt`，返回 `result_file` 路径和来源信息，省略 `text`。可直接传给下一位的 `--file`。文件仅当前用户可读写，用完自行清理。文件化不会提高原始来源的可靠性。
 
 ## 发送和打断
@@ -320,7 +322,14 @@ hd result review --task "$task" --via-file --json
 
 `queue_requested` 和 `steer_requested` 仅表示发出对应按键。`queued_or_consumed` 表示已按回车但无法确认能单独提前发送。客户端可能在工具运行中吸收排队消息，甚至合并回答。严格依赖上一项时，先核实产物再发送。
 
-`hd retry ID` 仅在已观察现场、原生失败状态和当前任务指纹可核对时重发。先确认重复执行不会产生副作用。`hd reopen ID` 只恢复已经退出且能核对历史的会话，无法还原未送出的草稿。
+连续排队时，给中断和插话指定正在执行的编号。只要该编号已离开当前任务组，或当前归属无法确认，hd 就会停下。原生合答里的任意一个编号都指向整组，中断会影响这组的全部输入。
+
+```sh
+hd steer review '也核对合答里第二项的产物' --task "$task" --json
+hd interrupt review --task "$task" --json
+```
+
+`hd retry ID` 仅在已观察现场、唯一的当前任务和原生失败状态可核对时重发。合答或还有待执行输入时，先核对整组。先确认重复执行不会产生副作用。`hd reopen ID` 只恢复已经退出且能核对历史的会话，无法还原未送出的草稿。
 
 需要严格绑定旧观察时，先运行 `hd read review --json`，核对目标、正文、`ready` 和 `draft`，把本次 `rev` 传给 `--if-rev`。例如，假设这次返回的版本是 `28afa30e7a11`。
 
@@ -328,7 +337,7 @@ hd result review --task "$task" --via-file --json
 hd send review '只复查刚才提到的第二步。' --if-rev 28afa30e7a11 --json
 ```
 
-画面变化、原终端被替换或识别到对话切换时，旧版本会被拒绝。重新读屏判断，避免直接重发。`draft=true` 或无法确认草稿状态时先别输入。Claude Code 的纯空格草稿有时看起来和空框一样，遇到这种情况，发送前可能用 End 探测，发现空格后用 Home 还原并停止发送。
+活动任务组或画面变化、原终端被替换或识别到对话切换时，旧版本会被拒绝。重新读屏判断，避免直接重发。`draft=true` 或无法确认草稿状态时先别输入。Claude Code 和 Antigravity 的纯空格草稿有时看起来和空框一样。hd 在发送前可能用 End 探测，发现空格后用 Home 还原并停止发送。
 
 - **追问**　`hd send` 默认拒绝向正在生成、已发现草稿或需要人工确认的会话发送。已观察到本轮任务但无法确认停止时，也会暂停发送。
 - **提交**　`send` 和 `new --task` 在粘贴后复查目标、状态、焦点和输入回显。遇到弹窗、长文被折叠或回显难以辨认时，可能返回 `pasted=true, submitted=false`。保留现场，重新读屏，确认无误后单独按键。不要重复粘贴。

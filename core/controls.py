@@ -156,8 +156,8 @@ def _snapshot(key, initial, *, details=False):
         panel=e.interface(item,dict(pane,visible=info["cursor"]["visible"]),preview.SGR.sub("",raw))
         if panel=="approval":
             state,source,request="attention","interface",("permission","workspace")
-        elif panel=="starting":
-            state,source="starting","interface"
+        elif panel in ("starting","error"):
+            state,source=panel,"interface"
     info["unresolved"] = bool(item.get("native") and pane.get("unresolved"))
     scope = _scope(item)
     turn = pane.get("codex_turn")
@@ -251,7 +251,7 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
                     or info["scope"]!=interrupt["scope"] or info["pane"]!=interrupt["pane"]
                     or item.get("screen_input")!=original.get("screen_input")
                     or item.get("entered")!=original.get("entered") or not info["bracketed"]
-                    or e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"])):
+                    or e.visible_draft(item,raw,cursor["x"],cursor["y"],cursor["visible"])):
                 raise e.Problem("生成已结束，或任务、输入框已变化，未中断")
             if interrupt.get("second") and "esc again to interrupt" not in _render(raw)["text"].splitlines()[-1]:
                 raise e.Problem("二次中断提示已消失，未再次按键")
@@ -266,7 +266,7 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
             supported=(item["kind"]=="opencode" and len(keys[1])==1 or
                        item["kind"]=="claude" and keys[1]=="C-s")
             if (not supported or info["state"] not in ("idle","busy") or info["request"]
-                    or not info["bracketed"] or e.has_draft(item["kind"],raw,cursor["x"],cursor["y"],cursor["visible"])):
+                    or not info["bracketed"] or e.visible_draft(item,raw,cursor["x"],cursor["y"],cursor["visible"])):
                 raise e.Problem("未确认该客户端快捷键或空输入框，未输入")
         if text is not None and not literal and not info["bracketed"]:
             raise e.Problem("当前终端未启用受保护的粘贴模式")
@@ -274,6 +274,12 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
             data = pointer(info, *mouse)
         # Invalidate even if the key is ignored or redraws an identical frame.
         item["screen_input"] = item.get("screen_input", 0) + 1
+        # The grid at Home is identical for a blank and a spaces-only
+        # field. Remember known whitespace across cursor-only navigation.
+        if (text is not None and text.isspace()) or keys==["Space"]:
+            item["space_input"]=True
+        elif not size and keys not in (["Home"],["End"],["Left"],["Right"],["C-a"],["C-e"]):
+            item.pop("space_input",None)
         if interrupt is not None and item.get("turn"):
             item["interrupted_at"]=item["screen_input"]
         e.save(item)

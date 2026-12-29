@@ -16,8 +16,10 @@ APPROVAL = re.compile(
     r"yes,? (?:allow|proceed|and don.t ask)|approve\b|grant permission|"
     r"sign in (?:with|to)|log in (?:with|to)|enter (?:your )?(?:password|api key|verification code)|"
     r"是否(?:信任|允许|授权|确认执行)|允许本次|始终允许|确认执行|输入(?:密码|验证码))")
-RETRY = re.compile(r"^⚠ (?:Retrying in [^·]{1,20}|Retry due) · attempt (\d{1,6}) ·",re.I)
+RETRY = re.compile(r"^(?:⚠ (?:Retrying in [^·]{1,20}|Retry due)|"
+                   r"[·✢✳✶✻✽*] .+ · retrying in [^·]{1,20}) · attempt (\d{1,6})(?: ·|/\d+$)",re.I)
 FAILURES = (
+    ("configuration",r"^⚠ failed to construct executor: "),
     ("rate_limit", r"rate.?limit|too many requests|\b429\b|请求过于频繁"),
     ("quota", r"quota|insufficient (?:credit|balance)|billing limit|额度不足"),
     ("context", r"context (?:window|length|limit)|prompt (?:is )?too long|上下文.*(?:超|满)"),
@@ -52,8 +54,18 @@ def startup_panel(kind, text, cursor_visible):
     return None
 
 
+def agy_failure(text):
+    """Only the native warning + error ID at the last empty composer."""
+    lines=[s.rstrip() for s in text.splitlines() if not RULE.fullmatch(s)]
+    if lines and lines[-1].startswith("? for shortcuts"): lines.pop()
+    if lines and lines[-1]==">": lines.pop()
+    if len(lines)>=2 and re.fullmatch(r"Error ID: [0-9a-f-]{32,}",lines[-1]):
+        return next((s for s in lines[-4:-1] if s.startswith("⚠ failed to construct executor: ")),None)
+
+
 def problem(text, state):
     """Text can explain an error, but never establish a successful turn or permit retry."""
+    if state=="error" and (failure:=agy_failure(text)): return "configuration",failure
     for s in reversed(visible(text.splitlines())[-10:]):
         retry=RETRY.match(s)
         if retry and state!="busy": continue
@@ -145,7 +157,9 @@ def overlay(info,lines):
         label=[]
         style=""
         for c,w in preview.glyphs(lines[row]):
-            if col>=info.get("cols",2*x+52)-x: break
+            # Centering at ceil(cols/2) leaves one fewer cell on the
+            # right on odd widths. The picker itself is still 52 cells.
+            if col>=min(info.get("cols",x+52),x+52): break
             style=styles.get((row,col),style)
             if col>=x-left:
                 label.append(c if not bold or style.endswith(";1") else " ")

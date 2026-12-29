@@ -4,6 +4,7 @@ import subprocess
 
 import engine as e
 import native
+import surface
 
 DONE = ("final","observed","aborted","error")
 
@@ -12,7 +13,7 @@ def queued(item):
     return bool(item.get("followups") and e.task_id(item) in item["followups"])
 
 
-def assign(group,links,records,end,*,agy=False,bindings=None):
+def assign(group,links,records,end,*,agy=False,codex=False,bindings=None):
     """Bind native IDs first. Repeated text needs order and matching cardinality.
 
     A later *submission* does not end the previous turn. Only a new independent
@@ -22,6 +23,13 @@ def assign(group,links,records,end,*,agy=False,bindings=None):
     wanted=defaultdict(list)
     for task,(fp,stamp) in group.items():
         wanted[fp].append(task)
+    resumed={t for key in group for t in links.get(key,{}).get("resume",{}).get("tasks",())}
+    def eligible(t,row):
+        # Codex Tab submits a future turn. A human can press Enter with
+        # the very same text before that turn starts. Such a steer is
+        # never the queued item, even during the equal-count interval.
+        return (row[1]>=group[t][1] and
+                (not codex or not row[0][1] or t in resumed or links.get(t,{}).get("mode")!="queue"))
     for n,record in enumerate(records):
         for j,(fp,stamp,uid) in enumerate(record.inputs):
             if fp in wanted and (end is None or stamp<end) and stamp>=group[wanted[fp][0]][1]:
@@ -37,7 +45,7 @@ def assign(group,links,records,end,*,agy=False,bindings=None):
             pin=(bindings or {}).get(task)
             if not pin: continue
             bound.add(task)
-            exact=[row for row in observed if [row[1],row[2],row[0][1]]==pin]
+            exact=[row for row in observed if [row[1],row[2],row[0][1]]==pin[:3] and eligible(task,row)]
             if len(exact)==1:
                 matched[exact[0][0]]=task
                 observed.remove(exact[0])
@@ -55,7 +63,7 @@ def assign(group,links,records,end,*,agy=False,bindings=None):
             exact=[row for row in observed if row[2]==uid and row[1]>=group[targets[0]][1]
                    and (not extra or row[0][1]>0)]
             if (len(exact)==len(targets) and len({row[0][0] for row in exact})==1
-                    and all(row[1]>=group[t][1] for t,row in zip(targets,exact))):
+                    and all(eligible(t,row) for t,row in zip(targets,exact))):
                 for t,row in zip(targets,exact):
                     matched[row[0]]=t
                     observed.remove(row)
@@ -66,9 +74,11 @@ def assign(group,links,records,end,*,agy=False,bindings=None):
                 bound.update(targets)
                 for row in exact: observed.remove(row)
         remaining=[t for t in tasks if t not in bound]
+        if codex and remaining:
+            observed=[row for row in observed if any(eligible(t,row) for t in remaining)]
         if len(observed)==len(remaining):
             # Equal counts are insufficient if a candidate predates its send.
-            if not all(stamp>=group[t][1] for t,(_,stamp,_) in zip(remaining,observed)): continue
+            if not all(eligible(t,row) for t,row in zip(remaining,observed)): continue
             # Different delivery modes have no common FIFO guarantee.
             modes={links.get(t,{}).get("mode") for t in remaining}
             if ("steer" in modes and "queue" in modes and
@@ -80,7 +90,7 @@ def assign(group,links,records,end,*,agy=False,bindings=None):
             # can be resolved before the other records are published.
             for index,(pos,stamp,_) in enumerate(observed):
                 task=remaining[index]
-                if not group[task][1]<=stamp<group[remaining[index+1]][1]: break
+                if not eligible(task,observed[index]) or stamp>=group[remaining[index+1]][1]: break
                 matched[pos]=task
     groups=[]
     for n,record in enumerate(records):
@@ -209,11 +219,13 @@ class Batch:
             return
         links=item.get("followups",{})
         stopped={tid for key in self.group for tid in links.get(key,{}).get("aborted",())}
+        stopped.update(item.get("stopped",()))
         if not self.historical and item.get("retracted"): stopped.add(self.latest)
         if not self.historical and state=="idle":
             self.restored,self.restored_fp=restored_inputs(item,self.group,field)
         records=resumed_records(self.group,links,list(records))
-        for ids,record in assign(self.group,links,records,end,agy=item["kind"]=="agy",bindings=item.get("bindings")):
+        for ids,record in assign(self.group,links,records,end,agy=item["kind"]=="agy",
+                                 codex=item["kind"]=="codex",bindings=item.get("bindings")):
             current=not self.historical and record is records[-1]
             if current and self.native_turn and record.inputs[-1][2]!=self.native_turn:
                 current=False  # next task_started has arrived without its user message
@@ -235,6 +247,8 @@ class Batch:
                 if len(ids)==len(record.inputs):
                     for j,(key,(_,stamp,uid)) in enumerate(zip(ids,record.inputs)):
                         self.pins[key]=[stamp,uid,j]
+                        if j==0 and record.phase=="observed":
+                            self.pins[key].append(e.revision(record.answer[1]))
         # Claude may join the retried user row to the interrupted input
         # without ever writing a cancellation row for the old attempt.
         for key in self.group:
@@ -260,12 +274,11 @@ class Batch:
                 dirty=True
         # Agy removes its stop marker on the next Enter. Never later
         # export the unfinished body as a usable historical answer.
-        if (self.active and item.get("interrupted_at") and self.latest==e.task_id(item)
-                and self.by_task[self.active[0]][1].phase=="aborted"):
-            link=item.get("followups",{}).get(self.latest)
-            if link is not None and not set(link.get("aborted",())).issuperset(self.active):
-                link["aborted"]=sorted(set(link.get("aborted",())).union(self.active))
-                dirty=True
+        stopped=set(item.get("stopped",()))
+        aborted={tid for tid,(_,record) in self.by_task.items() if record.phase=="aborted"}
+        if not stopped.issuperset(aborted):
+            item["stopped"]=sorted(stopped|aborted)
+            dirty=True
         if dirty: e.save(item)
 
     def recovery(self):
@@ -326,6 +339,7 @@ class Batch:
         out.update(phase=record.phase,final=record.phase=="final",source=source,ambiguous=False,
                    text="[…]"+text[-limit:] if clipped else text,truncated=clipped)
         if self.historical or ids!=self.active: out["historical"]=True
+        if record.phase=="error": out["issue"]=surface.problem(text,"error")[0]
         if record.phase=="aborted":
             out["note"]="本轮已中断"
             if ids==self.active: out.update(self.recovery())

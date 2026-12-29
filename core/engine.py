@@ -3,7 +3,7 @@ import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, ti
 from pathlib import Path
 from preview import LINK, SGR
 import surface
-from prompt import chat_enter, focused_lines, pasted_in_editor, operation_grid, operation_cursor, chat_command, claude_blank_cursor, codex_queue_hint, has_draft
+from prompt import chat_enter, focused_lines, pasted_in_editor, operation_grid, operation_cursor, chat_command, blank_cursor, codex_queue_hint, has_draft
 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
@@ -297,6 +297,11 @@ def screen_revision(i, screen):
         grid=operation_grid(i.get("kind"),raw,x,y,visible)
         cursor=operation_cursor(i.get("kind"),grid,x,y,visible)
         frame=(cursor,screen.meta.split()[3:],grid)
+        # A guard obtained from plain read must also expire on queue
+        # promotion, even when the two tasks paint identical screens.
+        if i.get("followups") and task_id(i) in i["followups"]:
+            import tasks
+            frame=(frame,tasks.Batch(i,"unknown").anchor())
     return revision(json.dumps([destination(i),i.get("native"),i.get("turn"),i.get("entered"),i.get("screen_input"),frame],
                                ensure_ascii=False))
 
@@ -316,9 +321,10 @@ def begin_turn(i,*,follow=False):
             keep={task_id(i,t) for t in recent}
             i["followups"]={k:v for k,v in links.items() if k in keep}
             i["bindings"]={k:v for k,v in i.get("bindings",{}).items() if k in keep}
+            i["stopped"]=[tid for tid in i.get("stopped",()) if tid in keep]
         i["recent_turns"]=recent
     # Retire obsolete data from older installations only at a real boundary.
-    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted"):
+    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted","space_input"):
         i.pop(key,None)
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
@@ -327,6 +333,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread
     i.pop("recent_turns",None)
     i.pop("followups",None)
     i.pop("bindings",None)
+    i.pop("stopped",None)
     i.pop("closed_through",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
@@ -517,12 +524,14 @@ def status(i,p):
 
 def interface(i,p,text):
     """Use explicit native launch panels only to block input, never to allow it."""
-    if not p or p["dead"] or p.get("visible") is not False: return None
+    if not p or p["dead"]: return None
+    if i["kind"]=="agy" and surface.agy_failure(text): return "error"
+    if p.get("visible") is not False: return None
     return surface.startup_panel(i["kind"],text,p["visible"])
 
 def observed_state(i,p,text=None,*,next_probe=None):
     """Use the same launch and form evidence for public status readouts."""
-    if p and not p["dead"] and p.get("visible") is False and i.get("kind") in ("claude","agy"):
+    if p and not p["dead"] and (i.get("kind")=="agy" or i.get("kind")=="claude" and p.get("visible") is False):
         with contextlib.suppress(Problem):
             panel=interface(i,p,capture(i) if text is None else text)
             if panel: return ("attention" if panel=="approval" else panel),"interface"
@@ -610,23 +619,25 @@ def editor(i):
     x,y,visible=map(int,meta.split())
     return LINK.sub("",raw),x,y,visible
 
+def visible_draft(i,*field):
+    return has_draft(i["kind"],*field) or bool(i.get("space_input") and blank_cursor(i["kind"],*field))
+
 def observe_draft(i):
     """Unlike the send-side check, observation must never move the cursor."""
-    return has_draft(i["kind"],*editor(i))
+    return visible_draft(i,*editor(i))
 
 def draft(i):
     raw,x,y,visible=editor(i)
     if has_draft(i["kind"],raw,x,y,visible): return True
-    if i["kind"]!="claude" or visible: return False
     target="="+i["target"]+":"
-    before=claude_blank_cursor(raw)
+    before=blank_cursor(i["kind"],raw,x,y,visible)
     if not before or before[0]!=2: return False
     # At Home a spaces-only draft paints exactly the same grid as an
     # empty field. End changes only the cursor. Keep the input lock until
     # we have restored Home on that same row or submitted the message.
     tm("send-keys","-c","","-t",target,"End")
     time.sleep(.12)
-    after=claude_blank_cursor(capture(i,color=True))
+    after=blank_cursor(i["kind"],*editor(i))
     if after==before: return False
     if after and after[1]==before[1] and after[0]>before[0]:
         tm("send-keys","-c","","-t",target,"Home")
@@ -668,6 +679,7 @@ def invalidate_input(item, *, human=False):
     current=load(item["id"])
     if current["target"]!=item["target"]: raise Problem("会话已更换，请重新确认")
     current["screen_input"]=current.get("screen_input",0)+1
+    current.pop("space_input",None)
     if human: current["human_input"]=current["screen_input"]
     save(current)
     return current
@@ -899,6 +911,11 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             s,joined=screen_pair(i)
             state,source=classify(i,p)
             panel=interface(i,p,s)
+            if panel=="error":
+                blocked=Problem("原生客户端初始化失败，请核对模型和连接。未输入")
+                blocked.details=dict(state="error",state_source="interface",issue="configuration",
+                                     ready=False,submitted=False)
+                raise blocked
             if panel=="approval":
                 blocked=Problem("需要用户在原生窗口确认目录信任。未输入")
                 blocked.details=dict(state="attention",state_source="interface",view="approval",
@@ -908,7 +925,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 raise Problem("启动期间已有输入，未发送首条任务，请 inspect 核对")
             if panel=="starting" or (state=="attention" and source=="process" and not expected
                                      and not i.get("screen_input") and not i.get("turn")
-                                     and time.time()-i["created"]<3):
+                                     and time.time()-i["created"]<(15 if launch else 3)):
                 # OpenCode hides its cursor while mounting the editor. Agy
                 # can show an automatic sign-in spinner for several seconds.
                 state="starting"
@@ -962,6 +979,9 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
             if ready:
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
+                if i["kind"]=="agy" and state=="idle" and task_id(i):
+                    import tasks
+                    tasks.Batch(i,state,unresolved=p.get("unresolved")).remember(i)
                 # Paste as data, even for multiline prompts. A separate key event submits.
                 field=s.field() if isinstance(s,Screen) else editor(i)
                 already=active and i["kind"] in ("claude","agy") and queue_hint(i["kind"],joined)

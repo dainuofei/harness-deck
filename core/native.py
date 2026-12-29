@@ -8,6 +8,7 @@ from typing import NamedTuple
 from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save, claude_record, task_group,
                     auto_title, compact, native_sessions, owner, panes, unlinked_peers)
 from preview import CONTROL
+import surface
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
     "agy":".gemini/antigravity-cli/conversation_summaries.db"}
@@ -811,6 +812,9 @@ def _opencode_state(db,ident,cwd):
         FROM session_v2 s WHERE s.id=? AND s.directory=?""",(ident,cwd)).fetchone()
     if not row: return None,None
     outcome,idle,busy,started,event=row
+    # A failed assistant *attempt* is followed by automatic retries.
+    # Until the session closes its busy interval, do not enable resend.
+    if event=="error" and busy and (not idle or busy>idle): return "busy",started
     if event=="error": return "error",started
     if event=="aborted" and started: return "idle",started
     if event=="user" or (event=="assistant" and started) or (busy and (not idle or busy>idle)):
@@ -1018,6 +1022,10 @@ def opencode_replies(db,ident,cwd,r):
             if obj.get("finish")=="error" and isinstance(clock,dict) and clock.get("completed") is not None:
                 error=obj.get("error")
                 r.phase="aborted" if isinstance(error,dict) and error.get("type")=="aborted" else "error"
+                if r.phase=="error" and db.execute("""SELECT 1 FROM session_v2
+                        WHERE id=? AND directory=? AND time_busy<=?
+                        AND (time_idle IS NULL OR time_busy>time_idle)""",(ident,cwd,stamp)).fetchone():
+                    r.last,r.phase=None,"pending"
         elif kind=="error":
             r.phase="error"
 
@@ -1088,6 +1096,15 @@ def screen_reply(kind,s):
 
 AGY_MODE=re.compile(r"^/(?:plan|auto|accept-edits|fast) +")
 AGY_STOP="⎿  Interrupted · What should Antigravity CLI do instead?"
+
+def agy_stopped(text):
+    # Agy clips this UI line at the pane edge, even in joined scrollback.
+    # Some versions instead wrap the suffix. A clipped native interruption
+    # can never certify the partial text above it as a usable answer.
+    tail=text.rsplit("⎿",1)
+    if len(tail)!=2: return False
+    mark="".join(("⎿"+tail[1]).split())
+    return mark.startswith("⎿Interrupt") and "".join(AGY_STOP.split()).startswith(mark)
 
 def agy_inputs(i):
     """The CLI logs each submitted prompt, even when it later joins several."""
@@ -1165,32 +1182,42 @@ def agy_records(i,screen,*,idle):
             if not rest and k<len(lines) and not lines[k]:
                 matches.append((n,k))
         if matches and len({k for _,k in matches})==1:
-            blocks.append((width,sorted(n for n,_ in matches),agy_body(lines,matches[0][1]+1)))
+            start=matches[0][1]+1
+            failure=surface.agy_failure("\n".join(lines[start:start+2]))
+            blocks.append((width,sorted(n for n,_ in matches),agy_body(lines,start),failure))
     # A singleton echo and a merged pair can contain precisely the same
     # text. Compute both extremal ordered, non-overlapping alignments.
     # A block is identifiable iff both place it at the same input.
     earliest=[]
     start=0
-    for width,indices,_ in blocks:
+    for width,indices,_,_ in blocks:
         pos=bisect_left(indices,start)
         if pos==len(indices): return []
         earliest.append(indices[pos])
         start=indices[pos]+width
     records=[]
     end=len(entries)
+    verified={(pin[0],pin[3]) for pin in i.get("bindings",{}).values() if len(pin)>3}
     for pos in reversed(range(len(blocks))):
-        width,indices,text=blocks[pos]
+        width,indices,text,failure=blocks[pos]
         right=bisect_left(indices,end-width+1)-1
         if right<0: return []
         end=indices[right]
+        n=earliest[pos]
         if earliest[pos]!=end:
-            # A later, ambiguous block must not make a prior one look active.
-            records.append(Record((),"pending",None))
+            # The input log precedes painting. Keep an earlier, already
+            # confirmed echo only with the same time AND exact visible
+            # answer. Never resolve a fresh duplicate by its text alone.
+            if not text or (entries[n][0],revision(text)) not in verified:
+                records.append(Record((),"pending",None))
+                continue
+        inputs=tuple((revision(body.strip()),stamp,None) for stamp,_,body in entries[n:n+width])
+        if failure:
+            records.append(Record(inputs,"error",("error",failure)))
             continue
-        inputs=tuple((revision(body.strip()),stamp,None) for stamp,_,body in entries[end:end+width])
         closed=pos<len(blocks)-1 or idle
         phase="observed" if closed and text else "pending"
-        if closed and text.endswith(AGY_STOP): phase="aborted"
+        if closed and agy_stopped(text): phase="aborted"
         records.append(Record(inputs,phase,("screen",text) if phase=="observed" else None))
     return records[::-1]
 
@@ -1207,7 +1234,7 @@ def agy_observed(i,screen,window):
              for fp,stamp,_ in rec.inputs if (not fingerprint or fp==fingerprint) and start<=stamp<end]
     if len(matches)!=1: return None
     if matches[0].phase=="aborted": return AGY_STOP
-    return matches[0].answer[1] if matches[0].answer else None
+    return matches[0].answer[1] if matches[0].phase=="observed" else None
 
 def report(i,p,screen,state,limit,previous=False):
     """Separate attribution, phase and clipping. A screen alone cannot attest completion."""
@@ -1246,8 +1273,7 @@ def report(i,p,screen,state,limit,previous=False):
         raise Problem("该轮只有中断提示，未返回为答复")
     if (not previous and not pending and
             (i.get("retracted") or (fresh and phase=="aborted")
-             or (i.get("interrupted_at") and observed and
-                 observed.endswith(AGY_STOP)))):
+             or (observed and observed.endswith(AGY_STOP)))):
         phase,source,text="aborted","none",""
         note="本轮已中断，OpenCode 已将消息还原到草稿" if i.get("retracted") else "本轮已中断"
     elif observed:

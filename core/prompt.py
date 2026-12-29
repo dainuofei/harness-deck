@@ -57,14 +57,18 @@ def codex_queue_hint(raw, y):
             and (any(RULE.fullmatch(row) for row in below[:-1]) or _codex_field(raw, y) is not None))
 
 
-def claude_blank_cursor(raw):
-    """Position in a single, apparently blank native Claude editor."""
-    cursor = reverse_cursor(raw)
-    if cursor is None:
+def blank_cursor(kind, raw, x, y, visible):
+    """Position in a single, apparently blank Claude or Agy editor."""
+    if kind not in ('claude', 'agy'):
         return None
-    x, y = cursor
+    if not visible:
+        cursor = reverse_cursor(raw)
+        if cursor is None:
+            return None
+        x, y = cursor
     rows = SGR.sub('', raw).split('\n')
-    if (0 < y < len(rows)-1 and rows[y].rstrip(' ') == '❯\xa0'
+    marker = '❯\xa0' if kind == 'claude' else '>'
+    if (0 < y < len(rows)-1 and rows[y].rstrip(' ') == marker
             and RULE.fullmatch(rows[y-1]) and RULE.fullmatch(rows[y+1])):
         return x, y
     return None
@@ -263,6 +267,12 @@ def pasted_in_editor(before, after, text):
         # The cursor must still be at the right edge of the draft.
         if x < sum(width for _, width in glyphs(row.rstrip(' '))):
             return False
+        # Codex reserves the rightmost cell. An exact fill puts the
+        # caret at the start of an otherwise empty continuation row.
+        if (new[0] in ('›', '»') and x == 2 and len(lines) > 1 and not row.strip(' ')
+                and not text.endswith(('\n', ' ')) and _codex_field(raw, y)
+                and sum(w for _, w in glyphs(SGR.sub('', raw.split('\n')[y-1]).rstrip(' '))) == len(row)-1):
+            lines = lines[:-1]
     # A logical line may occupy multiple terminal rows. Never concatenate
     # two logical lines, or discard their indentation, to manufacture a match.
     expected = [s.rstrip(' ') for s in text.split('\n')]
@@ -299,7 +309,7 @@ def operation_grid(kind, raw, x, y, visible):
     focused = (visible and 0 <= y < len(rows) and
                (PROMPT.match(plain[y].ljust(x)) or
                 kind == 'codex' and re.match(r'^[›»][\u2800-\u28ff]', plain[y])))
-    if not focused and kind != 'codex':
+    if not focused and kind not in ('codex','opencode'):
         return raw
     grid = None
 
@@ -340,8 +350,8 @@ def operation_grid(kind, raw, x, y, visible):
     elif kind == 'opencode':
         # A different live tab also animates on the otherwise idle home
         # screen. Keep every title, position and foreground emphasis.
-        if (plain and re.match(r' *[•\u2800-\u28ff] ', plain[0])
-                and re.search(r' [\u2800-\u28ff] ', plain[0]) and ' + ' in plain[0]):
+        if (plain and re.match(r' *(?:‹\d+|[•\u2800-\u28ff]) ', plain[0])
+                and re.search(r'(?:^| )[\u2800-\u28ff] ', plain[0]) and ' + ' in plain[0]):
             tab = []
             for ch, width, fmt in _grid(rows[0])[0]:
                 attrs = {}
@@ -352,6 +362,8 @@ def operation_grid(kind, raw, x, y, visible):
                     attrs.pop('38', None)
                 tab.append((ch, width, sorted(attrs.items())))
             rows[0] = repr(tab)
+        if not focused:
+            return '\n'.join(rows)
         for n in range(y+1, len(rows)):
             bar = re.match(r' *[⬝■]{8} (?=esc interrupt)', plain[n])
             if bar and not decorated(n):

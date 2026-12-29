@@ -228,24 +228,16 @@ class Test(unittest.TestCase):
                     e.send("desk","next",queue=queue)
                 self.assertEqual(events,[b"next","check",key])
 
-    def test_claude_spaces_at_home_restore_cursor_and_prevent_submission(self):
-        item = dict(self.i, kind="claude")
-        def field(text):
-            return "────────\n❯\xa0"+text+"\033[7m \033[0m\n────────\n"
-        for spaces in ("", "   "):
-            with self.subTest(spaces=spaces):
-                sent = []
-                def display(cmd, *args):
-                    if cmd=="display-message":
-                        return "2 1 0\n"+field("")
-                    if cmd=="capture-pane":
-                        return field(spaces)
-                    self.assertEqual(cmd, "send-keys")
-                    sent.append(args[-1])
-                    return ""
-                with patch.object(e, "tm", display), patch.object(e.time, "sleep"):
-                    self.assertEqual(e.draft(item), bool(spaces))
-                self.assertEqual(sent, ["End","Home"] if spaces else ["End"])
+    def test_spaces_at_home_restore_cursor_and_prevent_submission(self):
+        for kind,marker,visible in (("claude","❯\xa0",False),("claude","❯\xa0",True),("agy","> ",True)):
+            def field(spaces):
+                caret="" if visible else "\033[7m \033[0m"
+                return "────────\n"+marker+spaces+caret+"\n────────\n",2+len(spaces),1,visible
+            for spaces in ("", "   "):
+                with patch.object(e,"editor",side_effect=[field(""),field(spaces)]), \
+                        patch.object(e,"tm") as tm, patch.object(e.time,"sleep"):
+                    self.assertEqual(e.draft(dict(self.i,kind=kind)),bool(spaces))
+                    self.assertEqual([c.args[-1] for c in tm.call_args_list],["End","Home"] if spaces else ["End"])
 
     def test_wrapped_busy_text_is_searchable_but_never_a_status(self):
         text="Processing sample 1 of 3 · Esc to interrupt"
