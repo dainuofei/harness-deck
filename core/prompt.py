@@ -351,7 +351,7 @@ def operation_grid(kind, raw, x, y, visible):
         # Tab activity continues after idle. The indicator fades from a
         # spinner to a dot and finally to padding. Preserve the titles,
         # their position and active emphasis, even with overflow counters.
-        tabs = (plain[0].rstrip().endswith(' +')
+        tabs = (re.search(r' \+(?: New session)? *$', plain[0])
                 and re.match(r' *(?:‹\d+|[•\u2800-\u28ff]) | {3,}\S', plain[0]))
         if tabs:
             tab = []

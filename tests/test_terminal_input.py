@@ -55,10 +55,11 @@ class Signals(unittest.TestCase):
             return e.screen_revision(dict(kind="codex",target="a"),e.Screen(raw,f"{x} 0 0 %0 80"))
         self.assertEqual(version(1,8,"CSV"),version(9,10,"CSV"))
         self.assertNotEqual(version(1,8,"CSV"),version(9,10,"\033[7mCSV\033[0m"))
-        def tab(spinner,title):
-            raw=f"‹9  • One  {spinner} {title}  + \n  ┃  draft\n"
+        def tab(spinner,title,suffix=""):
+            raw=f"‹9  • One  {spinner} {title}  + {suffix}\n  ┃  draft\n"
             return e.screen_revision(dict(kind="opencode",target="a"),e.Screen(raw,"10 1 1 %0 80"))
         self.assertEqual(tab("⠼","Two"),tab("⠸","Two"))
+        self.assertEqual(tab("⠼","Two","New session"),tab("⠸","Two","New session"))
         self.assertEqual(tab("\033[1m•\033[0m","Two"),tab(" ","Two"))
         self.assertNotEqual(tab("⠼","Two"),tab("⠼","Three"))
 

@@ -633,13 +633,13 @@ def draft(i):
     before=blank_cursor(i["kind"],raw,x,y,visible)
     if not before or before[0]!=2: return False
     # At Home a spaces-only draft paints exactly the same grid as an
-    # empty field. End changes only the cursor. Keep the input lock until
-    # we have restored Home on that same row or submitted the message.
+    # empty field. Compare columns in the same single-line composer:
+    # streaming output can push the whole editor down between samples.
     tm("send-keys","-c","","-t",target,"End")
     time.sleep(.12)
     after=blank_cursor(i["kind"],*editor(i))
-    if after==before: return False
-    if after and after[1]==before[1] and after[0]>before[0]:
+    if after and after[0]==before[0]: return False
+    if after and after[0]>before[0]:
         tm("send-keys","-c","","-t",target,"Home")
         time.sleep(.08)
     return True
@@ -898,6 +898,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
     link_pending(initial)
     end=time.monotonic()+timeout
     waiting=None
+    mounting=None
     while True:
         with locked(key):
             i=load(key)
@@ -982,9 +983,19 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                     ready=False
                 else:
                     p["anchor"]=owner.require_active(task,seen)
-            if ready:
-                if draft(i):
+            if ready and draft(i):
+                # A new OpenCode editor can paint the placeholder before
+                # the muted model separator finishes fading in. Recheck
+                # from the top, before any paste, with the same input epoch.
+                if (i["kind"]=="opencode" and i.get("oc_reserved") and not expected
+                        and not i.get("turn") and not i.get("screen_input")
+                        and time.time()-i["created"]<15):
+                    mounting=mounting or min(end,time.monotonic()+1.2)
+                if not mounting or time.monotonic()>=mounting:
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
+                waiting=(i.get("turn"),i.get("screen_input"))
+                ready=False
+            if ready:
                 if i["kind"]=="agy" and state=="idle" and task_id(i):
                     import tasks
                     tasks.Batch(i,state,unresolved=p.get("unresolved")).remember(i)

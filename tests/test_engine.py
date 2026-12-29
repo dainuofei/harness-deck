@@ -239,11 +239,11 @@ class Test(unittest.TestCase):
 
     def test_spaces_at_home_restore_cursor_and_prevent_submission(self):
         for kind,marker,visible in (("claude","❯\xa0",False),("claude","❯\xa0",True),("agy","> ",True)):
-            def field(spaces):
+            def field(spaces, offset=0):
                 caret="" if visible else "\033[7m \033[0m"
-                return "────────\n"+marker+spaces+caret+"\n────────\n",2+len(spaces),1,visible
+                return "\n"*offset+"────────\n"+marker+spaces+caret+"\n────────\n",2+len(spaces),1+offset,visible
             for spaces in ("", "   "):
-                with patch.object(e,"editor",side_effect=[field(""),field(spaces)]), \
+                with patch.object(e,"editor",side_effect=[field(""),field(spaces, int(kind=="agy"))]), \
                         patch.object(e,"tm") as tm, patch.object(e.time,"sleep"):
                     self.assertEqual(e.draft(dict(self.i,kind=kind)),bool(spaces))
                     self.assertEqual([c.args[-1] for c in tm.call_args_list],["End","Home"] if spaces else ["End"])
