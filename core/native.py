@@ -903,7 +903,10 @@ def claude_replies(path,r):
         content=msg.get("content")
         text=text_parts(content)
         if j.get("type")=="user" and text:
-            if (j.get("rowSource")=="harness" and j.get("interruptedMessageId")
+            # A cancellation before the first assistant token has no
+            # assistant message ID. Neither marker is a new human input.
+            if (j.get("rowSource")=="harness"
+                    and (j.get("interruptedMessageId") or j.get("interruptedByCancel") is True)
                     and re.fullmatch(r"\[Request interrupted by user(?: for tool use)?\]",text)):
                 r.last,r.phase=None,"aborted"
                 continue

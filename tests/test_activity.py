@@ -222,21 +222,27 @@ class Activity(unittest.TestCase):
         e.switch_conversation(self.i)
         with self.assertRaises(e.Problem): e.task_group(self.i,prior)
 
-    def test_claude_tool_progress_is_not_a_final_answer(self):
+    def test_claude_progress_and_cancel_do_not_inherit_the_next_answer(self):
         self.i.update(kind="claude",native="uid")
         self.i.pop("turn")
         path=native.project(self.i["cwd"])/"uid.jsonl"
         path.parent.mkdir(parents=True)
-        def write(role,blocks,stop=None):
+        def write(role,blocks,stop=None,**meta):
             with path.open("a") as f:
-                f.write(json.dumps(dict(type=role,message=dict(content=blocks,stop_reason=stop)))+"\n")
-        write("user","question")
+                f.write(json.dumps(dict(type=role,message=dict(content=blocks,stop_reason=stop),**meta))+"\n")
+        write("user","question",timestamp=1)
         write("assistant",[dict(type="text",text="checking"),dict(type="tool_use",input="excluded")],"tool_use")
         write("user",[dict(type="tool_result",content="hidden")])
         row=self.report()
         self.assertEqual((row["phase"],row["text"],row["final"]),("progress","checking",False))
+        for stamp,why in [(2,dict(interruptedMessageId="id")),(4,dict(interruptedByCancel=True))]:
+            write("user","[Request interrupted by user]",timestamp=stamp,rowSource="harness",**why)
+            write("user","question",timestamp=stamp+1)
         write("assistant","done","end_turn")
         self.assertTrue(self.report()["final"])
+        records=native.replies(self.i,1).records
+        self.assertEqual([(r.phase,len(r.inputs)) for r in records],
+                         [("aborted",1),("aborted",1),("final",1)])
 
     def test_confirmed_native_turn_keeps_all_public_finals_across_a_manual_repeat(self):
         self.i.pop("turn")
