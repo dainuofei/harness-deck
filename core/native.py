@@ -601,7 +601,11 @@ def codex_events(path,since=None):
                 if not isinstance(payload,dict): continue
                 kind=payload.get("type")
                 if row.get("type")=="response_item":
-                    # Retain just the native call boundary, never tool arguments or answers.
+                    # Only public final messages and the question boundaries.
+                    # A single turn can publish several finals across steers.
+                    if (kind=="message" and payload.get("role")=="assistant"
+                            and payload.get("phase")=="final_answer"):
+                        events.append(row)
                     if (kind=="function_call_output" or
                             kind=="function_call" and payload.get("name")=="request_user_input"):
                         call=dict(type=kind,name=payload.get("name"),call_id=payload.get("call_id"))
@@ -655,11 +659,17 @@ def codex_replies(path,r):
     state=None
     waiting=set()
     queued=set()
+    finals=[]
     for j in codex_events(path,r.since):
         if not isinstance(j,dict): continue
         if j.get("type")=="response_item":
             call=j.get("payload")
-            if not isinstance(call,dict) or not isinstance(call.get("call_id"),str): continue
+            if not isinstance(call,dict): continue
+            if (state=="busy" and call.get("type")=="message" and call.get("role")=="assistant"
+                    and call.get("phase")=="final_answer"):
+                text=text_parts(call.get("content"))
+                if text: finals.append(text)
+            if not isinstance(call.get("call_id"),str): continue
             if call.get("type")=="function_call_output": waiting.discard(call["call_id"])
             elif call.get("type")=="function_call" and call.get("name")=="request_user_input":
                 waiting.add(call["call_id"])
@@ -692,21 +702,31 @@ def codex_replies(path,r):
                 queued.update((item["id"],j) for j in range(count))
             continue
         if event=="task_started":
+            finals.clear()
             r.start(j.get("timestamp"),turn_id=p.get("turn_id"))
             state="busy"
         elif event=="user_message":
             tid=r.turn_id if r.phase=="pending" else None
+            if not tid: finals.clear()
             r.start(j.get("timestamp"),p.get("message"),p.get("turn_id") or tid,join=bool(tid))
             state="busy"
         elif r.turn_id and p.get("turn_id") and r.turn_id!=p["turn_id"]:
             continue
         elif event=="turn_aborted":
+            finals.clear()
             r.last=None
             r.phase="aborted"
             state="idle"
         elif event=="task_complete" and r.phase!="aborted":
             r.phase="unknown"
-            r.answer("complete",p.get("last_agent_message"),"final")
+            # last_agent_message normally mirrors the last public item,
+            # not the entire output. Never publish anything before completion.
+            last=p.get("last_agent_message")
+            if isinstance(last,str) and last:
+                if finals and finals[-1].strip()==last.strip(): finals[-1]=last
+                elif not finals or "\n\n".join(finals).strip()!=last.strip(): finals.append(last)
+            r.answer("complete","\n\n".join(finals),"final")
+            finals.clear()
             state="idle"
         elif event=="error":
             state="error"
@@ -1115,12 +1135,14 @@ def agy_records(i,screen,*,idle):
     # for every echo on every wait poll. Retain native order for duplicates.
     ordered=sorted((body,n) for n,(_,_,body) in enumerate(entries))
     lines=[s.rstrip() for s in screen.splitlines()]
-    blocks={}
+    blocks=[]
     for j,line in enumerate(lines):
         if not line.startswith("> ") or (j and lines[j-1].startswith("? ")): continue
         lead=line[2:]
         count=0
-        while (mode:=AGY_MODE.match(lead)):
+        # At narrow widths the mode can be the entire first row. Agy
+        # wraps the body onto the next row, dropping the separator.
+        while (mode:=AGY_MODE.match(lead+" ")):
             lead=lead[mode.end():]
             count+=1
         # One native mode marker per input. Old records can omit it.
@@ -1143,22 +1165,34 @@ def agy_records(i,screen,*,idle):
             if not rest and k<len(lines) and not lines[k]:
                 matches.append((n,k))
         if matches and len({k for _,k in matches})==1:
-            key=(width,tuple(sorted(n for n,_ in matches)))
-            blocks.setdefault(key,[]).append((j,agy_body(lines,matches[0][1]+1)))
-    found=[]
-    for (width,indices),occurrences in blocks.items():
-        if len(indices)!=len(occurrences): continue  # clipped or still queued duplicate
-        for n,(pos,text) in zip(indices,occurrences):
-            inputs=tuple((revision(body.strip()),stamp,None) for stamp,_,body in entries[n:n+width])
-            found.append((pos,inputs,text))
-    found.sort()
+            blocks.append((width,sorted(n for n,_ in matches),agy_body(lines,matches[0][1]+1)))
+    # A singleton echo and a merged pair can contain precisely the same
+    # text. Compute both extremal ordered, non-overlapping alignments.
+    # A block is identifiable iff both place it at the same input.
+    earliest=[]
+    start=0
+    for width,indices,_ in blocks:
+        pos=bisect_left(indices,start)
+        if pos==len(indices): return []
+        earliest.append(indices[pos])
+        start=indices[pos]+width
     records=[]
-    for pos,inputs,text in found:
-        closed=pos<found[-1][0] or idle
+    end=len(entries)
+    for pos in reversed(range(len(blocks))):
+        width,indices,text=blocks[pos]
+        right=bisect_left(indices,end-width+1)-1
+        if right<0: return []
+        end=indices[right]
+        if earliest[pos]!=end:
+            # A later, ambiguous block must not make a prior one look active.
+            records.append(Record((),"pending",None))
+            continue
+        inputs=tuple((revision(body.strip()),stamp,None) for stamp,_,body in entries[end:end+width])
+        closed=pos<len(blocks)-1 or idle
         phase="observed" if closed and text else "pending"
         if closed and text.endswith(AGY_STOP): phase="aborted"
         records.append(Record(inputs,phase,("screen",text) if phase=="observed" else None))
-    return records
+    return records[::-1]
 
 def agy_observed(i,screen,window):
     if not i.get("native"): return None

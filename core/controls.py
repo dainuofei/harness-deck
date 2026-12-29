@@ -7,6 +7,7 @@ import time
 import engine as e
 import native
 import preview
+import tasks
 
 
 class SnapshotChanged(e.Problem):
@@ -160,11 +161,19 @@ def _snapshot(key, initial, *, details=False):
     info["unresolved"] = bool(item.get("native") and pane.get("unresolved"))
     scope = _scope(item)
     turn = pane.get("codex_turn")
-    if not turn and item.get("followups") and e.task_id(item) in item["followups"]:
+    if not turn and tasks.queued(item):
         turn = pane.get("native_start")
-    if request or turn:
-        scope = e.revision(json.dumps([scope, turn, request]))
     cursor = info["cursor"]
+    batch=None
+    if e.task_id(item) and not item.get("awaiting_input"):
+        field=(raw,cursor["x"],cursor["y"],cursor["visible"]) if item.get("interrupted_at") else None
+        batch=tasks.Batch(item,state,unresolved=info["unresolved"],field=field)
+        if turn and batch.native_turn and batch.native_turn!=turn:
+            raise SnapshotChanged("原生任务已切换，请重新读屏")
+    # The displayed owner must come from exactly the observation that
+    # generated the revision. Claude can advance without changing its clock.
+    if request or turn or batch:
+        scope = e.revision(json.dumps([scope,turn,request,batch.anchor() if batch else None]))
     grid = e.operation_grid(item["kind"], raw, cursor["x"], cursor["y"], cursor["visible"])
     position = e.operation_cursor(item["kind"], grid, cursor["x"], cursor["y"], cursor["visible"])
     stamp = [scope, item.get("entered"), item.get("screen_input"), dict(info, cursor=position),
@@ -176,7 +185,7 @@ def _snapshot(key, initial, *, details=False):
         # A key consumes a revision even if it was ignored. Feedback must
         # compare actual terminal cells independently of that input counter.
         info.update(_paint=e.revision(repr((position,grid,info["rows"],info["cols"]))),
-                    _turn=turn,_item=item,_forms=forms)
+                    _turn=turn,_item=item,_forms=forms,_batch=batch)
     return item, info, raw
 
 

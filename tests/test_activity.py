@@ -235,6 +235,32 @@ class Activity(unittest.TestCase):
         write("assistant","done","end_turn")
         self.assertTrue(self.report()["final"])
 
+    def test_confirmed_native_turn_keeps_all_public_finals_across_a_manual_repeat(self):
+        self.i.pop("turn")
+        e.record_submission(self.i,"same",1)
+        first=e.task_id(self.i)
+        self.append(1010,"task_started")
+        self.append(1020,"user_message",message="same")
+        e.record_submission(self.i,"more",2,follow="steer")
+        def message(phase,text):
+            payload=dict(type="message",role="assistant",phase=phase,content=[dict(type="output_text",text=text)])
+            with self.log.open("a") as f:
+                f.write(json.dumps(dict(type="response_item",payload=payload))+"\n")
+        message("commentary","not an answer")
+        message("final_answer","first")
+        self.append(2100,"item_completed",item=dict(type="UserMessage",content="more"))
+        message("final_answer","second")
+        self.assertFalse(tasks.Batch(self.i,"busy").finished)
+        self.append(2200,"task_complete",last_agent_message="second")
+        completed=tasks.Batch(self.i,"idle")
+        completed.remember(self.i)
+        self.append(3000,"user_message","B",message="same")
+        self.append(3100,"task_complete","B",last_agent_message="manual")
+        self.assertTrue(tasks.Batch(dict(self.i,bindings={}),"idle").report(first,0)["ambiguous"])
+        e.record_submission(self.i,"next",4)
+        reply=tasks.Batch(self.i,"busy",task=first).report(first,0)
+        self.assertEqual((reply["text"],reply["tasks"]),("first\n\nsecond",list(completed.group)))
+
     def test_delayed_queue_keeps_the_question_and_each_repeated_answer(self):
         self.i.pop("turn")
         ids=[]
@@ -254,6 +280,7 @@ class Activity(unittest.TestCase):
         frame=dict(id="desk",kind="codex",_item=self.i,_paint="a",state="attention",
                    scope="A",rev="screen-a",view="question",text="?",draft=None)
         question=pilot.event(dict(frame),0,"read",task=ids[-1])
+        pilot.event(dict(frame),0,"late")
         self.assertEqual((question["task"],question["waiting_for"]),(ids[0],ids[-1]))
         self.assertIsNone(pilot.event(dict(frame,state="idle",view="terminal"),0,"read"))
         self.append(4000,"task_complete",last_agent_message="A")
@@ -268,6 +295,10 @@ class Activity(unittest.TestCase):
         self.assertEqual(pilot.event(dict(frame),0,"read",task=ids[1])[0]["text"],"B")
         e.record_submission(self.i,"same",8)
         self.assertEqual(tasks.Batch(self.i,"busy",task=ids[1]).report(ids[1],0)["text"],"B")
+        next_frame=dict(frame,state="busy")
+        self.assertEqual([x["task"] for x in pilot.event(dict(next_frame),0,"late")],ids)
+        self.assertIsNone(pilot.event(dict(next_frame),0,"late"))
+        self.assertIsNone(pilot.event(dict(next_frame),0,"new"))
         # An identical later steer can overtake Tab and join the first turn.
         turns,_=e.task_group(self.i,ids[0])
         links=self.i["followups"]
@@ -286,26 +317,32 @@ class Activity(unittest.TestCase):
     def test_restored_queue_keeps_abort_and_reconciles_one_native_retry(self):
         self.i.update(kind="agy",turn=[e.revision("a"),1000])
         ids=[e.task_id(self.i)]
-        for j,body in enumerate("bc",2):
+        for j,body in enumerate("bb",2):
             e.record_submission(self.i,body,j,follow="queue")
             ids.append(e.task_id(self.i))
         self.i.update(screen_input=5,interrupted_at=5)
-        history=[(j*1000+1,"/plan ",body) for j,body in enumerate("abc",1)]
+        history=[(j*1000+1,"/plan ",body) for j,body in enumerate("abb",1)]
         screen="> /plan a\n\n  partial\n"
         with patch.object(native,"agy_inputs",return_value=history), \
                 patch.object(e,"capture",return_value=screen+"  "+native.AGY_STOP+"\n>") as capture, \
-                patch.object(e,"focused_lines",return_value=(">",["/plan b","  /plan c"])):
+                patch.object(e,"focused_lines",return_value=(">",["/plan b","  /plan b"])):
             batch=tasks.Batch(self.i,"idle",field=("raw",2,3,True))
             self.assertEqual(batch.restored,ids[1:])
             self.assertEqual(batch.report(ids[1],0)["phase"],"restored")
-            batch.remember_stop(self.i)
+            batch.remember(self.i)
             self.i["followups"][ids[-1]]["resume"]=dict(tasks=batch.restored,fp=batch.restored_fp,at=4000)
-            history.append((4001,"/plan ","b\n/plan c"))
-            capture.return_value=screen+"> /plan b\n  /plan c\n\n  both\n>"
+            history.append((4001,"/plan ","b\n/plan b"))
+            capture.return_value=screen+"> /plan b\n  /plan b\n\n  both\n>"
             after=tasks.Batch(self.i,"idle")
             self.assertEqual(after.report(ids[0],0)["phase"],"aborted")
             self.assertEqual(after.report(ids[2],0)["tasks"],ids[1:])
             self.assertEqual(after.report(ids[1],0)["text"],"both")
+
+        history=[(j,"/plan ",body) for j,body in enumerate("bbabb",1)]
+        screen="> /plan\n  b\n\n  one\n> /plan b\n\n  two\n> /plan a\n\n  ask\n> /plan /plan b\n  b\n\n  pair\n>"
+        with patch.object(native,"agy_inputs",return_value=history):
+            records=native.agy_records({},screen,idle=True)
+        self.assertEqual([(len(r.inputs),r.answer[1]) for r in records],[(1,"one"),(1,"two"),(1,"ask"),(2,"pair")])
 
     def test_steer_keeps_native_answer_and_late_final_survives_draft(self):
         self.i.update(kind="claude",native="uid",turn=[e.revision("adjust"),3000])
@@ -320,8 +357,8 @@ class Activity(unittest.TestCase):
         self.assertIsNone(native.busy_receipt(dict(self.i,turn=[None,3011]),"adjust"))
         frame=dict(id="desk",_item=self.i,kind="claude",_paint="a",state="idle",scope="turn",
                    rev="screen-a",view="terminal",draft=True,text="❯ next")
-        self.assertEqual(pilot.event(frame,0,"lead")["event"],"idle")
-        self.assertIsNone(pilot.event(frame,0,"lead"))
+        self.assertEqual(pilot.event(dict(frame),0,"lead")["event"],"unconfirmed")
+        self.assertIsNone(pilot.event(dict(frame),0,"lead"))
         with path.open("a") as f:
             for row in [dict(timestamp=3020,type="attachment",attachment=dict(type="queued_command",
                              humanTurn=True,commandMode="prompt",prompt="adjust")),
@@ -333,10 +370,10 @@ class Activity(unittest.TestCase):
                 f.write(json.dumps(row)+"\n")
         self.i.update(screen_input=1,human_input=1)
         e.save(self.i)
-        notice=pilot.event(frame,0,"lead")
+        notice=pilot.event(dict(frame),0,"lead")
         self.assertEqual((notice["event"],notice["final"]),("human",False))
         self.assertNotIn("new",notice["text"])
-        result=pilot.event(frame,0,"lead")
+        result=pilot.event(dict(frame),0,"lead")
         self.assertEqual(native.busy_receipt(self.i,"adjust"),"accepted")
         self.assertEqual((result["event"],result["text"],result["draft"]),("final","new",True))
         self.assertIsNone(pilot.event(dict(frame,draft=False),0,"lead"))

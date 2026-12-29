@@ -96,21 +96,23 @@ def receipt(r):
             panel=e.revision(repr((r["pane"],r["cols"],r["rows"],start,inbox,lines[start:],
                                    [s for s in r["styles"] if s[0]>=start],r["selected"],
                                    r["cursor"] if r["cursor"]["visible"] else False)))
+    batch=r.get("_batch")
     return dict(rev=r["rev"],scope=r["scope"],target=e.destination(i),paint=r["_paint"],state=r["state"],panel=panel,entered=i.get("entered"),
+                active=list(batch.active) if batch and r["state"]=="busy" else [],
                 human=i.get("human_input"),epoch=i.get("screen_input"))
 
 
 def remember(r,name=None,**extra):
-    batch=schedule(r) if r["_item"].get("interrupted_at") else None
+    batch=schedule(r)
     with e.locked(r["id"]):
         i=e.load(r["id"])
         if e.destination(i)==e.destination(r["_item"]) and i.get("screen_input")==r["_item"].get("screen_input"):
-            if batch: batch.remember_stop(i)
+            if batch: batch.remember(i)
             save_memory(r["id"],name,observed=receipt(r),**extra)
 
 
 def schedule(r):
-    if "_batch" not in r and tasks.queued(r["_item"]):
+    if "_batch" not in r and e.task_id(r["_item"]) and not r["_item"].get("awaiting_input"):
         r["_batch"]=tasks.Batch(r["_item"],r["state"],unresolved=r.get("unresolved"),field=r.get("_field"))
     return r.get("_batch")
 
@@ -151,7 +153,7 @@ def digest(r, detail=True):
         with contextlib.suppress(*ERRORS):
             limit=650 if detail else 160
             if batch:
-                reply=batch.report((batch.active or [batch.latest])[0],limit,explicit=False)
+                reply=batch.current(limit)
             else:
                 reply=native.report(i,None,r["text"],"idle",limit)
             out.update(phase=reply["phase"],final=reply["final"],source=reply["source"],
@@ -487,6 +489,7 @@ def completion(r,batch,ids,task=None):
     # current form, its focus or the pane's draft to an older result.
     out={k:r[k] for k in ("id","kind","state","state_source","rev") if k in r}
     out.update(batch.report(task or ids[0],650,explicit=bool(task)))
+    if ids==batch.active and r["state"]=="idle": out["draft"]=r.get("draft")
     phase=out["phase"]
     out["event"]="idle" if phase=="observed" and r["state"]=="idle" else phase
     if phase=="unknown": out["event"]="unconfirmed"
@@ -508,13 +511,16 @@ def event(r,stall,name,*,immediate=False,task=None):
         # Re-sample instead of sending a spurious idle or a stale question.
         return None
     report=None
-    if task and task!=e.task_id(i) and not (batch and task in batch.group):
+    if task and not (batch and task in batch.group):
         try:
             past=tasks.Batch(i,state,task=task,unresolved=r.get("unresolved"))
         except Problem:
             return dict(id=key,event="replaced",cause="task",task=task,current_task=e.task_id(i))
         with e.locked(key):
-            if e.destination(e.load(key))!=e.destination(i): return dict(id=key,event="replaced")
+            current=e.load(key)
+            if e.destination(current)!=e.destination(i): return dict(id=key,event="replaced")
+            if current.get("turn")!=i.get("turn"): return None
+            past.remember(current)
         for ids in past.finished:
             if task in ids: return completion(r,past,ids,task)
         return dict(id=key,event="unconfirmed",**past.report(task,0))
@@ -524,7 +530,7 @@ def event(r,stall,name,*,immediate=False,task=None):
             if task:
                 if task not in batch.holds and not any(task in ids for ids in batch.finished):
                     report=dict(id=key,kind=i["kind"],state=state,**batch.report(task,650))
-            elif not batch.active or not any(batch.active==ids for ids in batch.finished):
+            elif not batch.holds and batch.active not in batch.finished:
                 report=digest(r)
         elif task or load_memory(key,name).get("events",{}).get("finished")!=turn:
             report=digest(r)
@@ -536,33 +542,58 @@ def event(r,stall,name,*,immediate=False,task=None):
             return None
         memory_data=load_memory(key,name)
         past=memory_data.get("events",{})
+        if past.get("turn") and past["turn"][0]!=turn[0]: past={}
         rec=dict(past)
         rec["human"]=i.get("human_input")
         if r["_paint"]!=past.get("paint") or past.get("turn")!=turn:
             rec.update(paint=r["_paint"],since=now,turn=turn)
-        if batch and report and not batch.holds and not immediate and not r.get("draft"):
+        settling=False
+        if batch and (report or "unconfirmed" in batch.holds.values()) and not immediate and not r.get("draft"):
             # Idle may briefly precede the next turn or the last answer's
             # publication. Deliver completed work without waking a waiter
             # for a still pending input on the first sample of that edge.
             if past.get("turn")!=turn: rec.pop("gap",None)
-            if now-rec.setdefault("gap",now)<.65: report=None
+            settling=now-rec.setdefault("gap",now)<.65
+            if settling: report=None
         else: rec.pop("gap",None)
         human=bool(rec["human"] and rec["human"]!=past.get("human"))
+        # A reader starts at the first batch it observed. Starting the
+        # next one must not silently consume older unclaimed completions.
+        retained={e.task_id(i,t) for t in i.get("recent_turns",[]) if t[0]}
+        if batch: retained.update(batch.group)
+        seen=set(past.get("completed",[])).intersection(retained)
+        start=rec.setdefault("start",next(iter(batch.group.values()))[1] if batch else int(now*1000))
+        gaps=set(past.get("gaps",[])).intersection(retained)
+        if not task and not human and not r.get("unresolved"):
+            skip=seen.union(batch.group if batch else ())
+            for old in tasks.unread(i,state,start,skip):
+                old.remember(current)
+                for ids in old.finished:
+                    if not seen.issuperset(ids):
+                        completed.append(completion(r,old,ids))
+                        seen.update(ids)
+                for tid in old.group:
+                    if tid not in seen and tid not in gaps:
+                        row=old.report(tid,0)
+                        row.update(event="unconfirmed",ambiguous=True,text="",source="none")
+                        completed.append(dict(id=key,**row))
+                        gaps.update(row.get("tasks",[tid]))
         if batch and not human:
-            batch.remember_stop(current)
-            seen=set(past.get("completed",[])).intersection(batch.group)
+            batch.remember(current)
             for ids in batch.finished:
                 if task in ids or (not task and not seen.issuperset(ids)):
                     completed.append(completion(r,batch,ids,task))
                     seen.update(ids)
-            rec["completed"]=sorted(seen)
             holds={tid:phase for tid,phase in past.get("holds",{}).items() if batch.holds.get(tid)==phase}
             for key_id,phase in batch.holds.items():
+                if phase=="unconfirmed" and settling: continue
                 if task==key_id or (not task and key_id not in holds):
                     completed.append(completion(r,batch,(key_id,),key_id))
                     holds[key_id]=phase
             if holds: rec["holds"]=holds
             else: rec.pop("holds",None)
+        rec["completed"]=sorted(seen)
+        rec["gaps"]=sorted(gaps-seen)
         cause=None
         tag=None
         if task and completed:
@@ -572,7 +603,7 @@ def event(r,stall,name,*,immediate=False,task=None):
         elif r["view"] in ("question","approval","menu","attention"):
             cause=r["view"]
             tag=[r["scope"],r.get("question"),r.get("options")]
-        elif state=="error":
+        elif state=="error" and not any(row["event"]=="error" for row in completed):
             cause="error"
         elif report and (task or past.get("finished")!=turn):
             if report.get("final"): cause="final"
@@ -602,9 +633,8 @@ def event(r,stall,name,*,immediate=False,task=None):
             if (cause in ("final","aborted") or (cause=="error" and state=="idle")
                     or (cause=="idle" and report.get("phase")=="observed")):
                 rec["finished"]=turn
-                rec["completed"]=[e.task_id(i)] if e.task_id(i) else []
-        if cause or rec!=past:
-            save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause else {}))
+        if cause or rec!=past or completed:
+            save_memory(key,name,events=rec,**({"observed":receipt(r)} if cause or completed else {}))
     if cause=="human":
         notice={k:r[k] for k in ("id","kind","state","state_source","scope","rev","view","draft") if k in r}
         if batch: notice.update(batch.activity())
@@ -616,7 +646,7 @@ def event(r,stall,name,*,immediate=False,task=None):
             live["waiting_for"]=task
         if not completed: return live
         completed.append(live)
-    return completed or None
+    return completed[0] if len(completed)==1 and not tasks.queued(i) else completed or None
 
 def wait(keys,timeout,stall,name=None,task=None):
     deadline=time.monotonic()+timeout
@@ -674,7 +704,7 @@ def back(key,expected=None):
     return result
 
 
-def interrupt(key,expected=None):
+def interrupt(key,expected=None,task=None):
     if expected and not expected.startswith("screen-"):
         expected=controls.from_read(key,expected)
     r=frame(key)
@@ -684,6 +714,9 @@ def interrupt(key,expected=None):
     saved=load_memory(key).get("observed",{})
     if not expected and saved and (saved["target"]!=e.destination(r["_item"]) or saved["human"]!=r["_item"].get("human_input")):
         raise Problem("目标或人工输入已变化，请先 inspect")
+    batch=schedule(r)
+    if batch: batch.require_active(task,() if expected else saved.get("active",()))
+    elif task is not None: raise Problem("未确认指定任务正在执行，未中断")
     # Output can keep streaming. Check the native turn, focus and input
     # epochs under the write lock instead of racing the spinner.
     result=controls.act(key,r["rev"],keys=["Escape"],interrupt=dict(r,_strict=bool(expected)))
@@ -697,7 +730,7 @@ def interrupt(key,expected=None):
     return response(after,feedback=change,sent=True,presses=1)
 
 
-def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
+def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None,task=None):
     delivery=dict(meta or {},submitted=False)
     try:
         saved=load_memory(key).get("observed",{})
@@ -705,7 +738,8 @@ def send(key,text,expected=None,*,initial,intent="send",legacy=False,meta=None):
         if not expected and saved and (saved["target"]!=target or saved["human"]!=initial.get("human_input")):
             raise Problem("目标或人工输入已变化，请先 inspect")
         before=e.send(key,text,expected=expected,queue=legacy,target=target,intent=intent,
-                      human=initial.get("human_input",0),delivery=delivery)
+                      human=initial.get("human_input",0),delivery=delivery,task=task,
+                      seen=() if expected else saved.get("active",()))
     except ERRORS as exc:
         exc.details=dict(delivery,**getattr(exc,"details",{}))
         messages.discard(exc.details)

@@ -99,6 +99,8 @@ def parser():
         a.add_argument("--if-rev",help="只在原终端且画面版本未改变时操作")
         if op in ("send","steer","queue","draft"):
             a.add_argument("text",nargs="?",help="- 从 stdin 读")
+        if op in ("steer","interrupt"):
+            a.add_argument("--task",help="只操作正在执行指定编号的原生任务组")
         if op=="send":
             a.add_argument("--queue",action="store_true",help="允许向忙碌的终端输入，Codex 显示排队提示时用 Tab 排队")
         if op=="key":
@@ -153,10 +155,12 @@ def read_result(key,requested=None,*,limit=0,previous=False):
     for retry in range(3):
         p=panes().get(i["target"])
         i=refresh_session(i,p)
-        out=result_snapshot(i,p,requested,limit,previous)
-        current=load(key)
-        check_destination(current,destination(i))
-        changed=any(current.get(k)!=i.get(k) for k in ("turn","entered","native","human_input"))
+        out,batch=result_snapshot(i,p,requested,limit,previous)
+        with locked(key):
+            current=load(key)
+            check_destination(current,destination(i))
+            changed=any(current.get(k)!=i.get(k) for k in ("turn","entered","native","human_input"))
+            if batch and not changed: batch.remember(current)
         if requested and retry<2 and (changed or p and p.get("unresolved")):
             i=current
             if not changed: time.sleep(.08)
@@ -169,23 +173,27 @@ def result_snapshot(i,p,requested,limit,previous):
     s,joined=screen_pair(i) if p else ("","")
     state,source=observed_state(i,p,s)
     task=task_id(i)
-    out=None
-    if tasks.queued(i) or (requested is not None and requested!=task):
+    out=batch=None
+    if requested or (task and not i.get("awaiting_input")):
         batch=tasks.Batch(i,state,task=requested,unresolved=p and p.get("unresolved"),
                           field=s.field() if isinstance(s,Screen) and i.get("interrupted_at") else None)
         if previous:
-            for ids in reversed(batch.finished):
-                if task not in ids and batch.by_task[ids[0]][1].answer:
-                    out=batch.report(ids[0],limit,explicit=False)
-                    out.update(phase="previous",final=False)
-                    break
+            # Native execution order can differ from submission order.
+            # Exclude the actual current group, including all its steers.
+            out=batch.previous(limit)
+            recent=i.get("recent_turns",[])
+            if not out and len(recent)>=len(batch.group):
+                prior=task_id(i,recent[-len(batch.group)])
+                if prior:
+                    batch=tasks.Batch(i,state,task=prior,unresolved=p and p.get("unresolved"))
+                    out=batch.previous(limit)
+            if not out and tasks.queued(i):
+                out=dict(phase="unknown",source="none",text="",truncated=False,final=False,
+                         ambiguous=True,note="未找到可核对的上一组答复")
         elif requested:
             out=batch.report(requested,limit)
-        elif batch.active:
-            out=batch.report(batch.active[0],limit,explicit=False)
         else:
-            out=batch.report(task,limit)
-            out.pop("task",None)
+            out=batch.current(limit)
         if out is not None and batch.pending and not batch.historical:
             out["pending_tasks"]=batch.pending
     if out is None:
@@ -193,7 +201,7 @@ def result_snapshot(i,p,requested,limit,previous):
         if not previous and task: out["task"]=task
     if requested and out["source"]=="screen" and out["phase"]!="observed":
         out.update(text="",source="none",ambiguous=True,truncated=False,note="未核对到指定任务的答复")
-    return dict(id=i["id"],state=state,state_source=source,rev=screen_revision(i,s),**out)
+    return dict(id=i["id"],state=state,state_source=source,rev=screen_revision(i,s),**out),batch
 
 
 def exportable(row):
@@ -270,7 +278,7 @@ def execute(a):
         if (a.auto and a.size) or (not a.auto and len(a.size)!=2):
             raise Problem("请指定列数和行数，或单独使用 --auto")
         return pilot.operate(a.id,a.if_rev,size=a.size)
-    if op=="interrupt": return pilot.interrupt(a.id,a.if_rev)
+    if op=="interrupt": return pilot.interrupt(a.id,a.if_rev,a.task)
     if op=="key":
         expected=a.if_rev
         if expected and not expected.startswith("screen-"):
@@ -305,7 +313,8 @@ def execute(a):
         initial=load(a.id)
         body="" if a.text is None and (a.file or a.sources) and sys.stdin.isatty() else message(a.text if a.text is not None else "-",a.keep_eol)
         msg,meta=prepare(a,body,initial["kind"])
-        return pilot.send(a.id,msg,a.if_rev,initial=initial,intent=op,legacy=getattr(a,"queue",False),meta=meta)
+        return pilot.send(a.id,msg,a.if_rev,initial=initial,intent=op,legacy=getattr(a,"queue",False),
+                          meta=meta,task=getattr(a,"task",None))
     if op=="wait":
         idle=3 if a.idle is None else a.idle
         if a.timeout<0 or idle<0 or not all(__import__("math").isfinite(v) for v in (a.timeout,idle)):

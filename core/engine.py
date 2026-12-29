@@ -315,6 +315,7 @@ def begin_turn(i,*,follow=False):
             recent=recent[start:]
             keep={task_id(i,t) for t in recent}
             i["followups"]={k:v for k,v in links.items() if k in keep}
+            i["bindings"]={k:v for k,v in i.get("bindings",{}).items() if k in keep}
         i["recent_turns"]=recent
     # Retire obsolete data from older installations only at a real boundary.
     for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted"):
@@ -325,6 +326,7 @@ def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread
     begin_turn(i)
     i.pop("recent_turns",None)
     i.pop("followups",None)
+    i.pop("bindings",None)
     i.pop("closed_through",None)
     # The old Codex title can survive Enter until the next redraw.
     previous=i.pop("codex_thread",None)
@@ -461,8 +463,11 @@ def refresh_session(i,p,*,under_lock=False):
             cur=load(i["id"])
             if cur["target"]!=i["target"]: return i
             return refresh_session(cur,panes().get(cur["target"]),under_lock=True)
+    # The native start clock can lag the input log (especially Agy).
+    # Once confirmed, use the actual Enter boundary to close prior tasks.
+    entered=int(i["entered"]*1000)
     begin_turn(i)
-    i["turn"]=[None,started]
+    i["turn"]=[None,entered]
     save(i)
     return i
 
@@ -708,6 +713,10 @@ def verify_paste(i,original,field,text,queue,prior_state,intent=None):
                 raise Problem("粘贴期间原生任务已切换，未把补充交给下一轮")
         after=editor(current)
         if pasted_in_editor(field,after,text):
+            if intent=="steer" and original.get("anchor"):
+                import tasks
+                if tasks.Batch(current,state).anchor()!=original["anchor"]:
+                    raise Problem("粘贴期间活动任务已切换，未提交补充")
             # Keep any freshly published native identity.
             i.update(current)
             if intent=="draft": return None
@@ -832,6 +841,12 @@ def confirm_busy_input(i,p,text,intent,delivery,already,before):
             # Claude can paint a queue before flushing the JSONL entry.
             continue
         elif not already and not draft(current) and queue_hint(kind,shown):
+            # Enter already submitted the prompt. If the original turn
+            # ended meanwhile, leave it queued rather than promote it
+            # into a different task or send anything a second time.
+            if p.get("anchor"):
+                import tasks
+                if tasks.Batch(current,"busy").anchor()!=p["anchor"]: return
             chord="C-x C-s" if kind=="claude" else "M-m"
             tm("send-keys","-c","","-t",p["pane"],*chord.split())
             delivery.update(keys="Enter "+chord,delivery="steer_requested",evidence=evidence)
@@ -858,7 +873,8 @@ def queue_advanced(i,waiting):
     return True
 
 
-def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None,launch=False):
+def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None,delivery=None,human=None,launch=False,
+         task=None,seen=()):
     import native
     text=clean(text)
     if delivery is None: delivery={}
@@ -897,9 +913,12 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 # can show an automatic sign-in spinner for several seconds.
                 state="starting"
             before=screen_revision(i,s)
+            guarded=None
             if expected and expected.startswith("screen-"):
                 import controls
-                before=controls._snapshot(key,i)[1]["rev"]
+                checked=controls._snapshot(key,i,details=True)[1]
+                before=checked["rev"]
+                guarded=checked["_batch"]
             if expected is not None and before!=expected: raise Problem("画面已变，请先重新读取")
             if human is not None and i.get("human_input",0)!=human:
                 raise Problem("用户已操作，请重新 inspect。未输入")
@@ -908,6 +927,9 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 raise Problem("等待原生状态期间任务或输入已变，请先 inspect。未输入")
             if state=="idle" and native.opencode_inbox(i):
                 raise Problem(f"原生队列仍有消息，先用 hd menu {key} queue 核对。未输入")
+            if state=="attention" or (i["kind"]=="opencode" and i.get("native")
+                                      and native.opencode_pending(i,permission_first=True)):
+                raise Problem("终端正在等待交互，请用 hd inspect 核对。未发送")
             if (active and not expected and state=="busy" and source=="submission"
                     and i.get("turn") and time.monotonic()<end):
                 # Immediate follow-up: wait for the client's own busy signal.
@@ -917,9 +939,6 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 raise Problem("未确认原生会话正在生成，未输入。空闲时请用 send")
             else:
                 waiting=None
-            if state=="attention" or (i["kind"]=="opencode" and i.get("native")
-                                      and native.opencode_pending(i,permission_first=True)):
-                raise Problem("终端正在等待交互，请用 hd read --screen 核对。未发送")
             if (state=="busy" or time.time()-i.get("sent",0)<1.25) and not queue: raise Problem("会话正在生成。请先等待，或明确使用 --queue")
             if state=="unknown" and not queue and uncertain_turn(i,p):
                 raise Problem("无法确认本轮已停止，请先检查会话，或明确使用 --queue")
@@ -929,7 +948,18 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 # startup. An actual composer draft should fail immediately.
                 field=focused_lines(*s.field()) if isinstance(s,Screen) else None
                 if field and field[0]==">": raise Problem("输入框已有草稿或光标已移动，未发送")
-            elif ready:
+                ready=False
+            if ready and intent=="steer" and (task is not None or task_id(i)):
+                import tasks
+                owner=guarded or tasks.Batch(i,state,unresolved=p.get("unresolved"))
+                if (not owner.active and not expected and not p.get("unresolved")
+                        and i.get("turn") and time.time()-i.get("sent",0)<3 and time.monotonic()<end):
+                    # Native busy can precede publication of its user row.
+                    waiting=(i["turn"],i.get("screen_input"))
+                    ready=False
+                else:
+                    p["anchor"]=owner.require_active(task,seen)
+            if ready:
                 if draft(i):
                     raise Problem("光标不在空输入框起点，请先检查是否有草稿或弹窗")
                 # Paste as data, even for multiline prompts. A separate key event submits.

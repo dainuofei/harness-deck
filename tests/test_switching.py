@@ -103,7 +103,7 @@ class Switching(unittest.TestCase):
             self.assertEqual(e.refresh_session(entered,self.pane,under_lock=True),entered)
         with patch.object(native,"lifecycle",return_value=("busy",stamp+2)):
             observed=e.refresh_session(entered,self.pane,under_lock=True)
-            self.assertEqual(observed["turn"],[None,stamp+2])
+            self.assertEqual(observed["turn"],[None,stamp])
             self.assertNotIn("entered",observed)
 
     def test_opencode_follows_native_tabs_and_ignores_title_lag(self):
