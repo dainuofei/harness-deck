@@ -329,17 +329,25 @@ class Activity(unittest.TestCase):
         self.assertEqual(tasks.assign(pair,links,records,None,codex=True),[((ids[1],),records[1])])
 
     def test_restored_queue_keeps_abort_and_reconciles_one_native_retry(self):
-        self.i.update(kind="agy",turn=[e.revision("a"),1000])
+        self.i.update(kind="agy",turn=[e.revision("b"),1000])
         ids=[e.task_id(self.i)]
         for j,body in enumerate("bb",2):
             e.record_submission(self.i,body,j,follow="queue")
             ids.append(e.task_id(self.i))
-        self.i.update(screen_input=5,interrupted_at=5)
-        history=[(j*1000+1,"/plan ",body) for j,body in enumerate("abb",1)]
-        screen="> /plan a\n\n  partial\n"
+            self.i["followups"][ids[-1]]["confirmed"]=True
+        history=[(j*1000+1,"/plan ","b") for j in range(1,4)]
+        screen="> /plan b\n\n  partial\n"
         with patch.object(native,"agy_inputs",return_value=history), \
-                patch.object(e,"capture",return_value=screen+"  "+native.AGY_STOP[:38]+"\n>") as capture, \
+                patch.object(e,"capture") as capture, \
                 patch.object(e,"focused_lines",return_value=(">",["/plan b","  /plan b"])):
+            capture.return_value=("> /plan b\n⣟ Generating...\n▸ /plan b\n▸ /plan b (alt+m to send immediately)"
+                                  "\n──────\n>\n──────\n  Press up to edit queued messages")
+            live=tasks.Batch(self.i,"busy")
+            self.assertEqual(live.active,(ids[0],))
+            self.i.update(screen_input=5,interrupted_at=5,interrupt_pending=live.pending)
+            capture.return_value=screen+"  "+native.AGY_STOP[:38]+"\n>"
+            with patch.object(e,"focused_lines",return_value=(">",["/plan b"])):
+                self.assertFalse(tasks.restored_inputs(self.i,live.group,("raw",2,3,True))[0])
             batch=tasks.Batch(self.i,"idle",field=("raw",2,3,True))
             self.assertEqual(batch.restored,ids[1:])
             self.assertEqual(batch.report(ids[1],0)["phase"],"restored")

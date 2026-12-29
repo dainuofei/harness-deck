@@ -6,8 +6,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 from engine import (HOME, ENV, EXIT_HISTORY, Problem, capture, revision, locked, load, save, claude_record, task_group,
-                    auto_title, compact, native_sessions, owner, panes, unlinked_peers)
+                    auto_title, compact, native_sessions, owner, panes, unlinked_peers, queue_hint)
 from preview import CONTROL
+from prompt import AGY_ACTIVITY
 import surface
 
 DB={"codex":".codex/state_5.sqlite","opencode":".local/share/opencode/opencode.db",
@@ -1134,7 +1135,32 @@ def agy_body(lines,start):
             body.append(s[2:])
     return "\n".join(body).strip()
 
-def agy_records(i,screen,*,idle):
+def agy_unstarted(i,entries,lines,restored):
+    """Exclude only a complete, independently verified queue suffix."""
+    if restored and restored==i.get("interrupt_pending"):
+        group,_=task_group(i,restored[-1])
+        tail=entries[-len(restored):]
+        if len(tail)==len(restored) and all(
+                stamp>=group[key][1] and revision(body.strip())==group[key][0]
+                for key,(stamp,_,body) in zip(restored,tail)):
+            return len(restored)
+    # While streaming, the log already includes queued inputs. Reconcile
+    # full preview lines only. A clipped or stale preview proves nothing.
+    tail=lines[-16:]
+    if not queue_hint("agy","\n".join(tail)): return 0
+    suffix=" (alt+m to send immediately)"
+    last=next((j for j in reversed(range(len(tail))) if tail[j].startswith("▸ ")
+               and tail[j].endswith(suffix)),None)
+    if last is None: return 0
+    start=last
+    while start and tail[start-1].startswith("▸ "): start-=1
+    shown=[row.removeprefix("▸ ") for row in tail[start:last+1]]
+    shown[-1]=shown[-1].removesuffix(suffix)
+    if shown==[mode+body for _,mode,body in entries[-len(shown):]]:
+        return len(shown)
+    return 0
+
+def agy_records(i,screen,*,idle,restored=()):
     """Match whole prompt echoes, not just the last line or a timestamp.
 
     For queued prompts Agy paints the mode prefixes together, then the
@@ -1153,8 +1179,10 @@ def agy_records(i,screen,*,idle):
     # The first visible line is a prefix of the first input, even when
     # several prompts share a block. Avoid scanning the full input history
     # for every echo on every wait poll. Retain native order for duplicates.
-    ordered=sorted((body,n) for n,(_,_,body) in enumerate(entries))
     lines=[s.rstrip() for s in screen.splitlines()]
+    count=agy_unstarted(i,entries,lines,restored)
+    if count: del entries[-count:]
+    ordered=sorted((body,n) for n,(_,_,body) in enumerate(entries))
     blocks=[]
     for j,line in enumerate(lines):
         if not line.startswith("> ") or (j and lines[j-1].startswith("? ")): continue
@@ -1182,7 +1210,9 @@ def agy_records(i,screen,*,idle):
                 if not part or not rest.startswith(part): break
                 rest=rest[len(part):].lstrip()
                 k+=1
-            if not rest and k<len(lines) and not lines[k]:
+            # Before the first token the busy client paints its activity
+            # row directly below the echo, without a blank separator.
+            if not rest and k<len(lines) and (not lines[k] or not idle and AGY_ACTIVITY.fullmatch(lines[k])):
                 matches.append((n,k))
         if matches and len({k for _,k in matches})==1:
             start=matches[0][1]+1

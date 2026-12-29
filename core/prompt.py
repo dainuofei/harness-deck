@@ -8,6 +8,7 @@ from preview import SGR, _grid, _update, glyphs, reverse_cursor
 # Claude Code paints a non-breaking space after the chevron.
 PROMPT = re.compile(r' *(?:[›»❯>❱] |❯\u00a0|[┃│] {2})')
 RULE = re.compile(r'[─━═]+ *')
+AGY_ACTIVITY = re.compile(r'[\u2800-\u28ff] [\w ]+(?:\.\.\.|…) *')
 
 
 def chat_command(kind, text):
@@ -379,7 +380,7 @@ def operation_grid(kind, raw, x, y, visible):
                     rows[0] = re.sub(r'[\u2800-\u28ff]', '•', plain[0], count=1)
     elif kind == 'agy' and any('esc to cancel' in row for row in plain[y+1:]):
         for n in range(max(0, y-5), y):
-            if re.fullmatch(r'[\u2800-\u28ff] [\w ]+(?:\.\.\.|…) *', plain[n]) and not decorated(n):
+            if AGY_ACTIVITY.fullmatch(plain[n]) and not decorated(n):
                 rows[n] = plain[n][1:]
     elif kind == 'claude' and any('esc to interrupt' in row for row in plain[y+1:]):
         for n in range(max(0, y-14), y):

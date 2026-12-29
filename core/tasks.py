@@ -147,7 +147,17 @@ def restored_inputs(item,group,field):
     # occurrence of a repeated line. Reject partial or reordered sets.
     present=set(fingerprints)
     found=[key for key,(fp,_) in group.items() if fp in present]
-    if [group[key][0] for key in found]!=fingerprints: return [],None
+    if [group[key][0] for key in found]!=fingerprints:
+        # The interrupted input itself can be identical to its successors.
+        # Require the entire pending list seen under the interrupt guard,
+        # or exclude only proven cancellations on older registrations.
+        pending=item.get("interrupt_pending")
+        if pending is None: pending=[k for k in group if k not in item.get("stopped",())]
+        if (not pending or not all(k in found and item.get("followups",{}).get(k,{}).get("confirmed")
+                                  for k in pending)
+                or [group[k][0] for k in pending]!=fingerprints):
+            return [],None
+        found=pending
     return found,e.revision("\n".join(bodies))
 
 
@@ -166,9 +176,9 @@ def resumed_records(group,links,records):
     return records
 
 
-def history(item,since,idle):
+def history(item,since,idle,*,restored=()):
     if item["kind"]=="agy":
-        return native.agy_records(item,e.capture(item,30000,join=True),idle=idle),None
+        return native.agy_records(item,e.capture(item,30000,join=True),idle=idle,restored=restored),None
     replies=native.replies(item,since)
     return replies.records,replies.turn_id if item["kind"]=="codex" else None
 
@@ -210,19 +220,19 @@ class Batch:
         self.key=item["id"]
         self.pending=list(self.group)
         if not self.group or not item.get("native") or unresolved: return
+        restored,fp=restored_inputs(item,self.group,field) if not self.historical and state=="idle" else ([],None)
         try:
             # A new task can cover the old footer before its own echo.
             closed=self.historical and item.get("closed_through",0)>=next(reversed(self.group.values()))[1]
             since=next(iter(self.group.values()))[1]
-            records,self.native_turn=snapshot or history(item,since,closed or state=="idle")
+            records,self.native_turn=snapshot or history(item,since,closed or state=="idle",restored=restored)
         except native.READ_ERRORS+(e.Problem,subprocess.SubprocessError):
             return
+        self.restored,self.restored_fp=restored,fp
         links=item.get("followups",{})
         stopped={tid for key in self.group for tid in links.get(key,{}).get("aborted",())}
         stopped.update(item.get("stopped",()))
         if not self.historical and item.get("retracted"): stopped.add(self.latest)
-        if not self.historical and state=="idle":
-            self.restored,self.restored_fp=restored_inputs(item,self.group,field)
         records=resumed_records(self.group,links,list(records))
         for ids,record in assign(self.group,links,records,end,agy=item["kind"]=="agy",
                                  codex=item["kind"]=="codex",bindings=item.get("bindings")):

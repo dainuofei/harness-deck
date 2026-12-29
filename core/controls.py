@@ -282,6 +282,13 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
             item.pop("space_input",None)
         if interrupt is not None and item.get("turn"):
             item["interrupted_at"]=item["screen_input"]
+            batch=interrupt.get("_batch")
+            item["interrupt_pending"]=batch.pending if batch else []
+        elif (size is not None and item.get("interrupted_at")
+              and item["interrupted_at"]==item["screen_input"]-1):
+            # Resizing invalidates the old frame, but cannot edit a draft.
+            # Require another full fingerprint match on the new grid.
+            item["interrupted_at"]=item["screen_input"]
         e.save(item)
         pane = info["pane"]
         if size is not None:
@@ -310,6 +317,7 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
                 # A queued native user input already has a task. An anonymous
                 # Enter boundary here would detach it just as it starts.
                 item.pop("interrupted_at",None)
+                item.pop("interrupt_pending",None)
                 item.pop("retracted",None)
                 item["sent"]=submitted
                 if resuming.get("retry"):

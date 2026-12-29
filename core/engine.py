@@ -324,7 +324,7 @@ def begin_turn(i,*,follow=False):
             i["stopped"]=[tid for tid in i.get("stopped",()) if tid in keep]
         i["recent_turns"]=recent
     # Retire obsolete data from older installations only at a real boundary.
-    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","retracted","space_input"):
+    for key in ("entered","awaiting_input","relay","deferred_forms","question_tool","interrupted_at","interrupt_pending","retracted","space_input"):
         i.pop(key,None)
 
 def switch_conversation(i,ident="",*,selecting=False,forked_at=None,codex_thread=""):
