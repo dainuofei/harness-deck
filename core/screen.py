@@ -5,9 +5,10 @@ import re
 import select
 import subprocess
 import sys
-import termios
 import time
-import tty
+if os.name != "nt":
+    import termios
+    import tty
 
 import engine as e
 import native
@@ -34,8 +35,9 @@ MOUSE = re.compile(rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])')
 
 def shortpath(path):
     # getcwd() resolves macOS aliases such as /var → /private/var.
-    path = str(path)
+    path = str(path).replace(os.sep, "/")
     for home in (str(e.HOME), RESOLVED_HOME):
+        home = home.replace(os.sep, "/")
         if path == home or path.startswith(home + '/'):
             return safe('~' + path[len(home):])
     return safe(path)
@@ -52,18 +54,26 @@ def project_path(path):
 
 
 @contextlib.contextmanager
-def terminal():
-    fd = sys.stdin.fileno()
+def raw_mode(fd):
     saved = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        sys.stdout.write('\033[22;0t\033[?1049h\033[?25l\033[?7l\033[?1002h\033[?1006h\033[?2004h\033[2J')
-        sys.stdout.flush()
-        yield fd
+        yield
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1002l\033[?7h\033[?25h\033[?1049l\033[23;0t')
-        sys.stdout.flush()
+
+
+@contextlib.contextmanager
+def terminal():
+    fd = sys.stdin.fileno()
+    with e.win.console(fd) if e.WINDOWS else raw_mode(fd):
+        try:
+            sys.stdout.write('\033[22;0t\033[?1049h\033[?25l\033[?7l\033[?1002h\033[?1006h\033[?2004h\033[2J')
+            sys.stdout.flush()
+            yield fd
+        finally:
+            sys.stdout.write(RESET + '\033[?2004l\033[?1006l\033[?1002l\033[?7h\033[?25h\033[?1049l\033[23;0t')
+            sys.stdout.flush()
 
 
 class Paste(bytes):
@@ -319,7 +329,7 @@ class Browser(Viewport):
         if self.pane:
             try:
                 self.lines = self.pane.snapshot(self.body_width, self.size[1] - 3)
-                self.next_frame = time.monotonic() + .35
+                self.next_frame = time.monotonic() + (.06 if e.WINDOWS else .35)
                 return
             except (e.Problem, OSError):
                 self.blur()
@@ -743,7 +753,13 @@ class Browser(Viewport):
                 if self.pane:
                     readers.append(self.pane)
                     deadline = min(deadline, self.next_frame)
-                ready = select.select(readers, [], [], max(0, deadline - time.monotonic()))[0]
+                if e.WINDOWS:
+                    # Windows select() accepts sockets only. Frames have their
+                    # own deadlines, so only the console needs an input wait.
+                    raw = e.win.read_input(deadline)
+                    ready = [fd] if raw is not None else []
+                else:
+                    ready = select.select(readers, [], [], max(0, deadline - time.monotonic()))[0]
                 for tile in tiles:
                     if tile.pane in ready:
                         tile.changed(tile is self.grid.active)
@@ -754,7 +770,8 @@ class Browser(Viewport):
                         self.blur()
                         continue
                 if fd in ready:
-                    raw = os.read(fd, 4096)
+                    if not e.WINDOWS:
+                        raw = os.read(fd, 4096)
                     if not raw:
                         return 'quit', self.selected
                 elif pending and time.monotonic() >= events.deadline:

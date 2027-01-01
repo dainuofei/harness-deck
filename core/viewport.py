@@ -1,9 +1,26 @@
 """Shared terminal styling, scrollback and mouse selection for a single viewport."""
 import subprocess
 import time
+from pathlib import Path
 
 import engine as e
 from preview import CONTROL, RESET, SGR, glyphs, select_lines, view_lines
+
+
+def history_size(target):
+    if e.WINDOWS:
+        return e.win.request(target.strip("=:"), "info")["history_size"]
+    return int(e.tm('display-message', '-p', '-t', target, '#{history_size}'))
+
+
+def history_page(target, start, end):
+    if e.WINDOWS:
+        page = e.win.request(target.strip("=:"), "frame", history=-start, end=end)
+        return page["info"]["history_size"], page["raw"]
+    current, _, raw = e.tm('display-message', '-p', '-t', target, '#{history_size}', ';',
+                           'capture-pane', '-p', '-e', '-N', '-S', str(start),
+                           '-E', str(end), '-t', target).partition('\n')
+    return int(current), raw
 
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
 PALETTE = {"claude": 216, "opencode": 147, "codex": 115, "agy": 111}
@@ -64,7 +81,7 @@ class Viewport:
             try:
                 item = self.displayed_item()
                 target = '=' + item['target'] + ':'
-                self.history_end = int(e.tm('display-message', '-p', '-t', target, '#{history_size}'))
+                self.history_end = history_size(target)
                 if self.item['state'] == 'ended':
                     self.history_end = max(0, self.history_end - e.EXIT_HISTORY)
             except (e.Problem, OSError, ValueError):
@@ -82,14 +99,12 @@ class Viewport:
             count = min(self.history_end, max(64, self.body_height))
             overlap = int(self.history_anchor is not None)
             for _ in range(3):
-                size = int(e.tm('display-message', '-p', '-t', target, '#{history_size}'))
+                size = history_size(target)
                 offset = size - self.history_end
                 if offset < overlap:
                     break
-                current, _, raw = e.tm('display-message', '-p', '-t', target, '#{history_size}', ';',
-                                       'capture-pane', '-p', '-e', '-N', '-S', str(-offset-count),
-                                       '-E', str(-offset-1+overlap), '-t', target).partition('\n')
-                if int(current) != size:
+                current, raw = history_page(target, -offset-count, -offset-1+overlap)
+                if current != size:
                     continue
                 chunk = raw.removesuffix('\n').split('\n')
                 if len(chunk) != count + overlap:
@@ -145,7 +160,8 @@ class Viewport:
         if not text.strip():
             return
         try:
-            subprocess.run(['/usr/bin/pbcopy'], input=text.encode(), env=e.ENV,
+            tool = Path(e.ENV["SYSTEMROOT"])/"System32/clip.exe" if e.WINDOWS else '/usr/bin/pbcopy'
+            subprocess.run([tool], input=text.encode("utf-16le" if e.WINDOWS else "utf-8"), env=e.ENV,
                            stderr=subprocess.DEVNULL, timeout=2, check=True)
         except (OSError, subprocess.SubprocessError):
             self.notice = 'Copy failed'

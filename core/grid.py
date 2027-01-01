@@ -184,7 +184,7 @@ class Tile(Viewport):
             self.lines = self.pane.snapshot(self.body_width, self.body_height, frame)
             self.previous = frame
         self.last_frame = now
-        self.next_frame = now + 1.2  # fallback for cursor-only changes
+        self.next_frame = now + (.08 if e.WINDOWS else 1.2)  # ConPTY polls, tmux also signals changes.
 
     def changed(self, focused):
         try:

@@ -21,6 +21,7 @@ class Control(unittest.TestCase):
         self.p=dict(paste=True,activity=0,dead=False,x=2)
         e.save(self.i)
 
+    @unittest.skipIf(os.name == "nt", "macOS shell installer")
     def test_preflight_checks_even_the_last_link_before_copying(self):
         home=self.home
         dest=home/".local/share/harness-deck"

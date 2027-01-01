@@ -69,6 +69,8 @@ class Switching(unittest.TestCase):
             tm.assert_not_called()
 
     def test_first_input_cannot_cross_a_switch_after_attach(self):
+        if e.WINDOWS:
+            self.stack.enter_context(patch.object(e.win, "request"))
         for kind in ("claude", "codex", "opencode"):
             with self.subTest(kind=kind), patch("pane.subprocess.Popen"), patch.object(e, "paste") as paste:
                 item = dict(self.item, kind=kind)

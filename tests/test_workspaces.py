@@ -35,6 +35,7 @@ runpy.run_path(str(engine.BASE / 'deck.py'), run_name='__main__')
 """ % ECHO
 
 
+@unittest.skipIf(os.name == "nt", "requires tmux and zsh")
 class Workspaces(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

@@ -98,6 +98,16 @@ def pointer(info, action, x, y, end=None, count=1):
 def _frame(item, pane):
     # Include attributes and cursor-only changes. A selector may change only
     # the background colour of a row while the entire text stays identical.
+    if e.WINDOWS:
+        frame=e.win.frame(item)
+        p=frame["info"]
+        if p["pane"]!=pane["pane"] or p["dead"]:
+            raise e.Problem("原终端已更换或退出")
+        if not frame["plain"].strip():
+            raise EmptyFrame("终端尚无画面")
+        info={k:p[k] for k in ("pane","mouse","sgr_mouse","appkeys","cols","rows","alternate")}
+        info.update(cursor={k:p[k] for k in ("x","y","visible")}, bracketed=p["paste"])
+        return frame["raw"],info
     target = "=" + item["target"] + ":"
     meta, _, raw = e.tm("display-message", "-p", "-t", target,
                         "#{pane_id} #{pane_dead} #{pane_width} #{pane_height} "
@@ -292,7 +302,9 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
         e.save(item)
         pane = info["pane"]
         if size is not None:
-            if size:
+            if e.WINDOWS:
+                e.win.request(pane,"resize",size=size)
+            elif size:
                 e.tm("resize-window", "-t", pane, "-x", str(size[0]), "-y", str(size[1]))
             else:
                 e.tm("set-option", "-wu", "-t", pane, "window-size")
@@ -301,7 +313,7 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
         elif text is not None:
             e.paste(item, text.encode(), raw=literal, pane=pane)
         elif chord:
-            e.tm("send-keys","-c","","-t",pane,*keys)
+            e.send_keys(pane,*keys)
         elif (data := key_bytes(name)) is not None:
             e.paste(item, data, raw=True, pane=pane)
         else:
@@ -312,7 +324,7 @@ def act(key, expected, *, keys=None, chord=False, text=None, literal=False, mult
             if enter and resuming: submitted=time.time()
             with e.manual_submit(item, chat=chat) if enter and not resuming else contextlib.nullcontext():
                 # tmux treats a trailing semicolon as a command separator.
-                e.tm("send-keys", "-c", "", "-t", pane, name.removesuffix(";")+"\\;" if name.endswith(";") else name)
+                e.send_keys(pane, name.removesuffix(";")+"\\;" if not e.WINDOWS and name.endswith(";") else name)
             if enter and resuming:
                 # A queued native user input already has a task. An anonymous
                 # Enter boundary here would detach it just as it starts.

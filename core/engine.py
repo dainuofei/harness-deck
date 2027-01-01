@@ -1,5 +1,5 @@
-"""Private tmux server. Only native interactive CLIs are launched here."""
-import contextlib, difflib, fcntl, hashlib, json, os, re, shutil, subprocess, time, uuid
+"""Private tmux or Windows ConPTY sessions for native interactive CLIs."""
+import contextlib, difflib, hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 from preview import LINK, SGR
 import surface
@@ -8,9 +8,16 @@ from prompt import chat_enter, focused_lines, pasted_in_editor, operation_grid, 
 HOME = Path.home()
 BASE = Path(__file__).resolve().parent
 SUITE = os.environ.get("HDECK_INSTANCE","main")
-ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import msvcrt
+    import win_backend as win
+    ROOT = Path(os.environ.get("LOCALAPPDATA", HOME/"AppData/Local")) / "Harness Deck/instances" / SUITE
+else:
+    import fcntl
+    ROOT = HOME / "Library/Application Support/Harness Deck" / SUITE
 # Bind once, before resolving any child's --cwd. getcwd follows directory symlinks.
-WORKSPACE = os.getcwd()
+WORKSPACE = os.path.normcase(os.getcwd())
 TM = ["/opt/homebrew/bin/tmux", "-u", "-L", "hdeck-v1-"+SUITE, "-f", str(BASE/"tmux.conf")]
 KINDS = ("claude","codex","opencode","agy")
 # tmux can scroll the last diagnostic off the grid when adding its exit banner.
@@ -18,8 +25,11 @@ EXIT_HISTORY = 64
 TOOLS = [str(HOME/".local/bin"),"/opt/homebrew/bin","/usr/local/bin",
          "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
          str(HOME/".local/share/fnm/aliases/default/bin"),"/usr/bin","/bin","/usr/sbin","/sbin"]
-ENV = {k:v for k,v in os.environ.items() if k in ("HOME","USER","LOGNAME","TMPDIR","SSH_AUTH_SOCK","__CF_USER_TEXT_ENCODING")}
-ENV.update(SHELL="/bin/zsh",PATH=":".join(TOOLS),TERM="xterm-256color",LANG="en_US.UTF-8",COLORTERM="truecolor")
+if WINDOWS:
+    ENV = os.environ.copy()
+else:
+    ENV = {k:v for k,v in os.environ.items() if k in ("HOME","USER","LOGNAME","TMPDIR","SSH_AUTH_SOCK","__CF_USER_TEXT_ENCODING")}
+    ENV.update(SHELL="/bin/zsh",PATH=":".join(TOOLS),TERM="xterm-256color",LANG="en_US.UTF-8",COLORTERM="truecolor")
 if SUITE != "main": ENV["HDECK_INSTANCE"]=SUITE
 class Problem(Exception): pass
 class MissingSession(Problem): pass
@@ -27,7 +37,8 @@ class MissingSession(Problem): pass
 def init():
     if not re.fullmatch(r"[a-z0-9-]{1,32}", SUITE):
         raise Problem("HDECK_INSTANCE 需为 1–32 个小写英文字母、数字或连字符")
-    os.umask(0o077)
+    if WINDOWS: validate(SUITE)
+    else: os.umask(0o077)
     ROOT.mkdir(exist_ok=True,parents=True,mode=0o700)
 
 @contextlib.contextmanager
@@ -40,8 +51,12 @@ def locked(key=None):
         folder=workspace_dir()
         folder.mkdir(mode=0o700,exist_ok=True,parents=True)
         path=folder/("."+validate(key).lower()+".lock")
-    with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with path.open("a+b") as f:
+        if WINDOWS:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
 def tm(*args, check=True, data=None):
@@ -54,6 +69,8 @@ def tm(*args, check=True, data=None):
 def validate(key):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,55}",key or ""):
         raise Problem("会话 ID 需为 1–56 位英文字母、数字、_ 或 -，首位为字母或数字")
+    if WINDOWS and re.fullmatch(r"(?i)con|prn|aux|nul|com[1-9]|lpt[1-9]",key):
+        raise Problem("请避开 Windows 保留设备名")
     return key
 
 def workspace_dir():
@@ -63,10 +80,10 @@ def registration(key, *, missing_ok=False):
     """Resolve an ID only here. Keep old files in place for already attached viewers."""
     name=validate(key)+".json"
     path=workspace_dir()/name
-    try: return path,json.loads(path.read_text())
+    try: return path,json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError: pass
     legacy=ROOT/name
-    try: old=json.loads(legacy.read_text())
+    try: old=json.loads(legacy.read_text(encoding="utf-8"))
     except FileNotFoundError: old=None
     if old and owner(old)==WORKSPACE: return legacy,old
     if missing_ok: return path,None
@@ -84,12 +101,12 @@ def save(item):
     if previous is None: path.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
     tmp=path.with_suffix(".tmp")
     # Discard the obsolete ownership flag as old registrations are updated.
-    tmp.write_text(json.dumps({k:v for k,v in item.items() if k!="manual"},ensure_ascii=False))
+    tmp.write_text(json.dumps({k:v for k,v in item.items() if k!="manual"},ensure_ascii=False),encoding="utf-8")
     tmp.replace(path)
 
 def _records(paths):
     for f in paths:
-        try: yield json.loads(f.read_text())
+        try: yield json.loads(f.read_text(encoding="utf-8"))
         except FileNotFoundError: continue  # Another view just removed an exited pane.
 
 def items():
@@ -105,6 +122,7 @@ def native_sessions():
     yield from _records((ROOT/"workspaces").glob("*/*.json"))
 
 def panes():
+    if WINDOWS: return win.panes()
     fmt="#{session_name} #{pane_id} #{pane_dead} #{window_activity} #{pane_width} #{pane_height} #{bracket_paste_flag} #{cursor_x} #{cursor_y} #{pane_pid} #{session_attached} #{pane_dead_status} #{cursor_flag} #{alternate_on} #{pane_title}"
     result={}
     # A pane title may contain spaces or Unicode line separators.
@@ -193,25 +211,35 @@ def create(kind,key="",cwd="",title="",resume="",model="",*,replace_target=None)
         if kind=="opencode" and not resume: i["oc_reserved"]=reserved
         # Set the colours in the same command queue, before the new program
         # can query them. Scope them to this pane even on an existing server.
-        style=(";","set-option","-p","-t","="+target+":","window-style",codex_window_style()) if kind=="codex" else ()
-        # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
-        tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
-           "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv,*style)
+        if WINDOWS:
+            win.start(target,cwd,argv)
+        else:
+            style=(";","set-option","-p","-t","="+target+":","window-style",codex_window_style()) if kind=="codex" else ()
+            # A clean login shell picks up the user's PATH and native settings. Never pass prompts to a shell.
+            tm("new-session","-d","-s",target,"-c",cwd,"-x","112","-y","36",
+               "/bin/zsh","-lic",'exec "$@"',"hdeck",*argv,*style)
         try:
             label(i)
             save(i)
         except Exception:
-            tm("kill-session","-t","="+target,check=False)
+            kill_session(target,check=False)
             raise
         if replace_target is not None:
             # A fresh target keeps old views and pending close confirmations
             # from acting on the replacement. Retire the dead pane only now.
             clear_reads(path)
             if replace_target in live:
-                tm("kill-session","-t","="+replace_target,check=False)
+                kill_session(replace_target,check=False)
     return i
 
+def kill_session(target,check=True):
+    if not WINDOWS: return tm("kill-session","-t","="+target,check=check)
+    try: win.request(target,"close")
+    except (Problem,OSError):
+        if check: raise
+
 def label(i):
+    if WINDOWS: return  # The Windows viewer reads the registration directly.
     # A title is displayed, never evaluated as a terminal format.
     name=re.sub(r"[\x00-\x1f\x7f-\x9f#]", " ", i["title"])
     tm("set-option","-t",i["target"],"@deck-title",i["kind"]+"  /  "+name[:60])
@@ -222,6 +250,9 @@ def getpane(i,live=None,allow_dead=False):
     return p
 
 def capture(i,history=0,color=False,join=False):
+    if WINDOWS:
+        frame=win.frame(i,history)
+        return frame["raw" if color else "joined" if join else "plain"]
     opts=["-e", "-N"] if color else []
     if join: opts+=["-J"]
     if history: opts+=["-S","-"+str(min(30000,max(int(history),0)))]
@@ -241,6 +272,12 @@ class Screen(str):
 
 
 def screen_pair(i):
+    if WINDOWS:
+        frame=win.frame(i)
+        p=frame["info"]
+        meta=[p["x"],p["y"],int(p["visible"]),p["pane"],p["cols"],int(p["paste"]),
+              int(p["alternate"]),int(p["mouse"]),int(p["appkeys"]),p["rows"]]
+        return Screen(frame["raw"]," ".join(map(str,meta))),frame["joined"]
     target="="+i["target"]+":"
     data=tm("display-message","-p","-t",target,
             "#{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{pane_id} #{pane_width} "
@@ -603,6 +640,9 @@ def clean(text):
 
 def paste(i,data,*,raw=False,pane=None):
     """Write under locked(). Keep key bytes out of argv and never parse them as commands."""
+    if WINDOWS:
+        win.request(pane or i["target"],"write",text=data.decode(),raw=raw)
+        return
     buf="hdeck-"+uuid.uuid4().hex
     try:
         tm("load-buffer","-b",buf,"-",";","paste-buffer","-drS" if raw else "-dp",
@@ -611,8 +651,18 @@ def paste(i,data,*,raw=False,pane=None):
         tm("delete-buffer","-b",buf,check=False)
         raise
 
+def send_keys(target,*keys):
+    if WINDOWS:
+        pane=target.strip("=:")
+        appkeys=win.request(pane,"info")["appkeys"]
+        text="".join(win.key_sequence(key,appkeys) for key in keys)
+        win.request(pane,"write",text=text,raw=True)
+    else:
+        tm("send-keys","-c","","-t",target,*keys)
+
 def editor(i):
     # Read cursor and styled grid together, immediately before the paste.
+    if WINDOWS: return screen_pair(i)[0].field()
     target="="+i["target"]+":"
     meta,_,raw=tm("display-message","-p","-t",target,"#{cursor_x} #{cursor_y} #{cursor_flag}",";",
                   "capture-pane","-p","-e","-N","-t",target).partition("\n")
@@ -635,12 +685,12 @@ def draft(i):
     # At Home a spaces-only draft paints exactly the same grid as an
     # empty field. Compare columns in the same single-line composer:
     # streaming output can push the whole editor down between samples.
-    tm("send-keys","-c","","-t",target,"End")
+    send_keys(target,"End")
     time.sleep(.12)
     after=blank_cursor(i["kind"],*editor(i),after_probe=True)
     if after and after[0]==before[0]: return False
     if after and after[0]>before[0]:
-        tm("send-keys","-c","","-t",target,"Home")
+        send_keys(target,"Home")
         time.sleep(.08)
     return True
 
@@ -860,7 +910,7 @@ def confirm_busy_input(i,p,text,intent,delivery,already,before):
                 import tasks
                 if tasks.Batch(current,"busy").anchor()!=p["anchor"]: return
             chord="C-x C-s" if kind=="claude" else "M-m"
-            tm("send-keys","-c","","-t",p["pane"],*chord.split())
+            send_keys(p["pane"],*chord.split())
             delivery.update(keys="Enter "+chord,delivery="steer_requested",evidence=evidence)
             if kind=="agy":
                 current["followups"][task_id(current)]["mode"]="steer"
@@ -1019,7 +1069,7 @@ def send(key,text,timeout=18,queue=False,expected=None,*,target=None,intent=None
                 delivery.update(pasted=True,submitted=False,keys=submit)
                 if not submit: return before
                 submitted=time.time()
-                tm("send-keys","-c","","-t",p["pane"],*submit.split())
+                send_keys(p["pane"],*submit.split())
                 delivery["submitted"]=True
                 if active: delivery["delivery"]=intent+"_requested"
                 i.update(sent=time.time(),before=before,busy_seen=False)
@@ -1071,7 +1121,7 @@ def remove(key, *, confirmed_target=None, exited_target=None, expected=None):
                 current=screen_revision(i,screen_pair(i)[0]) if p else None
             if current!=expected:
                 raise Problem("画面已变，请先重新读取。未关闭")
-        if p: tm("kill-session","-t","="+i["target"])
+        if p: kill_session(i["target"])
         path.unlink()
         clear_reads(path.with_name(i["id"]+".json"))
         for cache in (workspace_dir()/".pilot").glob(i["id"].lower()+".*"):
@@ -1122,9 +1172,9 @@ def read(key,history=0,delta=False,raw=False,lines=24,reader=None):
         out=observe(i,p,joined)
         if delta:
             path=file.with_name(i["id"]+".last"+("."+revision(reader) if reader else ""))
-            old=path.read_text().splitlines() if path.exists() else []
+            old=path.read_text(encoding="utf-8").splitlines() if path.exists() else []
             rows=s.splitlines()
-            path.write_text(s)
+            path.write_text(s,encoding="utf-8")
             changes=difflib.SequenceMatcher(None,old,rows,autojunk=False).get_opcodes()
             out.update(changed=old!=rows,deleted=sum(b-a for op,a,b,_,_ in changes if op in ("delete","replace")))
             s="\n".join(v for op,_,_,j,k in changes if op in ("insert","replace") for v in rows[j:k])

@@ -34,7 +34,7 @@ def unsubmitted(meta):
 
 
 def stage(name,data,folder=None):
-    if folder is None: folder=Path(tempfile.mkdtemp(dir="/tmp",prefix="hdeck-"))
+    if folder is None: folder=Path(tempfile.mkdtemp(dir=e.ROOT if e.WINDOWS else "/tmp",prefix="hdeck-"))
     path=folder/name
     try:
         with path.open("x",encoding="utf-8",newline="") as f: f.write(data)

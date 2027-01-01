@@ -21,7 +21,7 @@
 
 ## 安装
 
-目前支持 **Apple Silicon Mac**，用 Ghostty 打开交互界面。四个 AI 工具装一个就够了，同一个工具可以开多次。
+**Apple Silicon Mac** 用 Ghostty 打开交互界面。**Windows 11** 可试用 [原生 ConPTY 版](docs/Windows.md)，在 Windows Terminal 里运行，无需 WSL。四个 AI 工具装一个就够了，同一个工具可以开多次。
 
 已有 Homebrew、Git 和一个能用的 AI 客户端时，运行下面几行即可。新 Mac 的依赖、登录和发行包安装见[安装指南](INSTALL.md)。
 
@@ -38,7 +38,7 @@ hd list --json
 
 ## 先开两个会话
 
-在 Ghostty 里进入你的项目目录，运行 `hd`。
+在 Ghostty 或 Windows Terminal 里进入你的项目目录，运行 `hd`。
 
 1. 用 <kbd>↑</kbd> <kbd>↓</kbd> 选一个工具，按 <kbd>→</kbd> 启动。看到熟悉的输入框，就可以发第一条消息了。
 2. 按 <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> 回到列表，再按 <kbd>n</kbd> 开第二个。第一个还在跑。
@@ -81,7 +81,7 @@ hd result review --json
 ## 会话、权限和历史
 
 - **人和主控共用一个输入框。** `hd` 会检查草稿和确认提示，客户端改版后也可能认不出来。并行改代码时，给各会话分好文件或 worktree。
-- **模型和权限沿用原生设置。** 如果某个客户端已设为免确认，通过 `hd` 启动时也会生效。`hd` 用本机独立的 tmux 服务管理终端，不改默认 tmux 和 Ghostty 配置。
+- **模型和权限沿用原生设置。** 如果某个客户端已设为免确认，通过 `hd` 启动时也会生效。Mac 上用独立的 tmux 服务，不改默认 tmux 和 Ghostty 配置。Windows 上每个会话使用独立的 ConPTY 进程。
 - **历史由各个客户端保存。** `hd` 可以恢复已保存的项目对话，无法直接接入另一个终端里独立启动的进程。
 
 ## 开发与反馈

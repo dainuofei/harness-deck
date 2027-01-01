@@ -10,17 +10,19 @@ import native
 from grid import GridOrder
 from screen import Browser, NAMES, paint, safe, shortpath
 
-FZF = "/opt/homebrew/bin/fzf"
+FZF = e.win.executable("fzf") if e.WINDOWS else "/opt/homebrew/bin/fzf"
 
 
 def tty():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise e.Problem("Run hd in Ghostty")
-    if os.environ.get("TMUX"):
+        raise e.Problem("Run hd in Windows Terminal" if e.WINDOWS else "Run hd in Ghostty")
+    if not e.WINDOWS and os.environ.get("TMUX"):
         raise e.Problem("Open hd in a separate Ghostty tab")
 
 
 def picker(lines, options):
+    if not FZF:
+        raise e.Problem("Install fzf and add it to PATH")
     env = {k: v for k, v in os.environ.items() if not k.startswith("FZF_")}
     args = [FZF, "--ansi", "--read0", "--print0", "--layout=reverse", "--no-sort", "--no-multi",
             "--cycle", "--delimiter=\\t", "--accept-nth=1", "--with-nth=2..", "--pointer=▎",

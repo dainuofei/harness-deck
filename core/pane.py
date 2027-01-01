@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 
 import engine as e
 from preview import SGR, live_lines, reverse_cursor
@@ -69,6 +70,14 @@ def input_start(raw, x, y, visible, kind=None):
 
 def read_frames(panes):
     """Capture matching cursor metadata and physical rows in one tmux round trip."""
+    if e.WINDOWS:
+        frames = {}
+        for pane in panes:
+            frame = e.win.frame(pane.item)
+            p = frame["info"]
+            if not p["dead"]:
+                frames[pane] = (p["x"], p["y"], p["visible"], p["appkeys"], p["mouse"], frame["raw"])
+        return frames
     args = []
     for pane in panes:
         target = pane.target + ':'
@@ -103,6 +112,10 @@ class Pane:
         self.at_start = False
         self.position = self.before_write = None
         self.redraw_until = 0
+        if e.WINDOWS:
+            self.view = uuid.uuid4().hex
+            self.resize(columns, rows)
+            return
         # Control mode supplies sizing and redraw notifications. The browser
         # owns the outer tty and only renders the sanitized pane grid.
         self.client = subprocess.Popen(
@@ -111,10 +124,17 @@ class Pane:
             env=e.ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def resize(self, columns, rows):
+        if e.WINDOWS:
+            e.win.request(self.item["target"], "resize", view=self.view, size=(columns, rows))
+            return
         self.client.stdin.write(f'refresh-client -C {columns}x{rows}\n'.encode())
         self.client.stdin.flush()
 
     def close(self):
+        if e.WINDOWS:
+            with contextlib.suppress(e.Problem, OSError):
+                e.win.request(self.item["target"], "resize", view=self.view, size=None)
+            return
         try:
             self.client.communicate(timeout=1)
         except subprocess.TimeoutExpired:

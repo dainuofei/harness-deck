@@ -2,11 +2,13 @@
 
 # 在 Mac 上安装 Harness Deck
 
+Windows 11 用户请看 [Windows 原生安装与测试](docs/Windows.md)（实验性支持）。
+
 已经在用早期版本？直接看[更新与换机](#更新与换机)和[旧版按键及脚本的变化](CHANGELOG.md#从早期-main-分支升级)。
 
 `hd` 和 `hdeck` 是同一个命令。**只需选一个 AI 命令行工具。** 下文用 Codex 举例，换用其他工具时，把示例里的 `codex` 换成第 2 步对应的启动命令即可。
 
-这份指南适用于 **Apple Silicon Mac、默认路径的 Homebrew 和 zsh**。安装脚本和运行时都直接调用 `/opt/homebrew/bin/tmux` 和 `/opt/homebrew/bin/fzf`。Intel Mac、其他 Homebrew 路径、Linux 和 Windows 暂无可直接照抄的安装流程。
+这份指南适用于 **Apple Silicon Mac、默认路径的 Homebrew 和 zsh**。安装脚本和运行时都直接调用 `/opt/homebrew/bin/tmux` 和 `/opt/homebrew/bin/fzf`。Intel Mac、其他 Homebrew 路径和 Linux 暂无可直接照抄的安装流程。
 
 ## 1. 准备终端和依赖
 

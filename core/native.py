@@ -64,10 +64,18 @@ def has_data(path):
         return False
 
 def workspace_matches(uris,cwd):
+    def matches(uri):
+        parsed=urllib.parse.urlparse(uri)
+        path=urllib.parse.unquote(parsed.path)
+        if os.name=="nt":
+            if parsed.netloc: path="//"+parsed.netloc+path
+            elif re.match(r"^/[a-zA-Z]:/",path): path=path[1:]
+            return Path(path)==Path(cwd)
+        return path.rstrip('/')==cwd.rstrip('/')
     try:
         places=json.loads(uris or '[]')
         return isinstance(places,list) and any(
-            isinstance(x,str) and urllib.parse.unquote(urllib.parse.urlparse(x).path).rstrip('/')==cwd.rstrip('/')
+            isinstance(x,str) and matches(x)
             for x in places)
     except (TypeError,ValueError):
         return False

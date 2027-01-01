@@ -21,12 +21,12 @@ def parser():
                            metavar=("ID","TASK"),help="将其他任务的可核对答复作为本机文件附上，可重复")
             mode=a.add_mutually_exclusive_group()
             mode.add_argument("--inline",action="store_true",help="长文也直接粘贴")
-            mode.add_argument("--via-file",action="store_true",help="正文通过 /tmp 下的私有文件传递")
+            mode.add_argument("--via-file",action="store_true",help="正文通过私有临时文件传递")
         if name in ("send","new","paste","steer","queue","draft"):
             a.add_argument("--keep-eol",action="store_true",help="保留管道输入的全部末尾换行")
         a.add_argument("--json",action="store_true")
         return a
-    cmd("open","在 Ghostty 新窗口打开 TUI",False)
+    cmd("open","在新终端窗口打开 TUI",False)
     cmd("tui","在本终端打开会话列表",False)
     cmd("view","在列表中选中会话并预览")
     cmd("take","打开会话并聚焦右侧输入")
@@ -88,7 +88,7 @@ def parser():
     turn=a.add_mutually_exclusive_group()
     turn.add_argument("--previous",action="store_true",help="只看上一轮可核对的原生答复")
     turn.add_argument("--task",help="按发送返回的任务编号核对原生答复")
-    a.add_argument("--via-file",action="store_true",help="将可核对的答复写到 /tmp 私有目录，仅返回文件路径和元数据")
+    a.add_argument("--via-file",action="store_true",help="将可核对的答复写到私有临时目录，仅返回文件路径和元数据")
     a.add_argument("-n","--chars",type=int,default=3200,help="最后 n 个字符，0 表示全部")
     cmd("reopen","按已保存的原生历史恢复退出的窗口")
     cmd("retry","重发确认失败的原生任务").add_argument("--if-rev")
@@ -234,9 +234,20 @@ def prepare(a,body,kind):
 def execute(a):
     op=a.op
     if op=="open":
+        if WINDOWS:
+            subprocess.Popen([sys.executable,"-B","-E","-X","utf8",str(BASE/"deck.py")],
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+            return {"opened":True}
         subprocess.run(["/usr/bin/open","-na","Ghostty","--args","--working-directory="+os.getcwd(),"-e",str(BASE/"hdeck")],check=True)
         return {"opened":True}
     if op=="doctor":
+        if WINDOWS:
+            import importlib.util
+            paths={x:win.executable(x) for x in (*KINDS,"fzf")}
+            for name in ("winpty","pyte"):
+                spec=importlib.util.find_spec(name)
+                paths[name]=spec.origin if spec else None
+            return paths
         return {x:shutil.which(x,path=ENV["PATH"]) for x in (*KINDS,"tmux","fzf")}
     if op=="list":
         for i in items(): native.identify(i)

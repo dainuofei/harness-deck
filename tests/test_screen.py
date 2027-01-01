@@ -104,7 +104,7 @@ class TestScreen(unittest.TestCase):
                 self.assertIsNone(browser.event(key))
         send(b"\033[<0;36;5M\033[<32;12;4M\033[<0;12;4m")
         pane.write.assert_not_called()
-        self.assertEqual(run.call_args.kwargs["input"].decode(), "first 中文\n  second")
+        self.assertEqual(run.call_args.kwargs["input"].decode("utf-16le" if e.WINDOWS else "utf-8"), "first 中文\n  second")
         send(b"\033[<0;29;4M\033[<0;29;4m")
         pane.write.assert_called_once_with(b"\033[<0;3;2M\033[<0;3;2m", click=(2, 1))
         send(b"\033[<64;30;5M")

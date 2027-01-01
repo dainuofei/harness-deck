@@ -33,6 +33,10 @@ class GridTest(unittest.TestCase):
         self.addCleanup(root.stop)
 
     def browser(self, count=4, size=(119, 35)):
+        if e.WINDOWS:
+            mock = patch.object(e.win, 'request', return_value={'history_size': 0})
+            mock.start()
+            self.addCleanup(mock.stop)
         self.items = {i['id']: i for i in map(item, range(count))}
         for mock in (patch.object(e, 'listing', side_effect=lambda *a, **kw: list(self.items.values())),
                      patch.object(e, 'load', side_effect=lambda key: self.items[key]),
@@ -83,7 +87,7 @@ class GridTest(unittest.TestCase):
             b.event((0, 52, 2, b'M'))
             b.event((32, 55, 2, b'M'))
             b.event((0, 55, 2, b'm'))
-            self.assertEqual(copy.call_args.kwargs['input'].decode(), '中文')
+            self.assertEqual(copy.call_args.kwargs['input'].decode('utf-16le' if e.WINDOWS else 'utf-8'), '中文')
             self.assertIs(b.grid.active, first)
             b.event((0, 52, 2, b'M'))
             b.event((0, 52, 2, b'm'))
@@ -115,6 +119,7 @@ with open(sys.argv[1], 'ab', buffering=0) as f:
 """
 
 
+@unittest.skipIf(os.name == "nt", "requires tmux")
 class GridTerminal(unittest.TestCase):
     def setUp(self):
         self.assertTrue(e.SUITE.startswith('test-'))

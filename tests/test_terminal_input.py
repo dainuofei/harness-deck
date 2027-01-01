@@ -115,6 +115,7 @@ class Signals(unittest.TestCase):
             self.assertEqual(e.observed_state(i,p,form["text"]),("attention","native"))
             self.assertEqual(e.observed_state(i,p,form["text"]),("busy","native"))
 
+    @patch.object(e, "WINDOWS", False)  # mocked tmux display-message frames
     def test_scope_and_permission_guards(self):
         i = dict(id="a", target="t", kind="opencode", native="ses_one", turn=["a",1])
         p = dict(pane="%7", dead=False)
@@ -191,6 +192,7 @@ while True:
 """
 
 
+@unittest.skipIf(os.name == "nt", "requires tmux")
 class Terminals(unittest.TestCase):
     def test_four_native_terminals_one_decision_no_special_child_tools(self):
         folder = tempfile.TemporaryDirectory()

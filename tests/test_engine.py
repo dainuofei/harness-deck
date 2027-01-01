@@ -22,6 +22,7 @@ while True:
  os.write(1,x)
 """
 
+@unittest.skipIf(os.name == "nt", "tmux integration; see test_windows for ConPTY")
 class Test(unittest.TestCase):
     def setUp(self):
         e.init()
